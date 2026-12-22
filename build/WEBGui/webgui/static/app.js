@@ -91,7 +91,7 @@ const state = {
   jobs: [], launchActive: false, launchStopping: false, launchAbort: null,
   activeCompLaunch: "", writePending: false,
   pendingMusicBrainzExisting: null,
-  albumSearchActive: false, albumSearchAlbumId: "", albumSearchCandidates: [],
+  albumSearchActive: false, albumSearchAlbumId: "", albumSearchCandidates: [], albumSearchChoice: null,
   albumLibraryMatches: [], albumLibraryRequest: 0, albumLibraryLoading: false,
   sourceOrder: [],
   sourcePolicies: {}, artistSourceEnabled: [],
@@ -390,6 +390,7 @@ function clearFocusCandidates() {
   state.artistArtSearch = null;
   state.queuedDecision = null; state.reviewJobId = null;
   state.albumSearchActive = false; state.albumSearchAlbumId = ""; state.albumSearchCandidates = [];
+  state.albumSearchChoice = null;
   state.candidates = [];
   state.quickCandidateSource = null; state.artistArtPage = null;
   state.selectedPortrait = null; state.selectedBanner = null; state.selectedCover = null;
@@ -3017,6 +3018,7 @@ async function openArtistCompReport(albumId = "") {
     // hydrated COMP projection remain authoritative.
     state.album = null; state.editorMode = "artist"; state.workspace = "find";
     state.albumSearchActive = false; state.albumSearchAlbumId = ""; state.albumSearchCandidates = [];
+    state.albumSearchChoice = null;
     state.selectedCover = null;
     state.compReportVisible = true; state.compPreviewMode = false; state.compTrack = null;
     if (albumId) state.compCollapsed.delete(albumId);
@@ -3304,6 +3306,8 @@ function appendMusicBrainzFilters(host, decision) {
   select("Artist", artists, "artistFilter"); select("Release Type", types, "releaseTypeFilter"); host.append(controls);
 }
 function appendMusicBrainzAuthorityEditor(host, decision) {
+  const albumSearch = decision.jobKind === "direct-musicbrainz"
+    || (decision.jobKind === "scan" && state.editorMode === "album" && !state.album?.fallback);
   const authority = decision.authority || {}, details = node("details", "musicbrainz-authority-editor");
   const key = JSON.stringify([state.selectionRequest, decision.jobId, decision.payload?.album_id,
     decision.context?.track_title, currentCompSelectionScope()]);
@@ -3317,7 +3321,8 @@ function appendMusicBrainzAuthorityEditor(host, decision) {
   const apply = node("button", "", "Apply IDs"); apply.type = "submit";
   const update = () => { apply.disabled = !Object.values(search.values).some(value => value.trim()); };
   for (const [field, label, placeholder] of [
-    ["link", "MusicBrainz link", "Paste a release link to choose its cover"],
+    ["link", "MusicBrainz link", albumSearch
+      ? "Paste a release link, then select the album" : "Paste a release link to choose its cover"],
     ["artist", "Artist", "Artist name or alias"],
     ["album", "Album", "Album or release title"],
     ["track", "Track Title", authority.track || decision.context?.track_title || "Track title or alias"],
@@ -3334,7 +3339,7 @@ function appendMusicBrainzAuthorityEditor(host, decision) {
     event.preventDefault();
     if (apply.disabled || activeArtworkDecision() !== decision) return;
     const advanced = {...search.values};
-    runAction(() => decision.jobKind === "direct-musicbrainz"
+    runAction(() => albumSearch
       ? chooseMusicBrainz(null, advanced)
       : submitQueuedDecision(JSON.stringify({action: "manual-advanced-search", ...advanced})));
   });
@@ -3410,6 +3415,8 @@ function renderMusicBrainzWorkspace() {
   const currentCopy = node("div"); currentCopy.append(node("b", "", current.title || state.album?.name || "Current compilation"),
     node("span", "", current.artist || "Various Artists"),
     node("small", "", current.release_id ? `MusicBrainz Release ID · ${current.release_id}` : "No MusicBrainz Release ID"));
+  const applied = directAlbum && appliedAlbumChoice();
+  if (applied) currentCopy.append(node("small", "operation-success", "Applied for embedding · " + applied.id));
   currentBody.append(currentCopy); authorityCard.append(currentBody); host.append(authorityCard);
   appendMusicBrainzAuthorityEditor(host, decision);
   const existing = decision.existingArtwork || [];

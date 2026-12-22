@@ -3577,6 +3577,66 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 embed({"album_id": album_id})
         self.assertEqual([path.read_bytes() for path in self.files], before)
 
+    def test_apply_ids_choice_survives_queue_restart_and_retry_without_changing_tags(self):
+        album_id = self.row["album_key"]
+        selected = str(uuid4())
+        advanced = {"link": "https://musicbrainz.org/release/" + selected}
+        session = "fixture-session"
+        # Automatic matching cannot reconcile this Album's local credits.
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET musicbrainz_albumid='' WHERE album_key=?", (album_id,))
+        audio = FLAC(self.files[0])
+        audio["albumartist"] = "Different credit"
+        audio.save()
+        tags = [dict(FLAC(path)) for path in self.files]
+        original = [path.read_bytes() for path in self.files]
+        with self.assertRaisesRegex(ValueError, "Release ID"):
+            self.services.stage_album(dict(self.payload(), album_mbid=selected))
+        with patch.object(core, "musicbrainz_search_releases", return_value=[]) as search, \
+             patch.object(core, "decorate_musicbrainz_results",
+                          side_effect=lambda *a, **kw: [{"id": selected, "score": 100}]):
+            ordinary = self.services.musicbrainz(album_id, session=session)
+            self.assertNotIn("album_choice_token", ordinary[0])
+            result = self.services.musicbrainz(album_id, advanced=advanced, session=session)[0]
+            self.assertEqual(search.call_args.kwargs["query"], "reid:" + selected)
+        choice = {"id": selected, "token": result["album_choice_token"]}
+        payload = dict(self.payload(), album_choice=choice)
+        for wrong, key in [(choice, "different-session"), (dict(choice, id=str(uuid4())), session),
+                           ({"id": selected}, session)]:
+            with self.assertRaisesRegex(ValueError, "Apply IDs"):
+                self.services.stage_album(dict(payload, album_choice=wrong), session=key)
+        staged = self.services.stage_album(payload, session=session)
+        self.assertEqual(staged["album_mbid"], selected)
+        self.assertNotIn("album_choice", staged)
+        self.assertEqual(original, [path.read_bytes() for path in self.files])
+        self.queue = JobQueue(self.services)
+        job = self.queue.enqueue("embed-album", staged, staged=True)
+        self.queue.close()
+        restarted = Services(self.runtime)
+        self.queue = JobQueue(restarted)
+        # A conflicting automatic ID must not replace this job's explicit one.
+        indexed = self.row["musicbrainz_albumid"]
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET musicbrainz_albumid=? WHERE album_key=?", (indexed, album_id))
+        restarted.validate_staged_album(staged)
+        with self.assertRaisesRegex(ValueError, "Apply IDs"):
+            restarted.validate_staged_album(dict(staged, album_mbid=indexed, applied_release=indexed))
+        moved = self.files[0].with_name("changed.flac")
+        self.files[0].rename(moved)
+        self.queue.action("start", kind="embed-album")
+        failed = self.wait_for_job(job["id"], lambda item: item["state"] == "failed")
+        self.assertIn("Apply IDs", failed["error"])
+        with self.assertRaisesRegex(ValueError, "Apply IDs"):
+            self.queue.action("retry", job["id"])
+        moved.rename(self.files[0])
+        self.assertEqual(original, [path.read_bytes() for path in self.files])
+        self.queue.action("retry", job["id"])
+        done = self.wait_for_job(job["id"], lambda item: item["state"] in {"done", "failed"})
+        self.assertEqual(done["state"], "done", done["error"])
+        self.assertTrue(done["result"]["verified"])
+        self.assertEqual(tags, [dict(FLAC(path)) for path in self.files])
+        self.assertEqual(restarted.album_row(album_id)["musicbrainz_albumid"], indexed)
+
     def test_artist_album_batch_recovers_blank_release_from_verified_local_tracks(self):
         album_id = self.row["album_key"]
         for path in self.files:

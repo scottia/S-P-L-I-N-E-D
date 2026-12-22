@@ -525,6 +525,36 @@ function load(source, values) {
   return context;
 }
 
+test("Apply IDs needs a clicked Album release and stays with its generated candidates only", () => {
+  const state = {album: {id: "a", tracks: 2}, editorMode: "album", selectionRequest: 7};
+  const review = {jobKind: "direct-musicbrainz", context: {album_id: "a", advanced_search: true},
+    hoveredResult: 0, options: [{id: "first", album_choice_token: "one"}, {id: "second", album_choice_token: "two"}]};
+  state.queuedDecision = review;
+  const {appliedAlbumChoice, clearAlbumSearchSession} = load(
+    between(operationsSource, "function clearAlbumSearchSession", "function skipAlbumSearch"),
+    {state, activeArtworkDecision: () => state.queuedDecision});
+  assert.equal(appliedAlbumChoice(), null);
+  review.selectedResult = 1;
+  assert.deepEqual({...appliedAlbumChoice()}, {id: "second", token: "two"});
+  review.context.advanced_search = false;
+  assert.equal(appliedAlbumChoice(), null);
+  review.context.advanced_search = true;
+  state.albumSearchChoice = {albumId: "a", request: 7, choice: appliedAlbumChoice()};
+  state.albumSearchActive = true;
+  state.queuedDecision = {jobKind: "scan", alternateRelease: "second"};
+  assert.equal(appliedAlbumChoice().id, "second");
+  state.queuedDecision = {jobKind: "comp"};
+  assert.equal(appliedAlbumChoice(), null);
+  state.queuedDecision = null;
+  state.album.fallback = true;
+  assert.equal(appliedAlbumChoice(), null);
+  state.album.fallback = false;
+  state.selectionRequest++;
+  assert.equal(appliedAlbumChoice(), null);
+  clearAlbumSearchSession(false);
+  assert.equal(state.albumSearchChoice, null);
+});
+
 const libraryChangeFunctions = between(
   operationsSource,
   "let libraryChangePollTimer",
@@ -4161,6 +4191,45 @@ test("MusicBrainz opens the selected COMP preview track and can return to its re
     {artistId: "artist", albumId: "comp", trackKey: "track"},
     "__manual_mb_results__",
   ]);
+});
+
+test("an Artist scan keeps its Apply IDs release across polls, generation and EMBED Batch", async () => {
+  const album = {id: "local", name: "Album", tracks: 2};
+  const prompt = {nonce: "one", context: {album_id: album.id}};
+  const job = {kind: "scan", id: "scan-id", state: "waiting", progress: {prompt}};
+  const scan = {jobKind: "scan", kind: "musicbrainz-results", jobId: job.id, ...prompt};
+  const state = {album, editorMode: "album", jobs: [job], reviewJobId: job.id, queuedDecision: scan,
+    selectionRequest: 1, searchRequest: 0, compare: new Set(), candidates: [], fit: {}};
+  const work = load(stageAlbumFunction + queuedMusicBrainzFunction
+    + between(operationsSource, "function processingPromptReady", "function canOpenProcessingReview")
+    + between(operationsSource, "async function chooseMusicBrainz", "async function upscaleArtist")
+    + between(operationsSource, "async function searchAlbum(", "function clearAlbumSearchSession"), {
+    state, compContextActive: () => false, processingQueueJob: () => job,
+    activeArtworkDecision: () => state.queuedDecision,
+    postAlbumSearch: async path => path === "/api/musicbrainz"
+      ? [{id: "edition", album_choice_token: "proof"}] : {candidates: [{image: "/cover"}]},
+    $: () => ({querySelector: () => true}), renderSources() {}, renderCandidates() {}, renderReview() {},
+    renderWorkspace() {}, resetCandidateFilters() {}, setStatus() {}, updateSourceCounts() {},
+    coverPayload: () => ({album_id: album.id, image: state.queuedDecision.selected.image}),
+    post: async (path, body) => {
+      assert.equal(path, "/api/jobs");
+      assert.deepEqual({...body.payload.album_choice}, {id: "edition", token: "proof"});
+      return {id: "staged"};
+    },
+    api: async () => album, submitQueuedDecision: async value => { state.answer = value; },
+  });
+  await work.chooseMusicBrainz(null, {album: album.name});
+  const picker = state.queuedDecision;
+  picker.selectedResult = 0;
+  await work.presentQueuedMusicBrainz(job, prompt, []);
+  assert.equal(state.queuedDecision, picker);
+  await work.searchAlbum("edition", null, picker);
+  await work.presentQueuedMusicBrainz(job, prompt, []);
+  assert.equal(state.queuedDecision.kind, "candidates");
+  state.queuedDecision.selected = state.candidates[0];
+  await work.stageAlbum();
+  assert.equal(state.answer, "__batch_return__");
+  assert.equal(state.albumSearchChoice, null);
 });
 
 test("MusicBrainz, enhancement and staging return to the matching durable Artist Album review", async () => {

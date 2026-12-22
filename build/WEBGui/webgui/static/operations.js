@@ -959,7 +959,7 @@ renderReview = function () {
   $("embedBatchButton").classList.remove("action-cyan");
   $("embedBatchButton").disabled = compContext || state.writePending
     || !writable || state.editorMode !== "album"
-    || !albumEmbeddingEligible(state.album) || !editableArtworkSource();
+    || !(albumEmbeddingEligible(state.album) || appliedAlbumChoice()) || !editableArtworkSource();
   $("embedBatchButton").classList.toggle("staged", staged);
   $("embedBatchButton").title = compContext ? "Album EMBED Batch is unavailable for track-scoped COMP artwork"
     : staged ? "Already staged; press again to confirm the existing queue entry" : "Write the cover and stage track embedding";
@@ -1040,8 +1040,17 @@ async function searchAlbum(releaseId = null, signal = null, review = null) {
       setStatus(["No artwork found for this release · select another Album", ...(result.warnings || [])].join(" · "), "error");
       return;
     }
+    const choice = appliedAlbumChoice();
+    if (choice && choice.id === releaseId) {
+      state.albumSearchChoice = {albumId: id, request: state.selectionRequest, choice};
+    }
     if (review.scanReview) {
       state.queuedDecision = {...review.scanReview, alternateRelease: releaseId, selected: null};
+      if (choice && review.scanReview.kind === "musicbrainz-results") {
+        // Keep the worker's prompt nonce but display the selected edition's candidates.
+        state.queuedDecision.kind = "candidates";
+        state.queuedDecision.selectedResult = state.queuedDecision.hoveredResult = null;
+      }
       state.upscalePreview = null;
       state.renderedPreview = {};
       delete state.fit.album;
@@ -1064,12 +1073,27 @@ async function searchAlbum(releaseId = null, signal = null, review = null) {
 };
 function clearAlbumSearchSession(restoreLocal = true) {
   state.albumSearchActive = false; state.albumSearchAlbumId = ""; state.albumSearchCandidates = [];
+  state.albumSearchChoice = null;
   if (restoreLocal && state.album && state.editorMode === "album") {
     state.candidates = state.album.candidates || [];
     state.selectedCover = state.candidates[0] || null;
     if (state.fit) delete state.fit.album;
     state.sourceDiagnostics = []; state.compare.clear(); resetCandidateFilters();
   }
+}
+function appliedAlbumChoice() {
+  const album = state.album, decision = activeArtworkDecision();
+  if (state.editorMode !== "album" || !album || album.fallback || !(Number(album.tracks) > 0)) return null;
+  if (decision?.jobKind === "direct-musicbrainz") {
+    if (!decision.context?.advanced_search || decision.context.album_id !== album.id
+        || !Number.isInteger(decision.selectedResult)) return null;
+    const selected = decision.options[decision.selectedResult];
+    return selected?.album_choice_token ? {id: selected.id, token: selected.album_choice_token} : null;
+  }
+  const saved = state.albumSearchChoice;
+  return state.albumSearchActive && saved?.albumId === album.id && saved.request === state.selectionRequest
+    && (!decision || (decision.jobKind === "scan" && decision.alternateRelease === saved.choice.id))
+    ? saved.choice : null;
 }
 function skipAlbumSearch() {
   if (!state.albumSearchActive || state.albumSearchAlbumId !== state.album?.id)
@@ -1391,7 +1415,13 @@ async function stageAlbum() {
       && job.progress?.prompt?.nonce === scanReview.nonce);
   setStatus("Staging cover and Album embedding…", "busy");
   const payload = coverPayload();
+  const choice = appliedAlbumChoice();
   if (payload.fit) await artEditor.fitCover(payload);
+  if (choice) {
+    if (!selectionIsCurrent() || appliedAlbumChoice()?.token !== choice.token)
+      throw new Error("The Apply IDs selection changed. Review the Album before staging.");
+    payload.album_choice = choice;
+  }
   const result = await post("/api/jobs", {kind: "embed-album", payload});
   if (typeof setProcessingOutcome === "function") setProcessingOutcome(
     result.already_queued ? "Already queued" : "Staged", albumName, "staged");
@@ -1761,6 +1791,9 @@ async function presentQueuedCandidates(job, prompt, options) {
 async function presentQueuedMusicBrainz(job, prompt, options) {
   if ($("workspaceDialog").open) $("workspaceDialog").close();
   const currentDecision = state.queuedDecision;
+  const owner = currentDecision?.scanReview || (currentDecision?.alternateRelease && currentDecision);
+  if (job.kind === "scan" && owner?.jobId === job.id && owner.nonce === prompt.nonce
+      && owner.context.album_id === prompt.context?.album_id && state.album?.id === owner.context.album_id) return;
   // Polling may return the same waiting prompt while the operator is choosing
   // an edition.  Keep that browser-local choice until a decision is submitted;
   // submitQueuedDecision clears queuedDecision before a genuinely new prompt.
@@ -4796,6 +4829,7 @@ async function chooseMusicBrainz(signal = null, advanced = null) {
   }, album.id, request, signal);
   if (request !== state.searchRequest || state.album?.id !== album.id) return;
   if (scanReview && (activeArtworkDecision() !== current || !processingPromptReady(processingQueueJob()))) return;
+  state.albumSearchChoice = null;
   state.queuedDecision = {
     jobId: "", jobKind: "direct-musicbrainz", nonce: "", kind: "musicbrainz-results", scanReview,
     context: {

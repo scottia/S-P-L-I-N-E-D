@@ -2538,6 +2538,7 @@ async fn run_normal_musicbrainz_browser(
                         continue;
                     }
                     matches = edited.matches;
+                    advanced_artist = None;
                     authority.apply(&recording_mbid, &artist_mbids, "", "", "");
                     visited.clear();
                     current_release = None;
@@ -2687,6 +2688,7 @@ async fn run_normal_musicbrainz_browser(
         gui_events::emit(
             json!({ "event": "decision_required", "album_path": album.path,
             "reason": "musicbrainz-release", "suggested_index": suggested_index.map(|value| value + 1),
+            "applied_release": advanced_artist.as_ref().map(|_| &selected.release_mbid),
             "allow_bypass": true, "musicbrainz_back_available": true,
             "musicbrainz_matches_available": false }),
         );
@@ -2793,6 +2795,7 @@ fn emit_normal_musicbrainz_matches(
         "focused_artist_mbid": if authority.artist_mbids.len() == 1 { authority.artist_mbids[0].as_str() } else { "" },
         "friendly_artist": friendly_artist,
         "advanced_artist": display.advanced_artist.unwrap_or(""),
+        "album_apply_ids": display.advanced_artist.is_some(),
         "friendly_title": friendly_title,
         "existing_artwork_path": existing_source.map(|(_, path, _)| path.to_string_lossy().into_owned()).unwrap_or_default(),
         "existing_artwork_kind": existing_source.map(|(_, _, kind)| *kind).unwrap_or(""),

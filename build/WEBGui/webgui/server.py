@@ -1659,7 +1659,8 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         with observe_album_search(request, payload):
             result = services.musicbrainz(
                 album_id, value.get("artist"), value.get("title"),
-                **({"advanced": advanced} if advanced is not None else {}),
+                **({"advanced": advanced, "session": request.state.session["csrf"]}
+                   if advanced is not None else {}),
             )
         services.audit(
             "musicbrainz-outcome",
@@ -1798,7 +1799,10 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
                     request_status="existing",
                 )
                 return {"id": old["id"], "already_queued": True}
-            payload = services.stage_album(payload)
+            if "album_choice" in payload:
+                payload = services.stage_album(payload, session=request.state.session["csrf"])
+            else:
+                payload = services.stage_album(payload)
             payload["_audit"] = audit_context
             try:
                 result = context.jobs.enqueue(str(kind), payload, staged=True)
