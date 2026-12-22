@@ -962,7 +962,6 @@ renderReview = function () {
     || !albumEmbeddingEligible(state.album) || !editableArtworkSource();
   $("embedBatchButton").classList.toggle("staged", staged);
   $("embedBatchButton").title = compContext ? "Album EMBED Batch is unavailable for track-scoped COMP artwork"
-    : state.album && !albumEmbeddingEligible(state.album) ? "Embedding requires indexed tracks and a verified MusicBrainz release ID"
     : staged ? "Already staged; press again to confirm the existing queue entry" : "Write the cover and stage track embedding";
   const canSearchComp = compContext && !!compTargetScope().track_key
     && !!compTargetScope().album_id && !state.launchStopping;

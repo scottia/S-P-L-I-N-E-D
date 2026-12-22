@@ -638,9 +638,7 @@ const artEditor = (() => {
     for (const b of $("componentChoice").querySelectorAll("button"))
       b.setAttribute("aria-pressed", String(b.dataset.component === component));
     const outputs = art ? targets().filter(source).map(kind => names[kind]) : [];
-    $("writeScope").textContent = album && state.album && !albumEmbeddingEligible(state.album)
-      ? Number(state.album.tracks) > 0 ? "EMBED Batch needs a verified MusicBrainz release ID." : "EMBED Batch needs indexed tracks."
-      : outputs.join(" + ");
+    $("writeScope").textContent = outputs.join(" + ");
     $("componentChoice").hidden = part !== "package" || tool !== "images";
     $("artTools").hidden = !art && !album && tool === "images" && !results;
     $("partTabs").hidden = !art;
