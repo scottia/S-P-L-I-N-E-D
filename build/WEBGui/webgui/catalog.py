@@ -49,10 +49,7 @@ from webgui import imaging
 from webgui.comp_report_policy import (
     artist_names_compatible,
     comp_report_policy,
-    focused_artist_name,
     normalize_artist_name,
-    pin_comp_report_policy,
-    primary_comp_credit,
 )
 from webgui.media_state_policy import classify_media_state
 from webgui.coordination import (
@@ -409,25 +406,6 @@ def normalized_album_identity(value: str) -> str:
         for character in unicodedata.normalize("NFKC", str(value or ""))
         if character.isalnum()
     )
-
-
-def _album_credit_matches(owner: str, primary: str) -> bool:
-    """Compare the Album's lead credits with the active COMP Artist policy."""
-    # COMP also considers the primary credit before " & ". The catalog can
-    # spell that join with the policy's word equivalent ("and"). Compare a
-    # complete lead against the other name, never two truncated group names.
-    rules = comp_report_policy()["artist_identity"]["normalization"]
-    word = rules.get("word_equivalents", {}).get("&")
-    for credit, other in ((owner, primary), (primary, owner)):
-        combined = focused_artist_name(credit)
-        if artist_names_compatible(combined, other):
-            return True
-        if word:
-            combined = re.sub(rf"\s+{re.escape(word)}\s+", " & ", combined, flags=re.I)
-        lead = primary_comp_credit(combined)
-        if lead and artist_names_compatible(lead, other):
-            return True
-    return False
 
 
 def inside(path: Path, root: Path) -> bool:
@@ -4572,20 +4550,14 @@ class Catalog:
         indexed = str(row["musicbrainz_albumid"] or "").strip()
         if indexed:
             return valid_mbid(indexed) or ""
-        # Evaluate every track under one revision, including a staged recheck.
-        with pin_comp_report_policy():
-            return Catalog._local_album_release_id(row, files)
-
-    @staticmethod
-    def _local_album_release_id(row, files) -> str:
         expected = int(row["track_count"] or 0)
         if not 0 < expected == len(files):
             return ""
         folder = Path(row["path"])
         title = str(row["album_name"]).strip().casefold()
         title_key = normalized_album_identity(title)
-        owner = normalize_artist_name(row["artist_name"])
-        if not owner or not title_key:
+        owner = normalized_artist_identity(row["artist_name"])
+        if not owner:
             return ""
         primary_owner = None
         releases = set()
@@ -4605,24 +4577,18 @@ class Catalog:
             title_matches = tagged_title == title or (
                 title_key and normalized_album_identity(tagged_title) == title_key
             )
+            # The catalog can retain a combined display credit. Accept it
+            # only when the current file's ordered native credits establish it.
             credits = fields["album_artist_credits"] or fields["album_artist"]
-            primary = first_artist_value(credits)
-            tagged_owner = normalize_artist_name(primary)
+            tagged_owner = normalized_artist_identity(first_artist_value(credits))
+            credit_owner = normalized_artist_identity(credits)
             if (
                 not release or not title_matches or not tagged_owner
+                or owner not in {tagged_owner, credit_owner}
                 or (primary_owner is not None and tagged_owner != primary_owner)
                 or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)
             ):
                 return ""
-            if owner != tagged_owner:
-                # Preserve the ordered multi-value match for combined catalog
-                # labels. Single names and lead credits use COMP identity only.
-                combined = (
-                    (ARTIST_CREDIT_SEPARATOR in credits or "\0" in credits)
-                    and normalized_artist_identity(row["artist_name"]) == normalized_artist_identity(credits)
-                )
-                if not combined and not _album_credit_matches(row["artist_name"], primary):
-                    return ""
             primary_owner = tagged_owner
             releases.add(release.casefold())
             if len(releases) > 1:

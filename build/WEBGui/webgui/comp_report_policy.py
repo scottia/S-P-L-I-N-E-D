@@ -387,10 +387,6 @@ def focused_artist_name(track_credit: object, selected_artist: object = "") -> s
     return parts[0] if parts else credit
 
 
-def primary_comp_credit(credit: str) -> str:
-    return credit.partition(" & ")[0].strip() if " & " in credit else ""
-
-
 def artist_names_compatible(left: object, right: object) -> bool:
     left_key = normalize_artist_name(left)
     right_key = normalize_artist_name(right)
