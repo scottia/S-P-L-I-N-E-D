@@ -20,12 +20,14 @@ services:
       interval: 3s
       timeout: 3s
       retries: 25
-  webgui:
+  splined-dev:
+    image: dev-splined:v4-candidate
+    pull_policy: never
     build: .
     user: "${SPLINED_UID:-1000}:${SPLINED_GID:-1000}"
     depends_on:
       postgres: {condition: service_healthy}
-    ports: ["127.0.0.1:8080:8080"]
+    ports: ["127.0.0.1:${SPLINEDEV_PORT:-8080}:8080"]
     volumes:
       - type: bind
         source: ${SPLINED_MUSIC:?Set SPLINED_MUSIC to the music directory}

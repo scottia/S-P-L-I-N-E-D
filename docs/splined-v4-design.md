@@ -40,6 +40,32 @@ docker compose up --build
 
 Open [the local WebGUI](http://127.0.0.1:8080) as `admin` using `_credentials/webgui/admin.secret`. Keep that file and `postgres.secret` private. Only the WebGUI port is published, on loopback. Settings live in `_config/webgui/config.toml`. Use `docker compose down` to stop the services. Start them again with the same environment and storage.
 
+## Test the v4 packages
+
+Workflow 21 runs on pull requests into `v4` and on the resulting branch commit. Every PR builds both clients from the proposed merge. The summary and both manifests identify the tested revision. These packages are for development only.
+
+For a manual build after integration, use [Workflow 20’s Run workflow menu](https://github.com/scottia/S-P-L-I-N-E-D/actions/workflows/20-quick-portable-windows.yml). Select **v4**, keep **TEST BUILD** checked, and select both Windows and WebGUI. The shared filename lets GitHub find the v4 workflow through the default branch. The v4 copy always rebuilds its packages. For an open v4 PR, check PR evaluation and supply its number. Leave the version empty or use the actual version without the development suffix.
+
+**Windows.** Extract `splined-quick-portable-windows`. Compare `Get-FileHash .\splined.exe` with `SHA256SUMS.txt` and start the executable. Use the Windows instructions above to select an isolated music folder.
+
+**WebGUI.** Extract `splined-webgui-release` into an empty directory on the Docker host. From that directory, load the tested image and unpack the Compose files. Keep the existing development deployment separate. The commands assume an unused `_splined_dev` folder and a free container name `splined-dev`. If either is in use, point `DOWNLOADSDIR` at a fresh test directory and stop the old development container before starting this one.
+
+```sh
+export DOWNLOADSDIR=/absolute/path/to/downloads MEDIADIR3=/absolute/path/to/test-music
+export SPLINEDEV_PORT=8080 TZ=UTC
+export SPLINED_UID="$(id -u)" SPLINED_GID="$(id -g)"
+sha256sum -c SHA256SUMS-WEBGUI-BUILD.txt
+docker load -i release-assets/splined-webgui-container-image.tar.gz
+dest="$DOWNLOADSDIR/scripts/splined/_splined_dev"
+mkdir -p "$dest"
+tar -xzf release-assets/splined-webgui-python.tar.gz --keep-old-files -C "$dest"
+cd "$dest/build/WEBGui"
+python3 -m webgui.setup --root "$DOWNLOADSDIR/0_backups/splined/v4_common" --music /music
+docker compose -p splined-v4-dev -f compose.splined-dev.yaml --profile media up -d --no-build
+```
+
+Run setup only once. The [splined-dev Compose file](../build/WEBGui/compose.splined-dev.yaml) uses `dev-splined:v4-candidate`, a private `splined-dev-postgres` service and the `media` or `all` profile. Only PostgreSQL mounts its data directory. Sign in as `admin` with the secret generated under the new root. The port binds to loopback by default. For remote use, protect this connection with HTTPS through your reverse proxy. Set `SPLINEDEV_BIND` only if the proxy requires a different interface. The image is already built. Do not run an older build wrapper or point the service at another database.
+
 ## Import once, match locally
 
 The preferred source is an authorized Navidrome library. The first adapter uses a **consistent offline Navidrome SQLite backup**. Run it on the host that can read that backup. Keep the backup outside application storage. The example selects library 1 on a server labelled `home`. From the repository root run

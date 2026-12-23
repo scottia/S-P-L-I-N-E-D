@@ -1,0 +1,56 @@
+"""Launch the packaged executable against a throwaway configuration."""
+from pathlib import Path
+import os
+import sqlite3
+import struct
+import subprocess
+import tempfile
+import time
+
+
+def smoke(exe):
+    with exe.open("rb") as stream:
+        stream.seek(0x3C)
+        stream.seek(struct.unpack("<I", stream.read(4))[0])
+        if stream.read(6) != b"PE\x00\x00\x64\x86":
+            raise ValueError("Expected an AMD64 Windows executable")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "v4_common"
+        cfg = root / "_config/windows/config.toml"
+        db = root / "_db/sqlite/splined-v4.sqlite"
+        music = Path(tmp) / "music"
+        music.mkdir()
+        cfg.parent.mkdir(parents=True)
+        db.parent.mkdir(parents=True)
+        identity = os.urandom(16).hex()
+        cfg.write_text(f'installation = "{identity}"\nmusic = "{music.as_posix()}"\n'
+                       'side = 1200\ncomp_folder = "Compilations"\nnavidrome = ""\n', encoding="utf8")
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = subprocess.SW_HIDE
+        with subprocess.Popen([exe], cwd=tmp, startupinfo=startup,
+                              env=dict(os.environ, SPLINED_STORAGE_ROOT=str(root))) as proc:
+            try:
+                for _ in range(100):
+                    time.sleep(0.2)
+                    if proc.poll() is not None:
+                        raise RuntimeError("The portable client exited during startup")
+                    if db.exists():
+                        try:
+                            con = sqlite3.connect(db.as_uri()+"?mode=ro", uri=True)
+                            try:
+                                row = con.execute("SELECT owner_id,client FROM installation").fetchone()
+                            finally:
+                                con.close()
+                            if row == (identity, "windows"):
+                                return
+                        except sqlite3.OperationalError:
+                            continue
+                raise RuntimeError("The executable did not open its own fresh library")
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+
+
+if __name__ == "__main__":
+    smoke(Path("quick-portable/splined.exe").resolve(strict=True))
