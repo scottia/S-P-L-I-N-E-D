@@ -1,0 +1,190 @@
+import base64
+import json
+import os
+from pathlib import Path
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from mutagen.id3 import ID3, TPE1, TIT2, TXXX, UFID
+from PIL import Image
+import psycopg
+
+from webgui import database, library
+from webgui.backend.artwork import verify_front
+from webgui.server import create_app
+from webgui.setup import setup, settings
+from webgui.storage import Storage
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from navidrome_export import export
+
+ARTIST = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+RECORDING = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
+
+
+def fixture(music):
+    for directory in ("Record", "Compilations"):
+        path = music / directory / "track.mp3"
+        path.parent.mkdir(parents=True)
+        path.write_bytes((b"\xff\xfb\x90\x64" + bytes(413)) * 8)
+        tag = ID3()
+        tag.add(TPE1(encoding=3, text="Artist"))
+        tag.add(TIT2(encoding=3, text="Song"))
+        tag.add(TXXX(encoding=3, desc="MusicBrainz Artist Id", text=[ARTIST]))
+        tag.add(UFID(owner="http://musicbrainz.org", data=RECORDING.encode()))
+        tag.save(path)
+    Image.new("RGB", (100, 80), "orange").save(music / "Record/cover.png")
+
+
+def projection(storage):
+    original = storage.root.parent / "navidrome.db"
+    with sqlite3.connect(original) as db:
+        db.execute("""CREATE TABLE media_file(id,path,album_id,album,artist,title,compilation,
+                      participants,mbz_recording_id,mbz_album_id,track_number,disc_number,library_id,missing)""")
+        for folder, artist, lib in [("Record","A",1), ("Compilations","A",1), ("Other","B",2)]:
+            roles = {"artist":[{"id":artist},{"id":"Guest"}], "albumartist":[{"id":"Owner"}]}
+            db.execute("INSERT INTO media_file VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (folder+"1", folder+"/track.mp3", folder, "Same title", "Artist", "Song",
+                        0, json.dumps(roles), RECORDING, "", 1, 1, lib, 0))
+    db.close()
+    return export(original, "house", 1, storage.config_file.parent)
+
+
+class Installation(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.music = self.root / "music"
+        fixture(self.music)
+        self.store = setup(self.root/"v4_common", self.music, "Compilations", 64)
+
+    def test_layout_and_rejections(self):
+        self.assertFalse((self.store.root / "_db/sqlite").exists())
+        with self.assertRaises(KeyError):
+            self.store.path("sqlite")
+        with self.assertRaises(ValueError):
+            Storage(self.root / "v2_common/v4_common")
+        with self.assertRaises(ValueError):
+            setup(self.store.root, self.music, "", 64)
+        for p in ("../secrets","v2_common/a.mp3","/abs.mp3","C:/outside.mp3"):
+            with self.assertRaises(ValueError):
+                library.media(settings(self.store), p)
+        self.assertNotEqual(self.store.credential("admin").read_bytes(),
+                            self.store.credential("postgres").read_bytes())
+
+    def test_projection(self):
+        cfg = settings(self.store)
+        self.assertEqual(len(library.index(self.store, cfg)), 2)
+        self.assertEqual(projection(self.store), 2)
+        cfg["navidrome"] = "house:1"
+        tracks = library.index(self.store, cfg)
+        self.assertEqual({t.album_key for t in tracks}, {"nd:house:1:Record","nd:house:1:Compilations"})
+        self.assertEqual(tracks[0].credits, ["A","Guest"])
+        self.assertIn("Owner", tracks[0].participants)
+        with self.assertRaises(ValueError):
+            library.index(self.store, dict(cfg, navidrome="another:1"))
+        path = self.store.config_file.with_name("navidrome.jsonl")
+        path.write_text(path.read_text().splitlines()[0])
+        with self.assertRaises(ValueError):
+            library.index(self.store, cfg)
+
+
+def disposable_postgres(test, store):
+    binaries = Path(os.environ["SPLINED_TEST_PG_BIN"])
+    data = store.path("pgdata")
+    key = store.credential("postgres")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1",0))
+        port = sock.getsockname()[1]
+    def run(binary, *args):
+        result = subprocess.run([binaries / binary, "-D", data, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=60)
+        if result.returncode:
+            raise RuntimeError(f"{binary} failed ({result.returncode})")
+
+    run("initdb","-U","splined_v4","--auth=scram-sha-256","--pwfile="+str(key),
+        "--locale=C","--encoding=UTF8")
+    run("pg_ctl","-l",data.parent/"test.log","-o",f"-p {port} -h 127.0.0.1 -F","-w","start")
+    test.addCleanup(run,"pg_ctl","-m","fast","-w","stop")
+    with psycopg.connect(host="127.0.0.1",port=port, user="splined_v4", dbname="postgres",
+                         password=key.read_text(), autocommit=True) as admin:
+        admin.execute("CREATE DATABASE splined_v4")
+    test.enterContext(patch.dict(os.environ, SPLINED_PG_HOST="127.0.0.1", SPLINED_PG_PORT=str(port)))
+
+
+@unittest.skipUnless(os.getenv("SPLINED_TEST_PG_BIN"), "requires disposable PostgreSQL binaries")
+class Postgres(unittest.TestCase):
+    def test_end_to_end(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        music = root / "music"
+        fixture(music)
+        store = setup(root/"v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        owner = settings(store)["installation"]
+        with database.connect(store) as db:
+            db.execute("CREATE TABLE unrelated(id int)")
+            with self.assertRaises(ValueError):
+                database.initialize(db, owner)
+            db.rollback()
+        auth = ("admin", store.credential("admin").read_text())
+        with TestClient(create_app(store)) as client:
+            self.assertEqual(client.get("/").status_code, 401)
+            client.auth = auth
+            self.assertEqual(client.get("/").status_code, 200)
+            self.assertNotEqual(client.post("/refresh").status_code, 200)
+            client.headers["X-Splined"] = "review"
+            self.assertEqual(client.post("/refresh").json(), {"tracks":2})
+            rows = client.get("/tracks").json()
+            self.assertEqual(rows[0]["album_key"], "folder:Record")
+            projection(store)
+            config = store.config_file
+            config.write_text(config.read_text().replace('navidrome = ""','navidrome = "house:1"'))
+            self.assertEqual(client.post("/refresh").json(), {"tracks":2})
+            match = client.get("/tracks").json()[0]
+            self.assertEqual(match["album_key"], "nd:house:1:Record")
+            self.assertEqual(match["release_id"], "")
+            choice = {k:match[k] for k in ("target","album_key","cover")}
+            self.assertEqual(client.post("/preview",json=dict(choice,cover="../x")).status_code,409)
+            preview = client.post("/preview",json=choice).json()
+            choice["token"] = preview["token"]
+            target = music / choice["target"]
+            before = target.read_bytes()
+            Image.new("RGB",(64,64),"blue").save(music / choice["cover"])
+            self.assertEqual(client.post("/embed",json=choice).status_code,409)
+            self.assertEqual(target.read_bytes(),before)
+            preview = client.post("/preview",json=choice).json()
+            choice["token"] = preview["token"]
+            self.assertEqual(client.post("/embed",json=choice).json(),{"verified":True})
+            verify_front(target,base64.b64decode(preview["image"]))
+            self.assertEqual(client.post("/embed",json=choice).status_code,409)
+            store.config_file.with_name("navidrome.jsonl").write_text("")
+            self.assertEqual(client.post("/refresh").status_code,409)
+        with TestClient(create_app(store)) as client:
+            rows = client.get("/tracks",auth=auth).json()
+            self.assertEqual(rows[0]["album_key"], "nd:house:1:Record")
+        with database.connect(store) as db:
+            with self.assertRaises(ValueError):
+                database.initialize(db,"wrong-owner")
+            self.assertEqual(db.execute("SELECT count(*) AS n FROM verified_art").fetchone()["n"],1)
+            another = "Compilations/another.mp3"
+            (music / another).write_bytes(before)
+            db.execute("UPDATE tracks SET cover=''")
+            db.execute("""INSERT INTO tracks SELECT %s,album_key,album,artist,title,recording,
+                          release_id,1,'','another','{}' FROM tracks WHERE path=%s""",(another,choice["target"]))
+            db.execute("INSERT INTO credits VALUES (%s,0,'A')",(another,))
+            reuse = next(r for r in library.choices(db) if r["target"]==another)
+            args = (db,settings(store),another,reuse["album_key"],reuse["cover"])
+            self.assertEqual(library.prepare(*args)[1],base64.b64decode(preview["image"]))
+            target.write_bytes(before)
+            with self.assertRaises(ValueError):
+                library.prepare(*args)
+            db.execute("DELETE FROM credits WHERE path=%s",(choice["target"],))
+            self.assertIsNone(library.choices(db)[0]["cover"])

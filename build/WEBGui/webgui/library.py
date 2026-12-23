@@ -1,0 +1,199 @@
+"""Local music index, COMP choices and explicit per-picture review."""
+from dataclasses import astuple, dataclass
+from hashlib import sha256
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import uuid
+
+from mutagen.flac import FLAC
+from mutagen.id3 import ID3
+from PIL import Image, ImageOps
+
+from .backend.artwork import digest, replace_embedded_artwork, verify_front
+from .storage import local_path
+
+FORMATS = (".flac", ".mp3")
+COVERS = ("cover.jpg", "cover.jpeg", "cover.png", "cover.webp")
+
+
+def mbid(value):
+    try:
+        parsed = uuid.UUID(value.strip())
+        return str(parsed) if parsed.int and len(value.strip()) == 36 else ""
+    except ValueError:
+        return ""
+
+
+def media(cfg, rel):
+    path = Path(rel)
+    if (not path.parts or path.anchor or ":" in rel or "\\" in rel
+            or any(p.casefold() in ("..", "v2_common", "v4_common") for p in path.parts)):
+        raise ValueError("Expected a library-relative path")
+    root = local_path(cfg["music"])
+    if "v4_common" in (part.casefold() for part in root.parts):
+        raise ValueError("Choose a separate music root")
+    return local_path(root / path)
+
+
+@dataclass
+class Track:
+    path: str
+    album_key: str
+    album: str
+    artist: str
+    title: str
+    recording: str
+    release_id: str
+    compilation: int
+    cover: str
+    source_track: str
+    participants: str
+    credits: list[str]
+
+    def row(self):
+        return astuple(self)[:-1]
+
+
+def metadata(path):
+    if path.suffix.lower() == ".flac":
+        tags = FLAC(path)
+        return dict(artist=tags.get("artist", [""])[0], album=tags.get("album", [""])[0],
+                    title=tags.get("title", [""])[0], recording=tags.get("musicbrainz_trackid", [""])[0],
+                    release_id=tags.get("musicbrainz_albumid", [""])[0],
+                    credits=tags.get("musicbrainz_artistid", []))
+    tags = ID3(path)
+    fields = {f.desc.casefold(): f.text for f in tags.getall("TXXX")}
+    recording = next((u.data.decode("ascii") for u in tags.getall("UFID")
+                      if u.owner == "http://musicbrainz.org"), fields.get("musicbrainz track id", [""])[0])
+    return dict(artist=str(tags.get("TPE1", "")), album=str(tags.get("TALB", "")),
+                title=str(tags.get("TIT2", "")), recording=recording,
+                release_id=fields.get("musicbrainz album id", [""])[0],
+                credits=fields.get("musicbrainz artist id", []))
+
+
+def read_track(cfg, rel, imported=None):
+    path = media(cfg, rel)
+    if not path.is_file() or path.suffix.lower() not in FORMATS:
+        raise ValueError(f"Missing or unsupported track {rel}")
+    folder = Path(rel).parent
+    cover = next(((folder / f).as_posix() for f in COVERS
+                  if media(cfg, (folder / f).as_posix()).is_file()), "")
+    comp = bool(cfg["comp_folder"]) and folder.is_relative_to(cfg["comp_folder"])
+    if imported is None:
+        record = metadata(path)
+        key = "folder:" + (folder.as_posix() if folder.parts else "")
+        credits = list(filter(None, map(mbid, record["credits"])))
+    else:
+        record = imported
+        if not record["album_id"] or not record["track_id"]:
+            raise ValueError("Missing Navidrome identity")
+        key = f'nd:{cfg["navidrome"]}:{record["album_id"]}'
+        credits = [c for c in record["credits"] if c.strip()]
+        comp = comp or record["compilation"]
+    return Track(rel, key, record["album"], record["artist"], record["title"],
+                 mbid(record["recording"]), mbid(record["release_id"]), int(comp), cover,
+                 record.get("track_id", ""), json.dumps(record.get("participants", {})), credits)
+
+
+def index(storage, cfg):
+    if cfg["navidrome"]:
+        tracks = []
+        with local_path(storage.config_file.with_name("navidrome.jsonl")).open(encoding="utf8") as stream:
+            for line in stream:
+                item = json.loads(line)
+                if "scope" in item:
+                    if (item["scope"] != cfg["navidrome"] or item["count"] != len(tracks)
+                            or stream.readline()):
+                        break
+                    return tracks
+                tracks.append(read_track(cfg, item["path"], item))
+        raise ValueError("Incomplete or unrelated Navidrome import")
+    root = local_path(cfg["music"])
+    if storage.root.is_relative_to(root) or root.is_relative_to(storage.root):
+        raise ValueError("Keep music and setup directories separate")
+
+    def fail(error):
+        raise error
+
+    tracks = []
+    for folder, dirs, files in os.walk(root, onerror=fail):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d.casefold() not in ("v2_common", "v4_common")]
+        for d in dirs:
+            local_path(Path(folder) / d)
+        for name in files:
+            if not name.startswith(".") and Path(name).suffix.lower() in FORMATS:
+                tracks.append(read_track(cfg, (Path(folder) / name).relative_to(root).as_posix()))
+    return tracks
+
+
+QUERY = """
+SELECT t.path AS target, t.artist, t.title, t.album, t.compilation, t.recording, t.release_id,
+       c.album_key, c.cover, c.album AS source_album, c.picture_digest
+FROM tracks t LEFT JOIN local_covers c ON t.path=c.target
+"""
+
+
+def choices(db, offset=0, search=""):
+    return db.execute(QUERY + """
+        WHERE strpos(lower(t.artist || ' ' || t.title || ' ' || t.album),lower(%s)) > 0
+        ORDER BY t.compilation DESC, t.path, c.album_key, c.cover LIMIT 100 OFFSET %s
+        """, (search, offset)).fetchall()
+
+
+def prepare(db, cfg, target, album_key, cover):
+    selected = db.execute(QUERY + " WHERE t.path=%s AND c.album_key=%s AND c.cover=%s",
+                          (target, album_key, cover)).fetchone()
+    if not selected:
+        raise ValueError("Select an indexed picture for this recording")
+    path = media(cfg, target)
+    original = digest(path)
+    info = metadata(path)
+    for key in ("recording", "release_id"):
+        current = mbid(info[key])
+        if selected[key] and current != selected[key] and (current or not cfg["navidrome"]):
+            raise ValueError("Track identity changed. Refresh before continuing.")
+    source = media(cfg, cover)
+    if selected["picture_digest"]:
+        frames = ID3(source).getall("APIC") if source.suffix.lower() == ".mp3" else FLAC(source).pictures
+        fronts = [p.data for p in frames if int(p.type) == 3]
+        if len(fronts) != 1 or sha256(fronts[0]).hexdigest() != selected["picture_digest"]:
+            raise ValueError("The previously verified picture has changed")
+        raw = picture = fronts[0]
+        with Image.open(BytesIO(picture)) as image:
+            if image.size != (cfg["side"], cfg["side"]):
+                raise ValueError("The verified picture is a different size")
+            image.load()
+    else:
+        raw = source.read_bytes()
+        output = BytesIO()
+        with Image.open(BytesIO(raw)) as image:
+            ImageOps.fit(image.convert("RGB"), (cfg["side"], cfg["side"]),
+                         method=Image.Resampling.LANCZOS).save(output, "PNG")
+        picture = output.getvalue()
+    source_hash = sha256(raw).hexdigest()
+    token = sha256(json.dumps([cfg, selected, original, source_hash, sha256(picture).hexdigest()],
+                              sort_keys=True).encode()).hexdigest()
+    return token, picture, source_hash, original, selected["recording"]
+
+
+def embed(db, cfg, target, album_key, cover, token):
+    current, picture, source_hash, original, recording = prepare(db, cfg, target, album_key, cover)
+    if token != current:
+        raise ValueError("This review changed. Preview the track again.")
+    path = media(cfg, target)
+    if digest(path) != original:
+        raise ValueError("The track changed")
+    try:
+        verify_front(path, picture)
+    except ValueError:
+        replace_embedded_artwork(path, picture, "png", dict(width=cfg["side"], height=cfg["side"]),
+                                 expected=original)
+    verify_front(path, picture)
+    db.execute("""
+        INSERT INTO verified_art VALUES (%s, %s, %s, %s, %s, %s)
+        ON CONFLICT(path) DO UPDATE SET recording=excluded.recording,
+        source_album=excluded.source_album, source_digest=excluded.source_digest,
+        picture_digest=excluded.picture_digest, side=excluded.side
+    """, (target, recording, album_key, source_hash, sha256(picture).hexdigest(), cfg["side"]))

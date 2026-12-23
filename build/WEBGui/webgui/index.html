@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SPLINED · Artwork</title>
+<style>
+*{box-sizing:border-box}body{color-scheme:dark;background:#101417;color:#edf4f3;font:16px system-ui;margin:0}
+header,footer,form{display:flex;align-items:center;justify-content:space-between;gap:.6rem}
+header{background:#1b2327;padding:1rem 3vw;border-bottom:1px solid #314145}
+strong{letter-spacing:.08em;font-size:1.25rem;color:#8cdab4}
+main{display:grid;grid-template-columns: minmax(0,1.3fr) minmax(0,1fr);gap:3vw;margin:2vh 3vw}
+h1,h2{font-size:1.2rem;margin:.5rem 0 1rem}input,button{padding:.65rem 1rem;border-radius:1.4rem;color:inherit;background:#223035;border:1px solid #46575b;font:inherit}
+input{width:100%;min-width:0}button:enabled{cursor:pointer}button:enabled:hover,button[aria-pressed=true]{background:#274b44;border-color:#84ddc6}
+button:disabled{opacity:.5}#embed{background:#9ce2b1;color:#101916;font-weight:600}
+#tracks{overflow:auto;height:calc(100dvh - 19rem);min-height:12rem;margin:1rem 0}
+#tracks button{display:block;text-align:left;width:100%;border-radius:0;background-color:#192024;border:1px solid transparent;border-bottom-color:#313e42;overflow-wrap:anywhere}
+#tracks button[aria-pressed=true]{background:#223d39;border-color:#84ddc6}
+#tracks button:hover:enabled{background:#223d39}
+small{display:block;color:#a9ccc4;margin-top:.3rem}aside{text-align:center;overflow-wrap:anywhere}
+figure{margin:0;background:#191e20;border-radius:1rem;display:grid;place-items:center;height:clamp(160px,49dvh,46vw)}
+img[hidden]{display:none}img{width:100%;height:100%;min-height:0;object-fit:contain}
+#status{color:#b3dcc1;font-size:.94rem;min-height:2.2rem}
+@media(max-width:720px){main{grid-template-columns:100%}#tracks{height:29dvh}figure{height:34dvh}header strong{font-size:1rem}}
+</style>
+<header><strong>S:P:L:I:N:E:D</strong><button id="refresh">Refresh library</button></header>
+<main>
+<section>
+<h1>Tracks and local matches</h1>
+<form id="search"><input id="query" placeholder="Artist, track or album" aria-label="Search library"><button>Search</button></form>
+<div id="tracks"></div>
+<footer><button id="prev">Previous</button><span id="page"></span><button id="next">Next</button></footer>
+</section>
+<aside>
+<h2>Front artwork</h2>
+<figure><img id="art" hidden alt="Selected front artwork"></figure>
+<p id="selection">Select a track to preview its picture.</p>
+<button id="embed" disabled>Embed selected picture</button>
+<p id="status" role="status"></p>
+</aside>
+</main>
+<script>
+const el = id => document.getElementById(id);
+let offset = 0, search = '', selected = null, busy = false, size = 0;
+async function api(route, payload) {
+  const response = await fetch(route, payload ? {method:'POST', headers:{'Content-Type':'application/json',
+     'X-Splined':'review'}, body: JSON.stringify(payload)} : {cache:'no-store'});
+  if(!response.ok) throw Error((await response.json().catch(()=>({}))).detail || 'Request failed. Check the library connection.');
+  return response.json();
+}
+async function run(action) {
+  if(busy) return;
+  busy = true;
+  document.querySelectorAll('button').forEach(b=>b.disabled=true);
+  try {await action()} catch(e) {el('status').textContent = e.message; selected=null}
+  finally {
+    busy = false;
+    document.querySelectorAll('button').forEach(b=>b.disabled=false);
+    el('embed').disabled = !selected;
+    el('prev').disabled = !offset;
+    el('next').disabled = size < 100;
+  }
+}
+function reset() {
+  selected=null;
+  el('art').hidden=true;
+  el('art').removeAttribute('src');
+  el('selection').textContent='Select a track to preview its picture.';
+}
+async function load() {
+  reset();
+  el('status').textContent='';
+  const rows = await api('/tracks?' + new URLSearchParams({offset,search}));
+  const list=el('tracks');
+  list.replaceChildren();
+  size = rows.length;
+  el('page').textContent = size ? (offset+1)+' – '+(offset+size) : 'No tracks';
+  if(!size) list.textContent = search || offset ? 'No matching tracks.' : 'Refresh to index your library.';
+  for(const row of rows) {
+    const button=document.createElement('button');
+    button.textContent=(row.compilation?'COMP · ':'') + [row.artist,row.title,row.album].filter(Boolean).join(' · ') || row.target;
+    const detail=document.createElement('small');
+    detail.textContent=row.picture_digest ? 'Verified COMP picture · '+row.source_album : row.cover ? (row.source_album || row.cover) : 'Review needed';
+    button.append(detail);
+    button.onclick=()=>run(async()=>{
+      reset();
+      for(const b of list.children) b.setAttribute('aria-pressed',String(b===button));
+      el('selection').textContent=row.target;
+      if(!row.cover) {el('status').textContent='No verified local cover. Check the recording and artist credits.';return}
+      el('status').textContent='Preparing preview…';
+      const {target,album_key,cover}=row;
+      const result=await api('/preview',{target,album_key,cover});
+      el('art').src='data:image/png;base64,'+result.image;
+      await el('art').decode();
+      el('art').hidden=false;
+      selected={target,album_key,cover,token:result.token};
+      el('status').textContent='From '+cover;
+    });
+    list.append(button);
+  }
+}
+el('refresh').onclick=()=>run(async()=>{
+  reset();
+  el('status').textContent='Reading music and artwork…';
+  const result=await api('/refresh',{});
+  offset=0; await load();
+  el('status').textContent=result.tracks+' tracks refreshed';
+});
+el('search').onsubmit=e=>{e.preventDefault();run(()=>{offset=0; search=el('query').value;return load()})};
+el('next').onclick=()=>run(()=>{offset+=100;return load()});
+el('prev').onclick=()=>run(()=>{offset=Math.max(0,offset-100);return load()});
+el('embed').onclick=()=>run(async()=>{
+  el('status').textContent='Verifying track…';
+  await api('/embed',selected);
+  selected=null;
+  el('status').textContent='Front picture embedded and verified.';
+});
+run(load);
+</script>
+</html>
