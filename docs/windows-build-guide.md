@@ -1,5 +1,19 @@
 # SPLINED for Windows
 
+## V4 requirements under review on `dev-v4`
+
+[AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
+
+Use [release management](release-management-v4.md) for the Windows crate,
+lockfile, manifest, MSIX and AppInstaller versions. Future Workflow 21
+must record portable package identity against the same evaluation source
+as WebGUI. Verify installed behavior under [Stage 8](splined-v4-design.md#stage-8--client-builds-and-testing)
+before production approval.
+
+## V3 reference
+
+The instructions and evidence below apply to v3 only.
+
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
 > **Applicable references:** `GUARD-001..004`, `AUDIO-INTEGRITY-006`, [Config v5 settings contract](../schema/settings-ui.json), and [release automation](release-automation.md).

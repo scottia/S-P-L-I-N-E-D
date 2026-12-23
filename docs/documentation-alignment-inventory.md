@@ -1,5 +1,18 @@
 # Governance and documentation reconciliation inventory
 
+## V4 requirements under review on `dev-v4`
+
+[AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
+
+Use the [policy source map](POLICY-INDEX.md), [contract ledger](SCHEMA-VALIDATION.md),
+[storage disposition](storage-architecture-v4.md) and [release map](release-management-v4.md)
+for the v4 review. Revalidate both clients on the same intended revision.
+Retain older measurements as historical evidence only.
+
+## V3 reference
+
+The instructions and evidence below apply to v3 only.
+
 [AGENTS.md](../AGENTS.md) governs this review. The [Policy Register](POLICY-REGISTER.md)
 records approved requirements, the [Policy Index](POLICY-INDEX.md) maps source and
 tests, and the [validation ledger](SCHEMA-VALIDATION.md) distinguishes verified

@@ -1,18 +1,22 @@
-# Media Classification and Shared Settings
+# Media Classification settings
 
-> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work.
-> [POLICY-REGISTER.md](POLICY-REGISTER.md) records approved requirements,
-> [POLICY-INDEX.md](POLICY-INDEX.md) maps source and tests, and
-> [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and its limits.
+> **SPLINED v4 · Stage 1 · Pending owner review on `dev-v4`.** This is a development requirement. The shipped clients still implement v3.
+> [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
+
+For `ART-COLOR-001..006`, `ALB-COLOR-001..006`, `VISUAL-001..004` and
+`STATE-POLICY-001..004`, see [functional evidence](media-state-classification-policy.md)
+and [activation prerequisites](SCHEMA-VALIDATION.md#media-state). Review
+the [proposed inventory in #512](https://github.com/scottia/S-P-L-I-N-E-D/pull/512)
+alongside this guide. Consumers still require follow-up work.
 
 Windows and WebGUI use the [Media Classification Settings contract](../schema/media-classification-settings.json)
-for the Rev5 section order, stable identifiers, default colors and ranks. Media
+for the section order, stable identifiers, default colors and ranks. Media
 State, COMP and Lifecycle supply the verified evidence used by each surface.
 
 ## Settings order
 
 1. **Media Status Key** contains the **Media Classification Table** preview.
-2. **OLED Chroma Wheel** and **Share Media Classification Settings** sit below the key in the same expandable panel.
+2. **OLED Chroma Wheel** sits below the key in the same expandable panel.
 3. **Artist, Album & Comp Key Name/Track Status Indicators** configures the ranked file-list indicators.
 4. **Album Card Banner Customization** configures each banner's name, background, frame and letters.
 5. **Album Card Status DOT Definition** configures independently applicable fixed-order dots.
@@ -38,14 +42,16 @@ the existing filter inputs and selection actions. Unprocessed and Artists Album
 Count are inside the filter. Library inventory and category tabs are below it.
 Candidate Filter retains its existing controls.
 
-## Verified evidence and overrides
+## Verified evidence
 
-The Grey/Orange override DOT and blue animated-WebP DOT blink. The blue DOT
-defaults to enabled and requires an animated canonical cover.webp. Static
-WebP or the mere presence of a WebP reference is insufficient. FRAME pairs
-are steady. The COMP report's pending-art baseline is Magenta. Opposing COMP
-report overrides are fixed, unranked and depend on verified coordination and
-sharing.
+Remove `album_name_override`, `override`, `dot_override`, `frame_override`,
+`comp_override`, all their settings and `sharing_enabled`. Close rank gaps
+while preserving the relative order of surviving conditions. Name ranks
+run from 1 to 7 and frame ranks from 1 to 6. COMP report ranks remain
+Magenta 1, Purple 2, Red 3 and Green 4. Banners and dots remain unranked.
+The enabled blue dot blinks only for a verified animated canonical
+`cover.webp`. Static WebP and a path alone cannot establish animation.
+Frames remain steady.
 
 The combined Magenta/Purple frame uses existing pending COMP thumbnail and
 verified mismatch evidence together. A row moved to another Type applies where
@@ -54,18 +60,11 @@ and receives no count. Errors require existing incomplete or error evidence.
 Presentation choices leave processing predicates, identity, write verification
 and database authority with their existing owners.
 
-Save through **Save Media Classification**. Shared preferences use the
-existing PostgreSQL singleton and revision checks. Sharing is off by default
-and independent of artwork coordination and database ownership.
-
 ## Persistence and portable `.SPL`
 
-Media Classification is stored in Config v5 under
-`media_classification`. Both clients normalize the schema's settings version 2 through Config v5.
-Version 1 input adopts the replacement palette, ranks and enables. Compatible
-banner choices, sharing, WebP and disable controls migrate. The shared singleton
-uses a revision-checked update so two clients cannot overwrite one another's
-settings during migration.
+**Save Media Classification** writes `media_classification` version 2 to
+this installation's Config v5. There is no shared singleton, revision
+exchange, legacy database restore or peer switch.
 
 **IMPORT SETTINGS** and **EXPORT SETTINGS** use a versioned, non-JSON `.SPL`
 text document containing TOML. Either client can import this portable Config
@@ -91,25 +90,23 @@ Unknown or disallowed sections, oversized files, invalid versions, malformed
 TOML, invalid values, and path/secret injection attempts fail before imported
 Settings are activated.
 
-Full Settings backups include the client's Config v5, credentials and
-applicable interface and policy data. Encryption is optional. SQLite and
-PostgreSQL databases, diagnostic exports and reconciliation snapshots have
-their own controls. [Settings recovery](config-v5-reference.md#local-directories-and-settings-recovery)
+Keep local v4 recovery separate from portable preferences. Never restore
+prior SPLINED database records. See [v4 storage](storage-architecture-v4.md).
 
 ## Functional separation
 
 Media State, COMP, and Lifecycle continue to define states, verified evidence,
 completion criteria, error meaning, database authority, batch pinning,
-coordination, and AUDIO-INTEGRITY. Media Classification owns only configurable
+and AUDIO-INTEGRITY. Media Classification owns only configurable
 presentation conditions, colors, and ranks.
 
-Renderers evaluate functional evidence first. They apply sharing, enabled
+Renderers evaluate functional evidence first. They apply enabled
 conditions and user ranks, then project the winner or applicable fixed dots
 through the configured color or the neutral treatment for that surface.
 The materialized Artist Overview Card supplies reusable artwork references
 and display metadata. Its cached fields remain subordinate to current native
-catalog membership, classifications, overrides and processing evidence.
-[Shared Overview profiles](storage-architecture-v2.md#shared-artist-overview-profiles)
+catalog membership, classifications and processing evidence.
+[Local ownership](catalog-authority.md)
 
 No source may reverse that sequence or infer semantic state from the resulting
 display color.

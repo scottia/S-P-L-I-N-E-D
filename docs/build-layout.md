@@ -1,5 +1,18 @@
 # Release build source boundaries
 
+## V4 requirements under review on `dev-v4`
+
+[AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
+
+Retain `build/Windows` and `build/WEBGui`. Follow the
+[version and workflow map](release-management-v4.md) for the planned
+Workflow 21 builds, exact source verification and production packaging.
+Both evaluations must identify the same approved `dev-v4` revision.
+
+## V3 reference
+
+The instructions and evidence below apply to v3 only.
+
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
 > **Applicable references:** `GUARD-001..004` and `AUDIO-INTEGRITY-006`; [release automation](release-automation.md) distinguishes official builds from evaluation.

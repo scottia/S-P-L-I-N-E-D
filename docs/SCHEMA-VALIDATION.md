@@ -1,5 +1,112 @@
 # S:P:L:I:N:E:D — canonical policy and validation ledger
 
+[AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md)
+
+## V4 Stage 1 review status
+
+The owner approved the eight-stage direction and directed temporary retention
+of the two incompatible executable contracts. [#511](https://github.com/scottia/S-P-L-I-N-E-D/pull/511)
+proposes governing text. [#512](https://github.com/scottia/S-P-L-I-N-E-D/pull/512)
+proposes compatible JSON revisions. Neither draft changes `dev-v4` until
+reviewed and merged. The inspected base is
+`bf4e5807dbdd44cda5f79a5b200d4c2684561bc1`, with current v3 readers and
+contracts. Native support, deployment and parity remain unproven.
+
+| Input | Stage 1 review boundary |
+| --- | --- |
+| [Lifecycle](../schema/lifecycle-policy.json) | Protected change in #512. Preserve schema identity, both runtimes, ordered `LIFE-001..009`, refinements `WEB-LIFE-001..009`, guard and evidence requirements. Replace synchronized ownership with independent operation. |
+| [Media Classification](../schema/media-classification-settings.json) | #512 removes peer-only controls, types, ranks, swatches and defaults. Preserve viable order, defaults and independent WebP treatment. Update consumers later. |
+| [Settings UI](../schema/settings-ui.json) | #512 removes shared SQLite, peer connection and extra client lock controls. Preserve WebGUI's own PostgreSQL setting and independent settings-only portability. |
+| [COMP](../schema/comp-report-policy.json) and [Media State](../schema/media-state-classification.json) | Protected, byte-for-byte retained in both drafts by owner direction. They validate today's v3 inputs. They are pending retirement of fields below and cannot define the completed v4 runtime. |
+| [SQLite DDL](../schema/media.sql), [storage registry](../build/WEBGui/webgui/storage-paths.json) and examples | Reference inputs only. Changes belong to Stages 2–5. No DDL execution, live storage or migration in this documentation review. |
+
+## Required protected contract changes
+
+### COMP
+
+Affected requirements are `ART-004`, `SAFE-001`, `VISUAL-003`,
+`LIFE-004..009`, `WEB-LIFE-004..009`, `STATE-POLICY-001..004`,
+`AUDIO-INTEGRITY-001..006` and `GUARD-001..004`.
+
+- Retire `coordination.publish_verified_artwork_write`,
+  `coordination.publish_unresolved_identity_write` and the entire coordination
+  object. Keep `existing_artwork.completion_requires_authoritative_ids` true
+  when retiring the duplicate `coordination.completion_requires_authoritative_ids`.
+  Keep local verified-write evidence and unresolved outcomes distinct.
+- Retire `synchronization.startup_source` (local mirror),
+  `synchronization.async_revision_check` and
+  `synchronization.activate_only_when_idle`. Retire the entire synchronization object. Keep the current job's policy revision pinned.
+  No peer fetch, mirror, coordination publication or outbox replaces it.
+- Remove `classification.track_rows.dark_grey`, `opposing_transitions`,
+  `actions.swap_comp`, `actions.process_overridden`,
+  `actions.repair_comp.opposing` and `opposing_override` from `album_card_frames`.
+  Preserve local repair, per-track action, report refresh, ranking, grouping,
+  artwork-first preview, authoritative identity and preferred-size verification.
+- [Python validator](../build/WEBGui/webgui/comp_report_policy.py) lines 146–179
+  requires publication flags and exact mirror settings. Its loaders also use
+  stored revisions. [Rust types and validator](../build/Windows/src/comp_report_policy.rs)
+  lines 30–64, 137–139, 180–189 and 624–632 require those structures, transition
+  semantics and flags. Replace these dependencies before activating new JSON.
+
+### Media State
+
+Affected requirements are `ART-COLOR-001..006`, `ALB-COLOR-001..006`,
+`VISUAL-001..004`, `STATE-POLICY-001..004`, `LIFE-006/008`,
+`WEB-LIFE-006/008` and `GUARD-001..004`.
+
+- Remove `opposing_override` from `album.ranked_name_states`, `album.status_dots`
+  and `album.card_frames`, including override banner and forced grayscale.
+  Remove `ui_status_colors.overridden` and `ui_status_colors.override` and
+  retire descriptions that count overrides. Keep palette entries used elsewhere.
+- Replace `artist.ranked_states` condition `all_albums_complete_or_overridden`
+  with completion based on verified applicable work alone. Preserve `complete`
+  and `albumsComplete` identification, local evidence and all other conditions.
+  Keep actual per-installation database health checks. Remove peer probes and
+  shared policy selection from callers.
+- [Python](../build/WEBGui/webgui/media_state_policy.py) lines 93–208 and
+  [Rust](../build/Windows/src/media_state_policy.rs) lines 554–617 validate
+  exact Artist, Album and dot inventories. Remove peer loading and activation
+  paths as well. Preserve strict validation of color references, distinct
+  frame conditions and the auxiliary animated WebP dot.
+- The #512 presentation inventory is staged for the new contract. The
+  [Windows](../build/Windows/src/media_classification_settings.rs) and
+  [WebGUI](../build/WEBGui/webgui/media_classification_settings.py) readers
+  still contain sharing settings, row lookup and publication code. Remove
+  those references, including `sharing_enabled` access and portable shared
+  revisions, before application use. A JSON check cannot certify these consumers.
+
+## Validation dependencies and stop conditions
+
+1. Separately authorize coverage for `dev-v4`. The inherited
+   [workflow](../.github/workflows/validate.yml) filters PR bases to `dev`
+   and `main`. Its promotion assumptions and manual fallback reference `dev`.
+   Earlier validation of #511 against `dev` is not evidence for this base.
+   Require applicable real runs on the intended revisions before policy approval.
+2. Under separate authorization update native readers and both validators.
+   Preserve strict unaffected checks and rejection of malformed, missing or
+   unexpected rules. Exercise affected fixtures, wrong inventory, unsupported
+   revisions, invalid color keys, lost identity and stale decision negatives.
+   Do not add placeholders, inert defaults, ignore lists or validation exceptions.
+3. Review the two retained revisions in a later **separate protected Draft PR**
+   after required coverage and consumer support. Keep validation infrastructure,
+   validators and review tests out of the protected revision. Use the trusted
+   [base diff verifier](../.github/scripts/check_protected_policies.py) on
+   ordinary existing `100644` files and the complete [contract checks](../.github/scripts/validate_release_policy_contracts.py)
+   including isolated SQLite DDL when authorized. Do not weaken `GUARD-001..004`.
+4. For Stage 1 record the exact heads and local Markdown, source link, diff,
+   JSON, inventory and applicable Python validator results in the drafts.
+   Report GitHub Actions separately. The full DDL check creates a database
+   in memory and is outside this assignment. Do not claim merge readiness,
+   application conformance, parity or publication eligibility.
+
+See [release gates](release-management-v4.md) and the [implementation sequence](splined-v4-design.md).
+
+---
+
+## Historical v3 validation ledger
+
+The remainder records the v3 baseline, approvals and source evidence. Superseded obligations apply only to v3. Use the v4 sections above for `dev-v4`.
+
 This ledger separates the supported source, proposed changes, automated evidence
 and installed-client acceptance. [AGENTS.md](../AGENTS.md) governs the work,
 [POLICY-REGISTER.md](POLICY-REGISTER.md) defines the approved requirements, and

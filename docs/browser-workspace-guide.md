@@ -1,5 +1,20 @@
 # SPLINED WebGUI
 
+## V4 requirements under review on `dev-v4`
+
+[AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
+
+Use the [independent WebGUI catalog](catalog-authority.md) and private
+[Config v5](config-v5-reference.md). Remove SQLite comparison, Apply Safe,
+coordination status, SWAP and peer presentation. Preserve Desktop, Apple
+profiles, local progress and [per-track COMP evidence](comp-report-policy.md).
+Use indexed relationships before remote recovery. Verify real artwork
+writes before refreshing the local view or notifying Navidrome.
+
+## V3 reference
+
+The instructions and evidence below apply to v3 only.
+
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
 > **Applicable references:** `ART-001..004`, `SAFE-001`, `UI-001`, `LIFE-001..009`, `WEB-LIFE-001..009`, `VISUAL-001..004`, `STATE-POLICY-001..004`, `ALB-COLOR-001..006`, and `AUDIO-INTEGRITY-001..006`; [Media Classification Settings](../schema/media-classification-settings.json), [media-state](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), [lifecycle](../schema/lifecycle-policy.json), and [Config v5 settings](../schema/settings-ui.json).
@@ -343,7 +358,7 @@ unresolved entries, including any dependent Tracks shown with an Album. Select
 the snapshot, mounted paths, dependencies, and catalog revisions before it
 archives and retires the verified entries. A changed preview requires another
 review. The operation affects PostgreSQL and preserves SQLite, physical media,
-and protected WebGUI records. See [catalog retirement requirements](catalog-authority.md#sqlite-snap-comparison-and-postgresql-retirement).
+and protected WebGUI records. See [catalog retirement requirements](https://github.com/scottia/S-P-L-I-N-E-D/blob/bf4e5807dbdd44cda5f79a5b200d4c2684561bc1/docs/catalog-authority.md#sqlite-snap-comparison-and-postgresql-retirement).
 
 **Library & Files → Catalog Maintenance → Import an existing SQLite catalog**
 seeds an empty PostgreSQL catalog from a SQLite v2 or v3 snapshot. Enter the
