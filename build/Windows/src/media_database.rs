@@ -1930,6 +1930,13 @@ impl CatalogSnapshotSource {
         let db_path = database_path(&config.scan.cache_dir);
         let access = DatabasePathAccess::new(&db_path)
             .map_err(Unavailable)?;
+        let expected_journal = catalog_journal(access.path());
+        let read_only = || {
+            Unavailable(format!(
+                "Windows needs write access to refresh the SQLite catalog ({} journal).",
+                expected_journal.to_ascii_uppercase()
+            ))
+        };
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
         let mut connection =
             Connection::open_with_flags(access.path(), flags).map_err(|error| {
@@ -1938,9 +1945,7 @@ impl CatalogSnapshotSource {
                         Some(ErrorCode::CannotOpen | ErrorCode::ReadOnly)
                     )
                 {
-                    Unavailable(
-                        "A writable SQLite connection is required to guard SQLite publication.".into(),
-                    )
+                    read_only()
                 } else {
                     error.into()
                 }
@@ -1948,9 +1953,7 @@ impl CatalogSnapshotSource {
         connection.busy_timeout(Duration::ZERO)?;
         {
             if connection.is_readonly(MAIN_DB)? {
-                return Err(Unavailable(
-                    "A read-only SQLite connection cannot guard catalog publication.".into(),
-                ));
+                return Err(read_only());
             }
             // This connection reserves a transaction but never writes. Leave
             // WAL checkpointing to connections that already own that work.
@@ -1969,7 +1972,7 @@ impl CatalogSnapshotSource {
         }
         let journal: String =
             transaction.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
-        if journal != catalog_journal(access.path()) {
+        if journal != expected_journal {
             return Err(Unavailable(format!(
                 "Unexpected SQLite journal mode for publication: {journal}."
             )));
