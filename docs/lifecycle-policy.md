@@ -1,8 +1,12 @@
-# Shared Windows/WebGUI lifecycle policy
+# Windows and WebGUI lifecycle policy
 
-> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
->
-> **Applicable references:** [canonical lifecycle contract](../schema/lifecycle-policy.json), `LIFE-001..009`, `WEB-LIFE-001..009`, and `GUARD-004`; this mapping does not create additional behavioral requirements.
+> **SPLINED v4 · Stage 1 · Pending owner review on `dev-v4`.** This is a development requirement. The shipped clients still implement v3.
+> [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
+
+`LIFE-001..009` and `WEB-LIFE-001..009` keep their stable mappings in
+the [proposed lifecycle revision](https://github.com/scottia/S-P-L-I-N-E-D/pull/512).
+Apply `GUARD-004`. Run native validation independently before relying on
+either consumer. Preserve all verification and fail-closed outcomes.
 
 The checked-in [`schema/lifecycle-policy.json`](../schema/lifecycle-policy.json)
 defines the **common lifecycle acceptance contract** for equivalent operations
@@ -25,15 +29,15 @@ storage engine. Windows uses Rust/Slint and SQLite; WebGUI uses browser
 JavaScript, Python and PostgreSQL. The clients may implement equivalent
 rules with different native primitives.
 
-**A JSON policy is not a database link.** The contract does not connect
-SQLite to PostgreSQL, copy catalog data, create schema migrations, replace
-reconciliation, or modify the Windows-managed synchronized field set.
-For actual catalog authority and durable artwork events see
-[catalog-authority.md](catalog-authority.md).
+Each client uses only its own new catalog. Eliminate previous SPLINED data,
+peer access, coordination work, transfers, sharing controls, mirroring and
+opposing indicators. Preserve local completion evidence, current-operation
+ownership, pinned COMP decisions, readback verification and audio integrity.
+Follow [v4 catalog authority](catalog-authority.md).
 
 The approved WebGUI-specific `WEB-LIFE-001..009` rules remain
 in the [Policy Register](POLICY-REGISTER.md) as refinements. The shared
-`LIFE-001..009` shared rules apply the equivalent *behavioral guarantees*
+`LIFE-001..009` rules apply the equivalent *behavioral guarantees*
 to supported Windows workflows too. When a client does not expose an
 equivalent operation, record the nonapplicable surface rather than inventing
 new controls or copying UI code.
@@ -44,17 +48,24 @@ new controls or copying UI code.
 | --- | --- | --- | --- |
 | `LIFE-001` | Latest valid operation/selection wins; obsolete work cannot repaint current state | `build/Windows/src/application.rs`, `scan_controller.rs`, `ui/app.slint` | `build/WEBGui/webgui/static/app.js`, `static/operations.js` |
 | `LIFE-002` | Render usable indexed library/overview without waiting for unrelated secondary hydration | `build/Windows/src/media_database.rs`, `application.rs`, Slint model/bindings | `build/WEBGui/webgui/catalog.py`, `static/app.js` |
-| `LIFE-003` | Bound discovery, metadata, image hydration, indexing probes and coordination; no request storms | `build/Windows/src/scan_controller.rs`, `catalog_index_coordinator.rs`, image-cache paths | `build/WEBGui/webgui/index_coordinator.py`, `static/app.js`, `static/operations.js` |
+| `LIFE-003` | Bound discovery, metadata, image hydration, indexing probes and refreshes; no request storms | `build/Windows/src/scan_controller.rs`, `catalog_index_coordinator.rs`, image-cache paths | `build/WEBGui/webgui/index_coordinator.py`, `static/app.js`, `static/operations.js` |
 | `LIFE-004` | Staged/running/review/terminal work stays coherent, recoverable and fail-closed | `build/Windows/src/application.rs`, `scan_runtime.rs`, `scan_controller.rs` | `build/WEBGui/webgui/jobs.py`, `static/operations.js` |
 | `LIFE-005` | Status is generation-owned; staging is not verified completion | `build/Windows/src/application.rs`, `scan_controller.rs`, Slint UI | `build/WEBGui/webgui/jobs.py`, `static/operations.js` |
-| `LIFE-006` | Selection preserves verified evidence. Shared rows govern typed indicators, frames, independent dots and COMP report presentation. | `build/Windows/src/media_state_policy.rs`, `application.rs`, `ui/app.slint` | `build/WEBGui/webgui/media_state_policy.py`, `catalog.py`, `static/app.js` |
+| `LIFE-006` | Selection preserves verified evidence. Local settings govern typed indicators, frames, independent dots and COMP report presentation. | `build/Windows/src/media_state_policy.rs`, `application.rs`, `ui/app.slint` | `build/WEBGui/webgui/media_state_policy.py`, `catalog.py`, `static/app.js` |
 | `LIFE-007` | Typed Artist/Album search, shared `ART-004` catalog identity/credit resolution, pinned COMP selection, configured embedded dimensions and artwork-only writes | `build/Windows/src/media_database.rs`, `application.rs`, `comp_report_policy.rs`, `scan_runtime.rs` | `build/WEBGui/webgui/backend/splined_media_tags.py`, `catalog.py`, `comp_report_policy.py`, `services.py`, `static/operations.js` |
-| `LIFE-008` | Revalidation and background work preserve authoritative synchronized fields and separate owned evidence | `build/Windows/src/media_database.rs`, `catalog_index_coordinator.rs` | `build/WEBGui/webgui/catalog_authority.py`, `services.py`, `index_coordinator.py` |
-| `LIFE-009` | Focused regression acceptance of lifecycle transitions, shared classification revisions, selected-Artist counts and filtering through native implementations | Applicable Windows Rust/Slint and installed-client tests | Applicable WebGUI Python/browser/PostgreSQL and installed-client tests |
+| `LIFE-008` | Revalidation and background work preserve each client’s own verified records and operational evidence | `build/Windows/src/media_database.rs`, `catalog_index_coordinator.rs` | `build/WEBGui/webgui/catalog_authority.py`, `services.py`, `index_coordinator.py` |
+| `LIFE-009` | Focused regression acceptance of lifecycle transitions, independent classification settings, selected-Artist counts and filtering through native implementations | Applicable Windows Rust/Slint and installed-client tests | Applicable WebGUI Python/browser/PostgreSQL and installed-client tests |
 
-The paths above locate the native code that implements each outcome.
+The paths above locate the native code to review for each outcome.
 Acceptance requires source tracing, targeted tests, and installed-client
 evidence for the affected behavior.
+
+## V3 evidence and review history
+
+The following records cover v3 implementations and their original scope.
+Synchronization tests, coordinated loading, peer authority and v3 branch
+instructions are historical only. Use the [v4 validation plan](splined-v4-design.md#stage-8--client-builds-and-testing)
+for new installed evidence.
 
 ## Focused source and behavior evidence
 

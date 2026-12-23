@@ -1,5 +1,18 @@
 # Windows SQLite schema upgrade preparedness
 
+## V4 requirements under review on `dev-v4`
+
+[AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
+
+Exclude the entire v3 upgrade and restoration path from v4.
+[Stage 3](splined-v4-design.md#stage-3--database-initialization) requires
+a fresh SQLite database without opening an older one. Leave existing
+installations and backups independent.
+
+## V3 reference
+
+The instructions and evidence below apply to v3 only.
+
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
 > **Applicable references:** [SQLite DDL](../schema/media.sql), [catalog authority](catalog-authority.md), `SAFE-001`, `LIFE-008..009`, and `GUARD-001..004`; historical migration preparation is not authorization for a new migration.

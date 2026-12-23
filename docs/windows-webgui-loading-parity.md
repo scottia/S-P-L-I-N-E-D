@@ -1,5 +1,18 @@
 # Windows and WebGUI library-loading parity review
 
+## V4 requirements under review on `dev-v4`
+
+[AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
+
+Use [lifecycle requirements](lifecycle-policy.md) to test independent
+cold and warm starts, selection, stale responses, bounded work and offline
+recovery. Collect new evidence for the same revision in both clients.
+Exclude peer ownership, synchronization and mirror probes from v4.
+
+## V3 reference
+
+The instructions and evidence below apply to v3 only.
+
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
 > **Applicable references:** [lifecycle](../schema/lifecycle-policy.json), [catalog authority](catalog-authority.md), `ART-001..004`, `SAFE-001`, `UI-001`, `LIFE-001..009`, and `WEB-LIFE-001..009`, [Media State](../schema/media-state-classification.json), and `STATE-POLICY-001..004`. The historical review below retains its original baseline.

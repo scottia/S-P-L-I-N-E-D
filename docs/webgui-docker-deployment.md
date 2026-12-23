@@ -1,5 +1,21 @@
 # WebGUI Docker deployment
 
+## V4 requirements under review on `dev-v4`
+
+[AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
+
+Stage 2 requires [new service mounts](storage-architecture-v4.md).
+Use isolated `/v4_common` resources, a fresh private PostgreSQL deployment
+and a separate mapped media root. Check permissions and persistence in
+both Compose variants. Remove snapshot binds, outboxes, legacy paths and
+Windows connection assumptions. Never attach a previous data volume.
+[Stage 8](splined-v4-design.md#stage-8--client-builds-and-testing) requires
+fresh and restarted installs.
+
+## V3 reference
+
+The instructions and evidence below apply to v3 only.
+
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
 > **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [catalog authority](catalog-authority.md), `LIFE-002`, `LIFE-008..009`, and `WEB-LIFE-008..009`; deployment does not establish a second catalog authority.

@@ -1,5 +1,20 @@
 # Official release automation
 
+## V4 requirements under review on `dev-v4`
+
+[AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
+
+Use the [v4 production procedure](release-management-v4.md).
+Keep Workflow 20 on `dev`. Future Workflow 21 evaluates `dev-v4` without
+publication. Promote the approved version directly from `dev-v4` to
+`main`. Official workflows must stop on version conflicts and tag the
+verified production commit. Historical runner increments and detached
+preparation commits are excluded from v4.
+
+## V3 reference
+
+The instructions and evidence below apply to v3 only.
+
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
 > **Applicable references:** `GUARD-001..004` and `AUDIO-INTEGRITY-006`; [build layout](build-layout.md). Official release validation and evaluation remain distinct.
