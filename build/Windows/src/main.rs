@@ -9884,7 +9884,6 @@ fn save_media_classification_async(
 fn preview_setup_database_path_ui(ui: &AppWindow, value: &str) {
     let value = value.trim();
     if value.is_empty() {
-        ui.set_setup_database_network_path(false);
         ui.set_setup_database_summary(
             "Choose the directory that owns workspace-v4.sqlite; Setup will report whether it is new or existing."
                 .into(),
@@ -9895,7 +9894,6 @@ fn preview_setup_database_path_ui(ui: &AppWindow, value: &str) {
     let network = is_remote_path(&directory);
     let database = database_path(&directory);
     let database_display = splined_core::portable::display_path(&database);
-    ui.set_setup_database_network_path(network);
     ui.set_setup_database_summary(
         format!(
             "{} SQLite target · {} · Existing-file details are checked when Setup starts.",
@@ -9915,7 +9913,6 @@ fn update_setup_storage_fields(ui: &AppWindow, path: &str, config: Option<&Confi
         ui.set_settings_log_dir(SharedString::default());
         ui.set_settings_credential_dir(SharedString::default());
         ui.set_settings_sample_dir(SharedString::default());
-        ui.set_setup_database_network_path(false);
         ui.set_setup_database_summary("Choose an absolute Storage Root.".into());
         return;
     };
@@ -10109,7 +10106,6 @@ fn inspect_setup_database_path_ui(ui: &AppWindow, value: &str) {
             database_display
         ),
     };
-    ui.set_setup_database_network_path(network);
     ui.set_setup_database_summary(summary.into());
 }
 
@@ -20155,11 +20151,9 @@ fn read_setup_library_fields(ui: &AppWindow, config: &mut Config) {
 }
 
 fn validate_setup_sqlite_storage(config: &Config) -> Result<(), String> {
-    if is_remote_path(Path::new(&config.scan.cache_dir)) {
-        return Err(
-            "Select a local v4_common directory for the Windows SQLite database."
-                .to_string(),
-        );
+    let storage = config.storage().ok_or("Select the v4_common storage root in Setup.")?;
+    if Path::new(&config.scan.cache_dir) != storage.path("sqlite") {
+        return Err("Windows uses its own _db/sqlite directory under v4_common.".into());
     }
     Ok(())
 }
@@ -24984,10 +24978,7 @@ fn sync_media_classification_ui(ui: &AppWindow, state: &ApplicationState) {
             .iter()
             .collect::<Vec<_>>();
         if group.rankable {
-            definitions.sort_by_key(|definition| (
-                definition.kind != "override",
-                media_settings.ranks.get(&definition.key).copied().unwrap_or(u8::MAX),
-            ));
+            definitions.sort_by_key(|definition| media_settings.ranks.get(&definition.key).copied().unwrap_or(u8::MAX));
         }
         let mut media_rows = Vec::with_capacity(definitions.len());
         for (index, definition) in definitions.into_iter().enumerate() {
@@ -26993,7 +26984,6 @@ fn artist_overview_is_fully_complete(
 
 fn library_status_color(status: &str) -> Color {
     let status_key = match status.trim().to_ascii_lowercase().as_str() {
-        "overridden" | "override" => "overridden",
         "processed" => "processed",
         "bypassed"
         | "artist bypass"

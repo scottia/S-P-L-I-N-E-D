@@ -85,6 +85,31 @@ mod tests {
     use crate::config::{Config, load_config_at_path};
 
     #[test]
+    fn common_root_keeps_windows_work_private_and_reuses_art() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("v4_common");
+        let web = root.join("_config/webgui/workspace.toml");
+        let art = root.join("_shared/art/artist_art/portrait.png");
+        for path in [&web, &art] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"fixture").unwrap();
+        }
+        let storage = Storage::new(&root).unwrap();
+        let mut config = Config::default();
+        config.apply_storage(&storage);
+        assert_eq!(storage.path("artist_art").join("portrait.png"), art);
+        assert_eq!(storage.path("sqlite"), root.join("_db/sqlite"));
+        assert_eq!(storage.path("tmp"), root.join("_cache/tmp/windows"));
+        assert!(storage.path("artist_search").starts_with(storage.path("tmp")));
+        assert_eq!(storage.path("config_windows"), root.join("_config/windows"));
+        assert_eq!(storage.path("credentials_windows"), root.join("_credentials/windows"));
+        assert!(!paths().contains_key("config_webgui"));
+        assert!(!paths().contains_key("pgdata"));
+        assert_eq!(std::fs::read(web).unwrap(), b"fixture");
+        assert_eq!(std::fs::read(art).unwrap(), b"fixture");
+    }
+
+    #[test]
     fn windows_directory_choices_survive_reload_without_overriding_storage_authority() {
         let fixture = tempfile::tempdir().unwrap();
         let storage = Storage::new(fixture.path().join("v4_common")).unwrap();

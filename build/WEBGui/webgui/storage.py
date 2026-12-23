@@ -76,7 +76,12 @@ class Storage:
     def path(self, purpose):
         if purpose not in WEB_PATHS:
             raise KeyError(purpose)
-        return local_path(self.root / PATHS[purpose])
+        relative = Path(PATHS[purpose])
+        if relative.parts[:2] == ("_cache", "tmp"):
+            relative = Path("_cache", "tmp", "webgui", *relative.parts[2:])
+        elif purpose in ("comp_work", "comp_report"):
+            relative /= "webgui"
+        return local_path(self.root / relative)
 
     def setup(self):
         for key in WEB_PATHS:
@@ -96,7 +101,8 @@ class Storage:
         return {kind: self.path(purpose) for kind, purpose in WORKSPACES.items()}
 
     def thumbnail_cache(self):
-        mode = "navidrome" if self.credential("navidrome").is_file() else "default_thumb_cache"
+        provider = local_path(self.path("credentials_webgui") / "navidrome.json")
+        mode = "navidrome" if provider.is_file() or self.credential("navidrome").is_file() else "default_thumb_cache"
         return self.path(mode)
 
 

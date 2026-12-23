@@ -418,7 +418,8 @@ fn windows_setup_keeps_library_and_local_sqlite_controls_available_after_portabl
     assert_eq!(Path::new(ui.get_setup_loaded_archive_path().as_str()), archive);
     assert_eq!(Path::new(ui.get_settings_log_dir().as_str()), logs);
 
-    ui.set_setup_database_network_path(true);
+    ui.set_settings_database_dir(r"\\server\media\v4_common\_db\sqlite".into());
+    assert!(!ui.get_setup_ready());
     assert!(ui.get_settings_music_library().is_empty());
 
     let browsed_music = Rc::new(Cell::new(false));
@@ -451,6 +452,9 @@ fn windows_setup_keeps_library_and_local_sqlite_controls_available_after_portabl
     assert!(browsed_music.get(), "Music Library Browse is unreachable");
     assert!(ui.get_settings_music_library().is_empty());
     assert!(!storage.path("sqlite").join("workspace-v4.sqlite").exists());
+    ui.set_settings_configuration_dir(storage.root().to_string_lossy().as_ref().into());
+    ui.set_settings_music_library(fixture.path().to_string_lossy().as_ref().into());
+    assert!(ui.get_setup_ready(), "A mapped root must not block saving a Windows-only catalog");
 }
 
 #[test]

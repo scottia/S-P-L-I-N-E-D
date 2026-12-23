@@ -2508,12 +2508,11 @@ export component AppWindow inherits Window {
     in-out property <bool> setup-saving: false;
     private property <bool> setup-library-ready: root.settings-music-library != "";
     private property <bool> setup-inputs-enabled: !root.setup-saving && !root.settings-storage-checking;
-    private property <bool> setup-ready: root.settings-configuration-dir != "" && root.setup-library-ready && root.setup-inputs-enabled && !root.setup-database-network-path;
+    out property <bool> setup-ready: root.settings-configuration-dir != "" && root.setup-library-ready && root.setup-inputs-enabled;
     in-out property <bool> setup-storage-pinned: false;
     in-out property <bool> setup-storage-has-config: false;
     in-out property <string> setup-loaded-archive-path: "";
     in-out property <string> setup-message;
-    in property <bool> setup-database-network-path: false;
     in property <string> setup-database-summary: "Choose the directory that owns workspace-v4.sqlite.";
     in-out property <bool> setup-progress-failed: false;
     in-out property <string> setup-progress-phase: "Review setup paths";
@@ -2984,9 +2983,9 @@ export component AppWindow inherits Window {
                     SetupPathField { label: "Soundtracks"; value <=> root.settings-soundtracks-path; hint: "Defaults to Media Library"; summary: "Independent optional root for soundtrack Albums; it may be outside Various Artist."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("soundtracks"); guide => root.open-about-link("setup-soundtracks"); }
                     SetupPathField { label: "Curated Compilations"; value <=> root.settings-curated-compilations-path; hint: "Defaults to Media Library"; summary: "Highest-priority category root; Albums remain overview cards but leave Artist file lists."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("curated-compilations"); guide => root.open-about-link("setup-curated"); }
                     SetupPathField { label: "Scan Library (optional)"; value <=> root.settings-scan-library; hint: "Defaults to Media Library when blank"; summary: "Optional discovery boundary; blank scans the Music Library and never changes its authority."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("scan"); guide => root.open-about-link("setup-scan"); }
-                    SetupPathField { label: "SQLite/database directory"; value <=> root.settings-database-dir; hint: "Directory that owns workspace-v4.sqlite"; summary: "This Windows installation stores its SQLite database here."; enabled: false; browse => root.browse-setting-directory("database"); guide => root.open-about-link("setup-database"); edited(value) => root.setup-database-path-edited(value); }
+                    SetupPathField { label: "SQLite/database directory"; value <=> root.settings-database-dir; hint: "Directory that owns workspace-v4.sqlite"; summary: "Only Windows opens this SQLite database. The v4_common folder can also hold WebGUI artwork."; enabled: false; browse => root.browse-setting-directory("database"); guide => root.open-about-link("setup-database"); edited(value) => root.setup-database-path-edited(value); }
 
-                    Text { text: root.setup-database-network-path ? "Select a local v4_common folder for SQLite." : root.setup-database-summary; color: AppTheme.foreground; }
+                    Text { text: root.setup-database-summary; color: AppTheme.foreground; }
 
                     Heading { text: "Supporting Storage"; color: AppTheme.cyan; height: (30px * AppTheme.ui-scale); }
                     Text { text: "Storage Root provides the default folders. You can choose a different location for Artist Images, Logs, or Sample Images."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (40px * AppTheme.ui-scale); }

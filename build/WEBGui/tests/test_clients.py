@@ -81,6 +81,25 @@ class Installation(unittest.TestCase):
         fixture(self.music)
         self.store = setup(self.root/"v4_common", self.music, "Compilations", 64)
 
+    def test_same_root_uses_shared_art_and_private_workspaces(self):
+        root = self.store.root
+        windows = root / "_config/windows/workspace.toml"
+        windows.parent.mkdir(parents=True)
+        windows.write_bytes(b"windows")
+        self.assertEqual(self.store.path("artist_art"), root / "_shared/art/artist_art")
+        self.assertEqual(self.store.path("staged_artwork"), root / "_shared/embedding_queue/staged_artwork")
+        self.assertEqual(self.store.path("tmp"), root / "_cache/tmp/webgui")
+        self.assertTrue(self.store.path("artist_search").is_relative_to(self.store.path("tmp")))
+        self.assertEqual(self.store.path("credentials_webgui"), root / "_credentials/webgui")
+        (self.store.path("credentials_webgui") / "navidrome.json").write_text("{}")
+        self.assertEqual(self.store.thumbnail_cache(), root / "_shared/navidrome")
+        for key in ("sqlite", "credentials_windows", "config_windows"):
+            with self.assertRaises(KeyError):
+                self.store.path(key)
+        self.store.setup()
+        self.assertEqual(windows.read_bytes(), b"windows")
+        self.assertFalse((root / "_db/sqlite").exists())
+
     def test_layout_and_rejections(self):
         self.assertFalse((self.store.root / "_db/sqlite").exists())
         with self.assertRaises(KeyError):

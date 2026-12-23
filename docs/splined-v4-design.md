@@ -2,16 +2,28 @@
 
 The Windows and WebGUI artwork workspaces use the v3.0.56 client source. Each client owns its settings, media classification, artist cache, queues and completion records. Windows and WebGUI each open a local library, show candidate covers, preview a selected picture and verify an individual embed. The first test is simple. Put a song on an artist album and on a curated compilation. The compilation should offer the artist album’s finished cover, even without a compilation release ID.
 
-## Two independent installations
+## One storage layout, independent databases
 
-| Client | Application | Fresh store under its own `v4_common` |
+| Client | Application | Private store |
 | --- | --- | --- |
 | Windows | `build/Windows` | `_db/sqlite/workspace-v4.sqlite`, local queue and `splined-v4.sqlite` for local matches |
 | WebGUI | `build/WEBGui` | PostgreSQL database `splined_v4` for standalone or `splined_dev4` for the existing server |
 
-Each client initializes its own empty store and checks the installation identity on reopen. Use a separate root per installation. Neither client reads previous SPLINED data or needs the other client. Music folders and their artwork are available for fresh indexing. Refresh discovers changes made in those folders.
+Each client initializes its own empty store and checks the installation identity on reopen. Both clients can use the same physical `v4_common` folder. Map it on Windows or choose a local root. Mount the corresponding folders in Docker under `/splined/v4_common`. Neither client reads previous SPLINED data or needs the other client. Music folders and their artwork are available for fresh indexing. Refresh discovers changes made in those folders.
 
-[Storage paths](../build/WEBGui/webgui/storage-paths.json) retain `_config`, `_credentials`, `_db`, `_backups`, `_cache`, `_logs` and `_shared`. The last directory holds artwork resources inside one installation. The main workspace indexes each library with the native client. The local-matches view has its own refresh and uses the same [table definitions and matching query](../build/WEBGui/webgui/library.sql) in both clients. In WebGUI, open **Settings → Library changes → Tracks and local matches**. On Windows, run `splined.exe --local-matches`.
+[Storage paths](../build/WEBGui/webgui/storage-paths.json) retain `_config`, `_credentials`, `_db`, `_backups`, `_cache`, `_logs` and `_shared`. Both clients can reuse the same artist art, Navidrome artwork, default thumbnails, similar-artist images and unknown-artist assets in `_shared`. The `_shared/embedding_queue/staged_artwork` folder holds prepared pictures. Each database keeps its own job records.
+
+| Resource | Windows | WebGUI |
+| --- | --- | --- |
+| Settings | `_config/windows` | `_config/webgui` |
+| Provider credentials | `_credentials/windows` | `_credentials/webgui` |
+| Temporary work | `_cache/tmp/windows` | `_cache/tmp/webgui` |
+| Artist profile cache | `_cache/windows/artist-overview` | `_cache/webgui/artist-overview` |
+| Logs | `_logs/sqlite` | `_logs/postgres` |
+
+Each client saves its own media classification preferences. Portable settings exclude classifications. Keep provider credentials in the client directory and leave existing database, coordination and policy files out of the new installation.
+
+The main workspace indexes each library with the native client. The local-matches view has its own refresh and uses the same [table definitions and matching query](../build/WEBGui/webgui/library.sql) in both clients. In WebGUI, open **Settings → Library changes → Tracks and local matches**. On Windows, run `splined.exe --local-matches`.
 
 ## Try it on a test copy
 
@@ -25,7 +37,7 @@ Use Rust stable with the MSVC build tools. From the repository root run
 cargo run --locked --manifest-path build/Windows/Cargo.toml
 ```
 
-Choose the music folder and a dedicated `v4_common` directory in Setup. The portable artwork workspace defaults to `v4_common` beside the executable. Set `SPLINED_STORAGE_ROOT` before launch to choose another absolute path ending in `v4_common`. Workspace settings live in `_config/windows/workspace.toml` and `ui.toml`. The local-matches view reads its own `config.toml`. Use the same root for both views.
+Choose the music folder and `v4_common` itself in Setup. On a mapped drive Windows uses a rollback journal for its private catalog and queue. Only one Windows installation should own that SQLite directory. WebGUI needs no mount for SQLite or its backups. The portable artwork workspace defaults to `v4_common` beside the executable. Set `SPLINED_STORAGE_ROOT` before launch to choose another absolute path ending in `v4_common`. Workspace settings live in `_config/windows/workspace.toml` and `ui.toml`. The local-matches view reads its own `config.toml`. Use the same root for both views.
 
 ### WebGUI
 

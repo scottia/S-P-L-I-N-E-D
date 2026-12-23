@@ -18,6 +18,15 @@ pub(crate) fn paths() -> &'static HashMap<String, String> {
         .filter(|(k, _)| {
             k != "queue_sqlite" && !k.contains("postgres") && !k.ends_with("_webgui") && k != "pgdata" && k != "web_images"
         })
+        // Artwork stays at the common path. Scratch work belongs to this client.
+        .map(|(key, mut rel)| {
+            if rel == "_cache/tmp" || rel.starts_with("_cache/tmp/") {
+                rel = rel.replacen("_cache/tmp", "_cache/tmp/windows", 1);
+            } else if key == "comp_work" || key == "comp_report" {
+                rel.push_str("/windows");
+            }
+            (key, rel)
+        })
         .collect()
     })
 }

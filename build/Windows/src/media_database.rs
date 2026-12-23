@@ -1828,9 +1828,7 @@ struct DatabasePathAccess {
     sqlite_path: PathBuf,
 }
 
-// Keep both the network mapping and the shared client lock alive until the
-// SQLite connection has actually closed. Some runtime cache methods return a
-// connection to their caller rather than doing all work in one stack frame.
+// Keep the resolved catalog path with the connection for its entire lifetime.
 struct RuntimeConnection {
     connection: Connection,
     _database_access: DatabasePathAccess,
@@ -1913,6 +1911,18 @@ pub(crate) struct CatalogPublicationGuard<'a> {
     _transaction: Transaction<'a>,
 }
 
+// Use the same journal choice as the private embedding queue on mapped drives.
+fn catalog_journal(path: &Path) -> &'static str {
+    if crate::safe_write::is_remote_path(path) { "delete" } else { "wal" }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn network_catalog_uses_a_rollback_journal_without_opening_the_share() {
+    let remote = Path::new(r"\\server\music\v4_common\_db\sqlite\workspace-v4.sqlite");
+    assert_eq!(catalog_journal(remote), "delete");
+}
+
 impl CatalogSnapshotSource {
     pub(crate) fn read(config: &Config) -> Result<(Self, MediaSnapshot), CatalogPublicationError> {
         use CatalogPublicationError::Unavailable;
@@ -1929,7 +1939,7 @@ impl CatalogSnapshotSource {
                     )
                 {
                     Unavailable(
-                        "A writable SQLite connection is required to guard WAL publication.".into(),
+                        "A writable SQLite connection is required to guard SQLite publication.".into(),
                     )
                 } else {
                     error.into()
@@ -1939,7 +1949,7 @@ impl CatalogSnapshotSource {
         {
             if connection.is_readonly(MAIN_DB)? {
                 return Err(Unavailable(
-                    "A read-only WAL connection cannot guard catalog publication.".into(),
+                    "A read-only SQLite connection cannot guard catalog publication.".into(),
                 ));
             }
             // This connection reserves a transaction but never writes. Leave
@@ -1959,7 +1969,7 @@ impl CatalogSnapshotSource {
         }
         let journal: String =
             transaction.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
-        if journal != "wal" {
+        if journal != catalog_journal(access.path()) {
             return Err(Unavailable(format!(
                 "Unexpected SQLite journal mode for publication: {journal}."
             )));
@@ -1993,7 +2003,7 @@ impl CatalogSnapshotSource {
             Self {
                 connection,
                 _access: access,
-                behavior: TransactionBehavior::Immediate,
+                behavior: if journal == "delete" { TransactionBehavior::Deferred } else { TransactionBehavior::Immediate },
                 version,
                 generation,
             },
@@ -4677,7 +4687,7 @@ fn open_database(path: &Path) -> Result<Connection, String> {
     connection
         .pragma_update(None, "foreign_keys", "ON")
         .map_err(db_error("enable SQLite foreign keys"))?;
-    let journal = "wal";
+    let journal = catalog_journal(path);
     let mut actual_journal: String = connection
         .pragma_query_value(None, "journal_mode", |row| row.get(0))
         .map_err(db_error("read SQLite journal mode"))?;
@@ -4695,7 +4705,7 @@ fn open_database(path: &Path) -> Result<Connection, String> {
         ));
     }
     connection
-        .pragma_update(None, "synchronous", "NORMAL")
+        .pragma_update(None, "synchronous", if journal == "delete" { "FULL" } else { "NORMAL" })
         .map_err(db_error("configure SQLite synchronization"))?;
     if current == 0 {
         connection
