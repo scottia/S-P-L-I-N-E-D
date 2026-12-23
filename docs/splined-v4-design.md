@@ -1,22 +1,23 @@
 # SPLINED v4.0.0 · Windows and WebGUI
 
-**Open your library, pick an artist and work on the artwork.** SPLINED brings
-together the images you already have, the tools to improve them and the
-sources you choose to search. A cover you finish once is available wherever
-that album’s recordings appear in your library.
+Open either client, see the last indexed library immediately, and start working on art.
+When Navidrome is available, import its library relationships on a schedule. A COMP
+Report should be able to find a recording on an artist’s own album and offer the
+finished local cover without another online search.
 
-Both clients offer the full experience. Connect to Navidrome or choose local
-music folders. Keep using your preferred players. The SPLINED plugin for
-Navidrome is optional.
+SPLINED keeps two full clients. Windows uses its own SQLite database. WebGUI uses
+its own PostgreSQL database. Both support local library import without Navidrome.
+The optional SPLINED plugin for Navidrome can help with configuration and artwork
+actions. Neither client needs the plugin, the other client, or a new central service.
 
 [Library](#what-changes-for-the-user) · [COMP Report](#comp-matching-and-artwork-reuse) · [Architecture](#import-once-query-locally) · [Plugin](#optional-splined-plugin-for-navidrome) · [Delivery](#delivery-stages)
 
 ## What changes for the user
 
-On first launch, offer **Connect to Navidrome** and **Use local files**.
-With Navidrome, sign in, select accessible libraries and map them to music
-folders. For standalone use, choose the folders directly. Select curated
-compilation folders and set up any additional artwork providers you want.
+Lead with **Connect to Navidrome** and offer **Use local files** on the
+same screen. With Navidrome, sign in, select accessible libraries and
+map them to music folders. For standalone use, choose the folders directly.
+Select curated compilation folders and set up any extra artwork providers.
 SPLINED handles the catalog.
 
 On return, open the last complete library immediately. Show when it was
@@ -64,6 +65,9 @@ editions fit, show them and remember which one the user selected.
 A known recording may need a better image. Search the selected artwork
 providers without repeating the identity lookup. An image can also be
 previewed while the recording is unresolved. Show the remaining decision.
+Keep the selected release and image through preparation and embedding.
+Each completed track needs its own artist and recording identity and a
+verified front image at the preferred size.
 
 ## Import once, query locally
 
@@ -96,14 +100,18 @@ and a compilation needs no release ID to exist in the library.
 
 Each installation starts fresh and indexes the existing files. The clients
 work independently. A second client sees saved artwork on its next refresh.
-Neither needs access to the other’s database, settings or queue.
+Neither needs access to the other’s database, settings or queue. Fresh
+indexing can rediscover saved covers directly from disk. Each client keeps
+its own history of the work it performed.
 
 ### Refresh and recovery
 
 Keep the last complete view available during a refresh. Update affected
 albums, tracks and images together. Respect changes in library access.
 A missing folder or interrupted import should never empty the catalog.
-Check local banners independently of portraits.
+Refresh only the affected artwork and previews, including a local banner
+that changed independently of the artist portrait. After a save, show the
+local result immediately and report any delayed server update separately.
 
 ## Individual artwork verification
 
@@ -128,7 +136,8 @@ artwork types, provider order and preferred sizes. An explicit plugin value
 wins for the paired library. Omitted values inherit the local setting and
 then the default. Show where each value came from. Disabling the plugin
 restores local choices for new work. Credentials, paths on the device,
-themes and display profiles stay private.
+themes and display profiles stay private. Keep the settings chosen at the
+start of a batch until it finishes. The plugin leaves `navidrome.toml` alone.
 
 ### Proposed handoff for review
 
@@ -140,6 +149,25 @@ A paired installation could receive the library and item IDs, open an
 artwork review and return its status. The client resolves the local file.
 A desktop user can also import a profile and open the item directly without
 running a background service.
+
+<details>
+<summary>Proposed interface for the optional plugin</summary>
+
+These are candidate SPLINED operations for a paired client. Navidrome’s
+[plugin interface](https://github.com/navidrome/navidrome/blob/v0.66.0/plugins/README.md)
+determines which entry points are possible.
+
+| Operation | Purpose |
+| --- | --- |
+| `PUT /api/v4/plugin/profile` | Share the administrator’s settings for a selected library. |
+| `POST /api/v4/artwork/reviews` | Open the selected item in SPLINED. Repeating the request returns the same review. |
+| `GET /api/v4/artwork/reviews/{id}` | Return the requesting user’s artwork and refresh status. |
+
+Limit access to the user’s authorized library. Send identifiers over an
+authenticated connection. Keep local file paths and provider credentials
+in SPLINED.
+
+</details>
 
 ## API integration
 
@@ -154,42 +182,52 @@ where supported by the connected server.
 | Retrieve biographies and image previews | `getArtistInfo2`, `getCoverArt` |
 | Refresh changed folders | Targeted `startScan` when permitted, then `getScanStatus` as needed |
 
-**Import choice.** Compare the API’s artist roles, recording links, paths
-and albums without release IDs with a read-only Navidrome export of the same
-sample library. Prefer credential-only setup where it supplies the needed
-relationships. Import only the selected music library information.
+**Import choice.** Prefer the authenticated API when it supplies complete
+relationships. Also evaluate direct import of a consistent, read-only
+Navidrome database export. Compare artist roles, recording links, relative
+paths and compilations without release IDs on the same sample library.
+Import only the selected music library information. Keep each track’s
+credit order, disc and track position and artwork reference. Fill
+specific gaps by ID instead of searching once per artist.
 
 **One folder, one notification.** Twenty track changes in one album folder
-need one refresh target. Use the mapped library ID and relative folder where
-supported. Otherwise allow the regular server scan to pick up the changes.
+need one refresh target. Group verified changes by folder and use
+`target=<library ID>:<relative folder>` where supported. Otherwise allow
+the regular server scan to pick up the changes.
 If a notification fails, retry only the notification. Never repeat the embed.
 
 ## Delivery stages
 
-### Stage 1 — Product design
+### Stage 1 — Documentation, policy and release management
 
-Agree on the experience, architecture and sequence here. Each later stage
-starts with the owner’s decision to proceed.
+Keep the product decisions, development sequence and release plan together.
+The owner decides when to start each later stage.
 
 ### Stage 2 — Storage Architecture v4
 
 Setup gives each installation its own `/v4_common` home for settings,
-credentials, catalog, cache, logs, backups and artwork resources.
+credentials, catalog, cache, logs, backups and artwork resources. Use
+`_config`, `_credentials`, `_db`, `_cache`, `_logs`, `_backups` and `_shared`
+for those purposes. The artwork folder is independent of catalog access.
 
 ### Stage 3 — Database initialization
 
 Create each client’s catalog independently. Index the music and existing
 artwork from scratch. Reopen the same installation’s catalog on restart.
+Each installation begins with its own data, without a database migration.
 
-### Stage 4 — Independent operation
+### Stage 4 — Database sharing removal
 
-Run either client alone. Library access, artwork choices and queues work
-without shared database access or coordination between clients.
+Remove dependencies on shared database access, synchronization and
+cross-client coordination. Run either client alone, including its library,
+artwork choices, settings and queues.
 
-### Stage 5 — SPLINED client development
+### Stage 5 — SPLINED v4 client development
 
 Deliver the full standalone experience in Windows and WebGUI, from selecting
-an artist through saving a cover and finishing a COMP Report.
+an artist through saving a cover and finishing a COMP Report. Build on
+the working tools in `build/Windows` and `build/WEBGui` where they serve
+these workflows.
 
 ### Stage 6 — Navidrome alignment
 
@@ -197,10 +235,11 @@ Connect library import, scheduled updates, local artwork reuse and optional
 plugin access. Demonstrate the [two-song example](#two-songs-one-finished-cover)
 with and without the plugin.
 
-### Stage 7 — Workflow 21
+### Stage 7 — Workflow 21 creation
 
-Prepare owner-run evaluation builds of both clients from the same
-`dev-v4` revision.
+Let the owner select a `dev-v4` revision or draft for evaluation. Build
+Windows portable and WebGUI from that one revision. Identify each candidate
+by source, version and artifact. Evaluation produces no production release.
 
 ### Stage 8 — Client builds and testing
 
@@ -215,3 +254,5 @@ When both clients are ready, commit their agreed version and evaluate that
 revision together. With owner approval, promote `dev-v4` directly to `main`.
 Publish separately from the approved production commit. The numeric release
 tag, Windows packages and WebGUI image all identify that same source.
+For example, `4.0.0` points directly to the approved commit on `main`
+that already contains version 4.0.0. Preserve the release history.

@@ -4,6 +4,10 @@ SPLINED helps people choose, improve and save artwork for the music they own.
 [Read the product design](docs/splined-v4-design.md) for the experience in
 Windows and WebGUI and the work planned for each stage.
 
+The owner’s product decisions set the direction. Reuse working source where
+it serves that design. An existing implementation alone does not make a
+feature, restriction or dependency a requirement.
+
 ## Design from the user's task
 
 - Start with the result the person wants. Explain what they will see, what
