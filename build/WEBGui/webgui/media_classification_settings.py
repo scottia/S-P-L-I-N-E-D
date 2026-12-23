@@ -33,7 +33,7 @@ PORTABLE_PATHS = (
     "scan.artist_separator_profile", "output", "range", "sources", "source_policies",
     "logging.retention_days", "logging.database_audit", "history",
     "aisplined.enabled", "aisplined.minimum_short_side",
-    "aisplined.allow_below_minimum_override", "media_classification",
+    "aisplined.allow_below_minimum_override",
 )
 PORTABLE_INTERFACE_PATHS = (
     "appearance", "status_bar", "display_scale_percent", "animate_webp_preview",
@@ -232,7 +232,6 @@ def presentation(settings: dict, key: str, group: str, *, theme: str = "dark") -
 
 def export_spl(config: dict) -> str:
     source = deepcopy(config if isinstance(config, dict) else {})
-    source["media_classification"] = from_config(source)
     portable: dict = {}
     for path in PORTABLE_PATHS:
         found, value = get_path(source, path)
@@ -270,8 +269,6 @@ def import_spl(text: str) -> dict:
     for leaf in leaves:
         if not any(leaf == allowed or leaf.startswith(allowed + ".") for allowed in PORTABLE_PATHS):
             raise ValueError(f"Portable Settings contain unsupported or local-only field: {leaf}")
-    if "media_classification" in portable:
-        portable["media_classification"] = validate_portable_settings(portable["media_classification"])
     for leaf in iter_leaf_paths(interface):
         if not any(leaf == allowed or leaf.startswith(allowed + ".") for allowed in PORTABLE_INTERFACE_PATHS):
             raise ValueError(f"Portable Settings contain unsupported interface field: {leaf}")

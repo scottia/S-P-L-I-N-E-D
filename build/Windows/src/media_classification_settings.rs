@@ -325,7 +325,6 @@ pub const PORTABLE_CONFIG_PATHS: &[&str] = &[
     "aisplined.enabled",
     "aisplined.minimum_short_side",
     "aisplined.allow_below_minimum_override",
-    "media_classification",
 ];
 
 pub const PORTABLE_INTERFACE_PATHS: &[&str] = &[
@@ -725,12 +724,6 @@ pub fn import_spl(text: &str) -> Result<ImportedPortableSettings, String> {
     let _: PortableInterface = toml::Value::Table(portable.interface.clone())
         .try_into()
         .map_err(|error| format!("Unable to validate portable interface settings: {error}"))?;
-    if let Some(value) = value_at_path(&portable.config, "media_classification") {
-        let settings: MediaClassificationSettings = value.clone().try_into().map_err(|error| {
-            format!("Unable to validate portable Media Classification: {error}")
-        })?;
-        settings.validate_portable()?;
-    }
     Ok(ImportedPortableSettings {
         config: portable.config,
         interface: portable.interface,
@@ -915,6 +908,7 @@ mod tests {
         assert!(!text.contains("private/samples"));
         assert!(!text.contains("private/logs"));
         assert!(!text.contains("configuration_path"));
+        assert!(!text.contains("media_classification"));
         let imported = import_spl(&text).unwrap();
         let merged = apply_import(&config, &imported).unwrap();
         assert_eq!(
@@ -959,14 +953,14 @@ mod tests {
     }
 
     #[test]
-    fn portable_spl_rejects_unknown_classification_keys() {
+    fn portable_spl_rejects_local_classification_keys() {
         let text = format!(
             "{SPL_HEADER}\nconfig_version = 5\n[config.media_classification]\nversion = 2\n[config.media_classification.colors]\ninjected = ['#123456']\n"
         );
         assert!(
             import_spl(&text)
                 .unwrap_err()
-                .contains("unknown colors key")
+                .contains("local-only field: media_classification")
         );
     }
 

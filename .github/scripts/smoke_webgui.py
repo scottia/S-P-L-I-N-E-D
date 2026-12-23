@@ -1,4 +1,6 @@
 """Exercise the running splined-dev-v4 image with the CI-only music fixture."""
+import base64
+from pathlib import Path
 import secrets
 import json
 import os

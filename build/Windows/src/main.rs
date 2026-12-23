@@ -13098,9 +13098,6 @@ fn bind_callbacks(
                     &mut preferences,
                     &imported.interface,
                 )?;
-                // Complete all portable-format and cross-client validation
-                // before either persisted Settings document is changed.
-                let imported_classification = imported.config.get("media_classification").is_some();
                 let saved_config = splined_core::settings::save_config(&merged)?;
                 splined_core::settings::save_ui_preferences(&preferences)?;
                 *saved_preferences.borrow_mut() = preferences.clone();
@@ -13111,9 +13108,6 @@ fn bind_callbacks(
                         .lock()
                         .map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
                     app.config = saved_config;
-                    if imported_classification {
-                        app.media_classification_dirty = false;
-                    }
                     apply_ui_preferences(&mut app, &preferences);
                     app.appearance_mode = normalized_appearance.clone();
                     app.service_status = format!(
@@ -18675,7 +18669,7 @@ fn bind_service_callbacks(
                                 }
                                 ui.set_setup_progress_phase("Settings loaded".into());
                                 ui.set_setup_progress_detail(
-                                    "Review every path and shared-database choice before saving."
+                                    "Review the music and storage paths before saving."
                                         .into(),
                                 );
                                 if let Ok(mut draft) = settings_draft.lock() {
@@ -31988,7 +31982,7 @@ mod tests {
     #[test]
     fn album_status_key_uses_local_settings_order_and_colors() {
         let counts = std::collections::HashMap::from([
-            ("dot_default".into(), 9), ("frame_default".into(), 2),
+            ("dot_default".into(), 9), ("dot_comp_pending".into(), 3), ("frame_default".into(), 2),
         ]);
         let contract = splined_core::media_classification_settings::contract();
         let group = |id: &str| contract.groups.iter().find(|group| group.id == id).unwrap();
@@ -32009,13 +32003,13 @@ mod tests {
         assert_eq!(frames.len(), 7);
         assert_eq!(dots[0].count, 9);
         assert_eq!(dots[1].count, 3);
-        assert_eq!(dots[1].label, "DARK GREY");
-        assert_eq!(dots[1].secondary_label, "ORANGE");
-        assert!(dots[1].detail.contains("BLINKING"));
+        assert_eq!(dots[1].label, "MAGENTA");
+        assert!(dots[1].secondary_label.is_empty());
+        assert_eq!(dots[1].detail, "Missing ONLY COMP Track Art");
         assert_eq!(frames[0].label, "YELLOW");
         assert_eq!(frames[0].secondary_label, "MAGENTA");
         assert_eq!(frames[0].count, 2);
-        assert_eq!(super::settings_legend_rows(&settings, group("comp_track"), &counts)[0].label, "DARK GREY");
+        assert_eq!(super::settings_legend_rows(&settings, group("comp_track"), &counts)[0].label, "MAGENTA");
         let compiled = settings.banners.get_mut("compiled").unwrap();
         compiled.name = "New banner".into();
         compiled.background = "#102030".into();

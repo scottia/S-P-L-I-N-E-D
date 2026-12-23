@@ -195,6 +195,12 @@ class Postgres(unittest.TestCase):
             cfg = client.get("/api/settings").json()["config"]
             rules = cfg["media_classification"]
             self.assertNotIn("sharing_enabled", rules)
+            exported = client.get("/api/settings/export")
+            self.assertEqual(exported.status_code, 200)
+            self.assertNotIn("media_classification", exported.text)
+            from webgui.media_classification_settings import import_spl
+            with self.assertRaisesRegex(ValueError, "local-only field"):
+                import_spl(exported.text + "\n[config.media_classification]\nversion=2\n")
             self.assertFalse(any("override" in key for key in rules["colors"]))
             rules["colors"]["comp_default"] = ["#ABCDEF"]
             reply = client.post("/api/settings", json={"config": cfg})

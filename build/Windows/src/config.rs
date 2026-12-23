@@ -442,7 +442,7 @@ pub struct Config {
     pub logging: LoggingConfig,
     #[serde(default)]
     pub history: HistoryConfig,
-    /// Presentation-only media classification settings shared by Windows and WebGUI.
+    /// Media classification settings for this installation.
     #[serde(default)]
     pub media_classification: MediaClassificationSettings,
 }

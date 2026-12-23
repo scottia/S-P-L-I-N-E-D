@@ -209,7 +209,7 @@ class Context:
         imported = import_media_classification_spl(text)
         return self.configure(
             apply_portable_settings_import(cfg, imported),
-            save_classification="media_classification" in imported["config"],
+            save_classification=False,
             importing=True,
         )
 

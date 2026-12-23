@@ -2779,7 +2779,6 @@ export component AppWindow inherits Window {
     }
     callback theme-color-target-changed(string); callback theme-color-picked(float, float, bool); callback theme-exact-color-changed(string); callback theme-color-channel-changed(int, string); callback theme-picker-color(float, float, float); callback theme-wheel-range-changed(string, float, bool); callback banner-theme-name-changed(string, string); callback banner-theme-sync-changed(bool); callback banner-theme-random-changed(bool); callback theme-style-reset(string);
     callback media-classification-enabled-changed(string, bool); callback media-classification-rank-moved(string, int); callback media-classification-webp-changed(string, bool); callback media-classification-reset(string); callback media-classification-disable-changed(string, bool); callback media-classification-type-changed(string, string);
-    callback reload-shared-media-classification();
     callback pick-theme-screen-color();
     callback set-upscale-preview(bool); callback save-adjustments(); callback edit-existing-cover(bool);
     callback auto-banner-framing();
@@ -2961,7 +2960,7 @@ export component AppWindow inherits Window {
                         VerticalLayout { padding: (11px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                             HorizontalLayout { height: (27px * AppTheme.ui-scale); spacing: (10px * AppTheme.ui-scale);
                                 Text { text: "Portable Settings (.SPL)"; color: AppTheme.cyan; font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; horizontal-stretch: 1; }
-                                Text { text: "Optional. Use a .SPL file from Windows or WebGUI."; color: AppTheme.secondary-foreground; vertical-alignment: center; }
+                                Text { text: "Optional. Load portable preferences from a .SPL file."; color: AppTheme.secondary-foreground; vertical-alignment: center; }
                             }
                             PathSettingField { label: "Settings file (.SPL)"; value <=> root.restore-path; hint: "Choose a portable Settings file"; browse => root.browse-setup-settings-file(); }
                             HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
@@ -2985,7 +2984,7 @@ export component AppWindow inherits Window {
                     SetupPathField { label: "Soundtracks"; value <=> root.settings-soundtracks-path; hint: "Defaults to Media Library"; summary: "Independent optional root for soundtrack Albums; it may be outside Various Artist."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("soundtracks"); guide => root.open-about-link("setup-soundtracks"); }
                     SetupPathField { label: "Curated Compilations"; value <=> root.settings-curated-compilations-path; hint: "Defaults to Media Library"; summary: "Highest-priority category root; Albums remain overview cards but leave Artist file lists."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("curated-compilations"); guide => root.open-about-link("setup-curated"); }
                     SetupPathField { label: "Scan Library (optional)"; value <=> root.settings-scan-library; hint: "Defaults to Media Library when blank"; summary: "Optional discovery boundary; blank scans the Music Library and never changes its authority."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("scan"); guide => root.open-about-link("setup-scan"); }
-                    SetupPathField { label: "SQLite/database directory"; value <=> root.settings-database-dir; hint: "Directory that owns workspace-v4.sqlite"; summary: "Persistent catalog location; network shares require Shared/network SQLite mode."; enabled: false; browse => root.browse-setting-directory("database"); guide => root.open-about-link("setup-database"); edited(value) => root.setup-database-path-edited(value); }
+                    SetupPathField { label: "SQLite/database directory"; value <=> root.settings-database-dir; hint: "Directory that owns workspace-v4.sqlite"; summary: "This Windows installation stores its SQLite database here."; enabled: false; browse => root.browse-setting-directory("database"); guide => root.open-about-link("setup-database"); edited(value) => root.setup-database-path-edited(value); }
 
                     Text { text: root.setup-database-network-path ? "Select a local v4_common folder for SQLite." : root.setup-database-summary; color: AppTheme.foreground; }
 
@@ -4356,7 +4355,7 @@ export component AppWindow inherits Window {
                             SettingsHeading { text: "Library & Files"; horizontal-stretch: 1; }
                             NeonAction { width: (72px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); label: "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
                         }
-                        Text { text: "Choose where Windows reads music, manage its library index, or create a catalog snapshot for WebGUI."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (36px * AppTheme.ui-scale); wrap: word-wrap; }
+                        Text { text: "Choose the music library and manage its local SQLite index."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (36px * AppTheme.ui-scale); wrap: word-wrap; }
                         ScrollView { vertical-stretch: 1;
                             VerticalLayout { spacing: (5px * AppTheme.ui-scale);
                                 SettingsHelpTip { summary: "Which folders does SPLINED use?"; detail: "The music library is read as your collection. The database directory contains workspace-v4.sqlite, which records inventory and progress. Temporary cache holds disposable artwork and previews; logs contain diagnostics. Saving settings validates these paths and reloads the library, but does not write music files."; }
@@ -4472,7 +4471,7 @@ export component AppWindow inherits Window {
                             }
                             ScrollView { vertical-stretch: 1;
                                 VerticalLayout { spacing: (7px * AppTheme.ui-scale);
-                                    SettingsHelpTip { summary: "When can SPLINED change files?"; detail: "Read reviews without writing artwork. Write permits validated output during an explicit run. Shared/Network SQLite reads an externally managed library inventory. These settings do not start a run."; }
+                                    SettingsHelpTip { summary: "When can SPLINED change files?"; detail: "Read reviews without writing artwork. Write permits validated output during an explicit run. These settings do not start a run."; }
                                     HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                         SettingsLabel { text: "Processing Mode"; width: (208px * AppTheme.ui-scale); }
                                         ComboBox { horizontal-stretch: 1; model: ["Read", "Write"]; current-value <=> root.settings-mode; }
@@ -4623,12 +4622,6 @@ export component AppWindow inherits Window {
                                                 }
                                             }
                                             VerticalLayout { horizontal-stretch: 1; vertical-stretch: 1; spacing: 3px * AppTheme.ui-scale; alignment: center;
-                                                Rectangle {
-                                                    height: 30px * AppTheme.ui-scale; border-width: AppTheme.hairline; border-color: AppTheme.cyan; border-radius: 4px * AppTheme.ui-scale;
-                                                    HorizontalLayout { spacing: 2px * AppTheme.ui-scale;
-                                                        Text { text: "Share Media Classification Settings"; color: AppTheme.foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; vertical-alignment: center; horizontal-stretch: 1; }
-                                                    }
-                                                }
                                                 HorizontalLayout { height: 27px * AppTheme.ui-scale; spacing: 8px * AppTheme.ui-scale;
                                                     Rectangle { width: 26px * AppTheme.ui-scale; background: root.theme-selected-color; border-radius: 3px * AppTheme.ui-scale; }
                                                     Text { text: root.theme-selected-label + "  " + root.theme-selected-hex; color: AppTheme.foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
@@ -5072,7 +5065,7 @@ export component AppWindow inherits Window {
                 ScrollView {
                 VerticalLayout { padding: (12px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                     SettingsHeading { text: "Portable Settings (.SPL)"; height: (30px * AppTheme.ui-scale); }
-                    Text { text: "Share compatible preferences with Windows or another WebGUI including classifications. Storage paths, connections, and credentials stay local."; color: AppTheme.violet; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (44px * AppTheme.ui-scale); wrap: word-wrap; }
+                    Text { text: "Export interface and artwork preferences. Classifications, paths, connections and credentials stay local."; color: AppTheme.violet; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (44px * AppTheme.ui-scale); wrap: word-wrap; }
                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                         NeonAction { label: root.portable-settings-export-busy ? "EXPORTING SETTINGS…" : "EXPORT SETTINGS (.SPL)"; horizontal-stretch: 1; tone: "cyan"; enabled: !root.running && !root.portable-settings-export-busy; clicked => root.export-portable-settings(); }
                         NeonAction { label: "IMPORT SETTINGS (.SPL)"; horizontal-stretch: 1; tone: "purple"; enabled: !root.running; clicked => root.import-portable-settings(); }
@@ -5351,7 +5344,7 @@ export component AppWindow inherits Window {
         Rectangle { width: min((720px * AppTheme.ui-scale), root.width - (48px * AppTheme.ui-scale)); height: (200px * AppTheme.ui-scale); x: (root.width - self.width) / 2; y: (root.height - self.height) / 2; border-radius: (10px * AppTheme.ui-scale); background: AppTheme.panel-background; border-color: AppTheme.cyan; border-width: (2px * AppTheme.ui-scale);
             VerticalLayout { padding: (18px * AppTheme.ui-scale); spacing: (12px * AppTheme.ui-scale);
                 Heading { text: "Export Portable Settings (.SPL)?"; color: AppTheme.cyan; height: (32px * AppTheme.ui-scale); }
-                Text { text: "Setup saved this installation’s configuration. Export a .SPL to use these preferences in Windows or WebGUI."; color: AppTheme.foreground; wrap: word-wrap; height: (62px * AppTheme.ui-scale); }
+                Text { text: "Setup saved this installation’s configuration. Export a .SPL to reuse your portable preferences."; color: AppTheme.foreground; wrap: word-wrap; height: (62px * AppTheme.ui-scale); }
                 HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (10px * AppTheme.ui-scale);
                     NeonAction { width: (120px * AppTheme.ui-scale); label: "Later"; clicked => { root.backup-prompt-dismissed = true; root.backup-first-run-prompt-visible = false; } }
                     Rectangle { horizontal-stretch: 1; background: transparent; }

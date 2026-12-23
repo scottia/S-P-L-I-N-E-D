@@ -53,4 +53,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     location = setup(args.root, args.music, args.comp_folder, args.side)
     print("WebGUI settings:", location.config_file)
-    print("Password for admin:", location.credential("admin"))
+    print("Open WebGUI and use SPLINED_WEB_TOKEN to create your administrator account.")

@@ -2127,10 +2127,6 @@ fn media_snapshot_inner(
     validate_signature(config, saved_signature.as_ref())?;
     let mapper = PathMapper::new(canonical_root, local_root)?;
 
-    // The first Windows publisher defines the shared folder policy and
-    // canonical path namespace. Later clients map their local library root
-    // onto that namespace and must preserve the published policy.
-
     let usable = saved_signature.is_some()
         && connection
             .query_row("SELECT count(*) FROM albums", [], |row| {

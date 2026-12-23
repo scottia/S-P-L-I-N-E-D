@@ -3541,7 +3541,7 @@ function settingsAction(button, action) {
 function renderPortableSettings(host, onImported) {
   const settings = node("section", "backup-column");
   settings.append(node("h4", "", "Portable Settings (.SPL)"));
-  settings.append(node("p", "settings-subcopy backup-description", "Export a copy of your WebGUI preferences including classifications. Storage paths, connections, and credentials stay local."));
+  settings.append(node("p", "settings-subcopy backup-description", "Export interface and artwork preferences. Classifications, paths, connections and credentials stay local."));
   const download = node("a", "operation-button full-action centered-action", "EXPORT SETTINGS (.SPL)");
   download.href = "/api/settings/export";
   download.download = "";
