@@ -895,7 +895,7 @@ fn renders_local_artwork_candidates_and_biography_across_provider_changes() {
         .save(album.join("cover.png"))
         .unwrap();
 
-    let profile_path = storage.path("default_thumb_cache").join(format!(
+    let profile_path = storage.path("cache").join("windows/artist-overview").join(format!(
         "artist-{}-overview.json",
         splined_core::storage::artist_art_name_key(ARTIST)
     ));
@@ -911,8 +911,8 @@ fn renders_local_artwork_candidates_and_biography_across_provider_changes() {
             && !state.lock().unwrap().artist_overview_hydrating
     });
     assert_artwork(&ui);
-    // Keep a distinct provider banner in the exact shared profile consumed by
-    // a freshly opened client. Selecting local files must win over both.
+    // Keep a distinct provider banner in the Windows-only artist cache.
+    // A fresh client should still prefer the local files.
     let mut cached = store.read().unwrap();
     let card = cached.card.as_ref().unwrap();
     let album_card = &card.albums["music/The 50 Cent/Fixture Album"];
