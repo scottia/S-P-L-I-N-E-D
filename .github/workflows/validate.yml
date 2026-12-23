@@ -1,11 +1,12 @@
 name: Validate supported runtimes
 on:
   pull_request:
-    branches: [dev, main]
+    branches: [dev, dev-v4, main]
   workflow_dispatch:
 permissions:
   contents: read
 env:
+  VALIDATION_BASE_BRANCH: ${{ github.ref == 'refs/heads/dev-v4' && 'dev-v4' || 'dev' }}
   VALIDATION_BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
   VALIDATION_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 jobs:
@@ -64,9 +65,12 @@ jobs:
           HEAD_SHA: ${{ env.VALIDATION_HEAD_SHA }}
         run: |
           if [ -z "$BASE_SHA" ]; then
-            git fetch origin dev
-            BASE_SHA=$(git rev-parse origin/dev)
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            git fetch origin "$VALIDATION_BASE_BRANCH"
+            BASE_SHA=$(git rev-parse "origin/$VALIDATION_BASE_BRANCH")
           fi
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          echo "Validation base $BASE_SHA, head $HEAD_SHA"
           python3 .github/scripts/validation_scope.py "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
   policy-review:
     name: Canonical policy JSON — review gate
@@ -85,9 +89,12 @@ jobs:
           HEAD_SHA: ${{ env.VALIDATION_HEAD_SHA }}
         run: |
           if [ -z "$BASE_SHA" ]; then
-            git fetch origin dev
-            BASE_SHA=$(git rev-parse origin/dev)
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            git fetch origin "$VALIDATION_BASE_BRANCH"
+            BASE_SHA=$(git rev-parse "origin/$VALIDATION_BASE_BRANCH")
           fi
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          echo "Validation base $BASE_SHA, head $HEAD_SHA"
           TRUSTED_GATE="$RUNNER_TEMP/splined-policy-review.py"
           git show "$BASE_SHA:.github/scripts/check_protected_policies.py" > "$TRUSTED_GATE"
           python3 "$TRUSTED_GATE" "$BASE_SHA" "$HEAD_SHA"
