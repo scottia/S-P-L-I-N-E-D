@@ -1,5 +1,21 @@
 # Credentials and Provider Setup
 
+## V4 requirements under review on `dev-v4`
+
+[AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
+
+Use each client's own [v4 credential directory](storage-architecture-v4.md).
+Remove PostgreSQL coordination secrets from Windows. Keep secrets out of
+profiles, logs and exports. Test optional Navidrome credentials and accessible
+library scope with the [API](splined-v4-design.md#api-integration). Separately
+offer [plugin installation](splined-v4-design.md#optional-splined-plugin-for-navidrome)
+to the administrator. Declining or losing service preserves standalone
+functionality. Never request provider credentials for local indexing.
+
+## V3 reference
+
+The instructions and evidence below apply to v3 only.
+
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
 > **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [media-state](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), and `STATE-POLICY-001..003`, `LIFE-007..008`.
