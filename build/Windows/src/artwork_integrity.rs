@@ -148,9 +148,7 @@ pub fn write_mp3_front(path: &Path, image: &[u8], mime: &str) -> Result<(), Stri
         .map_err(|error| format!("Unable to save staged front artwork: {error}"))
 }
 
-type FlacMetadata = Vec<(u8, Vec<u8>)>;
-
-fn parse_flac(bytes: &[u8]) -> Result<(FlacMetadata, Vec<u8>), String> {
+fn parse_flac(bytes: &[u8]) -> Result<(Vec<(u8, Vec<u8>)>, Vec<u8>), String> {
     if !bytes.starts_with(b"fLaC") {
         return Err("Unsupported FLAC header".into());
     }

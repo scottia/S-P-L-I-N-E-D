@@ -28,8 +28,28 @@ def smoke(exe):
         startup = subprocess.STARTUPINFO()
         startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         startup.wShowWindow = subprocess.SW_HIDE
-        with subprocess.Popen([exe], cwd=tmp, startupinfo=startup,
-                              env=dict(os.environ, SPLINED_STORAGE_ROOT=str(root))) as proc:
+        trace = Path(tmp) / "startup.log"
+        env = dict(os.environ, SPLINED_STORAGE_ROOT=str(root),
+                   SPLINED_INTERNAL_STATE_ROOT=tmp, SPLINED_STARTUP_TRACE_PATH=str(trace))
+        with subprocess.Popen([exe], cwd=tmp, startupinfo=startup, env=env) as proc:
+            try:
+                for _ in range(150):
+                    time.sleep(0.2)
+                    if proc.poll() is not None:
+                        raise RuntimeError("Windows exited before opening the artwork workspace")
+                    if trace.exists() and "startup-ui-create end" in trace.read_text(encoding="utf8"):
+                        time.sleep(1)
+                        if proc.poll() is None:
+                            break
+                else:
+                    raise RuntimeError("Windows did not open the artwork workspace")
+                if db.exists() or (root / "_db/postgres").exists():
+                    raise RuntimeError("Setup touched a different catalog")
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+        with subprocess.Popen([exe, "--local-matches"], cwd=tmp,
+                              startupinfo=startup, env=env) as proc:
             try:
                 for _ in range(100):
                     time.sleep(0.2)

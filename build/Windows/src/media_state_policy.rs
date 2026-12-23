@@ -1,0 +1,699 @@
+//! Windows artist and album presentation rules for this installation.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::{LazyLock, RwLock};
+
+const DEFAULT_POLICY: &str = include_str!("../defaults/media-state-classification.json");
+pub const POLICY_FILENAME: &str = "media-state-classification.json";
+const CURRENT_POLICY_ID: &str = "splined-media-state-v2";
+const LEGACY_POLICY_ID: &str = "splined-media-state-v1";
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct MediaStatePolicy {
+    pub schema_version: u32,
+    pub policy_id: String,
+    pub colors: BTreeMap<String, String>,
+    pub light_colors: BTreeMap<String, String>,
+    pub ui_status_colors: BTreeMap<String, String>,
+    pub database_monitor: DatabaseMonitorPolicy,
+    pub artist: RankedPolicy,
+    pub album: AlbumPolicy,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct DatabaseMonitorPolicy {
+    pub poll_seconds: u64,
+    pub backends: BTreeMap<String, String>,
+    pub states: BTreeMap<String, DatabaseMonitorState>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct DatabaseMonitorState {
+    pub label: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseMonitorPresentation {
+    pub backend: String,
+    pub health: String,
+    pub text: String,
+    pub description: String,
+    pub color_name: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct RankedPolicy {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    pub ranked_states: Vec<StateRule>,
+    #[serde(default)]
+    pub forbidden_name_colors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct AlbumPolicy {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    pub ranked_name_states: Vec<StateRule>,
+    pub status_dots: Vec<StatusDotRule>,
+    pub card_frames: Vec<CardFrameRule>,
+    #[serde(default)]
+    pub forbidden_name_colors: Vec<String>,
+    pub red_definition: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct StatusDotRule {
+    pub condition: String,
+    pub label: String,
+    pub color: String,
+    #[serde(default)]
+    pub auxiliary: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CardFrameRule {
+    pub condition: String,
+    pub colors: Vec<String>,
+    pub label: String,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banner: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grayscale_thumbnail: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct StateRule {
+    pub condition: String,
+    pub key: String,
+    pub ui_status_key: String,
+    pub label: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MediaStateClassification {
+    pub key: String,
+    pub ui_status_key: String,
+    pub label: String,
+    pub color_name: String,
+    pub color: String,
+}
+
+static POLICY: LazyLock<RwLock<MediaStatePolicy>> = LazyLock::new(|| RwLock::new(load_policy()));
+static EMBEDDED_POLICY: LazyLock<MediaStatePolicy> = LazyLock::new(|| {
+    parse_policy(DEFAULT_POLICY).expect("repository media-state policy seed must be valid")
+});
+static POLICY_GENERATION: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_REVISION: AtomicI64 = AtomicI64::new(0);
+
+pub fn policy() -> MediaStatePolicy {
+    POLICY.read().expect("media-state policy lock").clone()
+}
+
+pub fn classify_artist(conditions: &[&str]) -> MediaStateClassification {
+    let policy = POLICY.read().expect("media-state policy lock");
+    classify(
+        &policy,
+        &policy.artist.ranked_states,
+        &policy.artist.forbidden_name_colors,
+        conditions,
+    )
+}
+
+pub fn classify_album(conditions: &[&str]) -> MediaStateClassification {
+    let policy = POLICY.read().expect("media-state policy lock");
+    classify(
+        &policy,
+        &policy.album.ranked_name_states,
+        &policy.album.forbidden_name_colors,
+        conditions,
+    )
+}
+
+pub fn status_color(status_key: &str) -> String {
+    let policy = policy();
+    let color_name = policy
+        .ui_status_colors
+        .get(status_key)
+        .map(String::as_str)
+        .unwrap_or("");
+    policy.colors.get(color_name).cloned().unwrap_or_default()
+}
+
+pub fn named_color(color_name: &str) -> String {
+    let policy = policy();
+    policy.colors.get(color_name).cloned().unwrap_or_default()
+}
+
+pub fn album_card_frame(conditions: &[&str], fallback: bool) -> Option<CardFrameRule> {
+    let allowed = fallback.then(crate::comp_report_policy::album_card_frame_conditions);
+    policy().album.card_frames.into_iter().find(|rule| {
+        conditions.contains(&rule.condition.as_str())
+            && allowed
+                .as_ref()
+                .is_none_or(|frames| frames.contains(&rule.condition))
+    })
+}
+
+pub fn database_monitor_presentation(backend: &str, health: &str) -> DatabaseMonitorPresentation {
+    let policy = policy();
+    let backend = if policy.database_monitor.backends.contains_key(backend) {
+        backend
+    } else {
+        "current"
+    };
+    let health = if policy.database_monitor.states.contains_key(health) {
+        health
+    } else {
+        "available"
+    };
+    let state = &policy.database_monitor.states[health];
+    let color = policy
+        .colors
+        .get(&state.color)
+        .cloned()
+        .expect("database monitor color must be defined");
+    DatabaseMonitorPresentation {
+        backend: backend.to_string(),
+        health: health.to_string(),
+        text: policy.database_monitor.backends[backend].clone(),
+        description: state.label.clone(),
+        color_name: state.color.clone(),
+        color,
+    }
+}
+
+pub fn database_monitor_poll_seconds() -> u64 {
+    policy().database_monitor.poll_seconds
+}
+
+pub fn album_status_dot(condition: &str) -> Option<StatusDotRule> {
+    policy()
+        .album
+        .status_dots
+        .into_iter()
+        .find(|rule| rule.condition == condition)
+}
+
+pub fn policy_json() -> String {
+    editor_json(&POLICY.read().expect("media-state policy lock"))
+}
+
+fn editor_json(policy: &MediaStatePolicy) -> String {
+    if policy == &*EMBEDDED_POLICY {
+        DEFAULT_POLICY.replace("\r\n", "\n")
+    } else {
+        serde_json::to_string_pretty(policy).expect("media-state policy serializes") + "\n"
+    }
+}
+
+pub fn policy_generation() -> u64 {
+    POLICY_GENERATION.load(Ordering::Acquire)
+}
+
+fn set_policy(parsed: MediaStatePolicy) -> Result<(), String> {
+    let mut active = POLICY
+        .write()
+        .map_err(|_| "media-state policy lock is unavailable".to_string())?;
+    if *active != parsed {
+        *active = parsed;
+        POLICY_GENERATION.fetch_add(1, Ordering::Release);
+    }
+    Ok(())
+}
+
+pub fn validate_policy(text: &str) -> Result<(), String> {
+    parse_policy(text).map(|_| ())
+}
+
+pub fn save_policy(path: &Path, text: &str) -> Result<(), String> {
+    let parsed = parse_policy(text)?;
+    let canonical = serde_json::to_vec_pretty(&parsed)
+        .map_err(|error| format!("unable to serialize media-state policy: {error}"))?;
+    crate::safe_write::replace_binary_file(path, &canonical, "media-state policy", |staged| {
+        let value = std::fs::read_to_string(staged)
+            .map_err(|error| format!("unable to verify media-state policy: {error}"))?;
+        parse_policy(&value).map(|_| ())
+    })?;
+    set_policy(parsed)?;
+    ACTIVE_REVISION.store(0, Ordering::SeqCst);
+    Ok(())
+}
+
+pub fn activate_policy(text: &str) -> Result<(), String> {
+    let parsed = parse_policy(text)?;
+    set_policy(parsed)?;
+    Ok(())
+}
+
+pub fn activate_policy_revision(text: &str, revision: i64) -> Result<(), String> {
+    activate_policy(text)?;
+    ACTIVE_REVISION.store(revision.max(0), Ordering::SeqCst);
+    Ok(())
+}
+
+pub fn active_revision() -> i64 {
+    ACTIVE_REVISION.load(Ordering::SeqCst)
+}
+
+pub fn policy_path(config: &crate::config::Config) -> Result<PathBuf, String> {
+    let directory = config.credentials.credential_dir.trim();
+    if directory.is_empty() {
+        return Err(
+            "Provider Credential Directory is required for the media-state policy.".to_string(),
+        );
+    }
+    Ok(PathBuf::from(directory).join(POLICY_FILENAME))
+}
+
+/// Adopt an existing policy without rewriting it, or create the first policy
+/// when Setup saves into an otherwise empty Provider Credential Directory.
+pub fn ensure_policy(config: &crate::config::Config) -> Result<PathBuf, String> {
+    let path = policy_path(config)?;
+    if path.is_file() {
+        let text = std::fs::read_to_string(&path).map_err(|error| {
+            format!(
+                "Unable to read existing media-state policy {}: {error}",
+                path.display()
+            )
+        })?;
+        let parsed = parse_policy(&text)?;
+        set_policy(parsed)?;
+        ACTIVE_REVISION.store(0, Ordering::SeqCst);
+        return Ok(path);
+    }
+    save_policy(&path, &policy_json())?;
+    Ok(path)
+}
+
+fn classify(
+    policy: &MediaStatePolicy,
+    rules: &[StateRule],
+    forbidden: &[String],
+    conditions: &[&str],
+) -> MediaStateClassification {
+    let evidence = conditions.iter().copied().collect::<HashSet<_>>();
+    let Some(rule) = rules
+        .iter()
+        .find(|rule| evidence.contains(rule.condition.as_str()))
+    else {
+        return MediaStateClassification::default();
+    };
+    assert!(
+        !forbidden.iter().any(|value| value == &rule.color),
+        "media-state policy selected forbidden name color {}",
+        rule.color
+    );
+    MediaStateClassification {
+        key: rule.key.clone(),
+        ui_status_key: rule.ui_status_key.clone(),
+        label: rule.label.clone(),
+        color_name: rule.color.clone(),
+        color: policy
+            .colors
+            .get(&rule.color)
+            .cloned()
+            .expect("media-state color must be defined"),
+    }
+}
+
+fn load_policy() -> MediaStatePolicy {
+    for path in policy_candidates() {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match parse_policy(&text) {
+                Ok(value) => return value,
+                Err(error) => panic!(
+                    "invalid external media-state-classification.json {}: {error}",
+                    path.display()
+                ),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!(
+                "unable to read external media-state-classification.json {}: {error}",
+                path.display()
+            ),
+        }
+    }
+    EMBEDDED_POLICY.clone()
+}
+
+fn policy_candidates() -> Vec<PathBuf> {
+    let mut result = Vec::new();
+    if let Ok(config) = crate::config::load_config()
+        && let Ok(path) = policy_path(&config)
+    {
+        result.push(path);
+    }
+    result
+}
+
+fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
+    let raw = serde_json::from_str::<serde_json::Value>(text)
+        .map_err(|error| format!("invalid media-state policy JSON: {error}"))?;
+    if raw.get("override_presentation").is_some() {
+        return Err("Album frame policy belongs in album.card_frames".to_string());
+    }
+    let value: MediaStatePolicy = serde_json::from_value(raw)
+        .map_err(|error| format!("invalid media-state policy JSON: {error}"))?;
+    if value.schema_version != 1 {
+        return Err(format!(
+            "unsupported media-state policy schema {}",
+            value.schema_version
+        ));
+    }
+    if value.artist.ranked_states.is_empty() || value.album.ranked_name_states.is_empty() {
+        return Err("media-state policy requires Artist and Album rules".to_string());
+    }
+    validate_colors(&value.colors)?;
+    if value.policy_id != CURRENT_POLICY_ID || value.ui_status_colors.contains_key("unprocessed") {
+        return Err("media-state policy identity or inventory-only status is invalid".to_string());
+    }
+    for rule in value
+        .artist
+        .ranked_states
+        .iter()
+        .chain(value.album.ranked_name_states.iter())
+    {
+        if rule.condition.trim().is_empty()
+            || rule.key.trim().is_empty()
+            || rule.ui_status_key.trim().is_empty()
+            || rule.label.trim().is_empty()
+        {
+            return Err("media-state policy contains an incomplete state rule".to_string());
+        }
+        if !value.colors.contains_key(&rule.color) {
+            return Err(format!(
+                "media-state policy references unknown color {}",
+                rule.color
+            ));
+        }
+    }
+    for (status, color) in &value.ui_status_colors {
+        if !value.colors.contains_key(color) {
+            return Err(format!(
+                "media-state UI status {status} references unknown color {color}"
+            ));
+        }
+    }
+    for backend in ["current", "sqlite"] {
+        if value
+            .database_monitor
+            .backends
+            .get(backend)
+            .is_none_or(|label| label.trim().is_empty())
+        {
+            return Err(format!(
+                "media-state policy requires database monitor backend {backend}"
+            ));
+        }
+    }
+    if !(30..=3600).contains(&value.database_monitor.poll_seconds) {
+        return Err(
+            "media-state policy database monitor poll_seconds must be from 30 through 3600"
+                .to_string(),
+        );
+    }
+    for health in ["current", "good", "available", "broken"] {
+        let Some(state) = value.database_monitor.states.get(health) else {
+            return Err(format!(
+                "media-state policy requires database monitor state {health}"
+            ));
+        };
+        if state.label.trim().is_empty() || !value.colors.contains_key(&state.color) {
+            return Err(format!(
+                "media-state policy has an invalid database monitor state {health}"
+            ));
+        }
+    }
+    for dot in &value.album.status_dots {
+        if dot.condition.trim().is_empty()
+            || dot.label.trim().is_empty()
+            || !value.colors.contains_key(&dot.color)
+        {
+            return Err("media-state policy contains an invalid Album status dot".to_string());
+        }
+    }
+    // Media State remains the functional condition authority. Presentation
+    // colors and precedence are intentionally not validated here: Config v5
+    // Media Classification Settings owns both and may change at runtime.
+    validate_condition_inventory(
+        "Artist",
+        value
+            .artist
+            .ranked_states
+            .iter()
+            .map(|rule| rule.condition.as_str()),
+        [
+            "albums_remaining",
+            "missing_artist_art",
+            "embedding_issues",
+            "all_albums_complete",
+        ],
+    )?;
+    validate_condition_inventory(
+        "Album",
+        value
+            .album
+            .ranked_name_states
+            .iter()
+            .map(|rule| rule.condition.as_str()),
+        [
+            "incomplete_tracks",
+            "missing_art",
+            "embedding_issues",
+            "processed",
+            "tracks_complete",
+        ],
+    )?;
+    validate_condition_inventory(
+        "Album status dot",
+        value
+            .album
+            .status_dots
+            .iter()
+            .map(|rule| rule.condition.as_str()),
+        [
+            "incomplete_tracks",
+            "missing_art",
+            "embedding_issues",
+            "processed",
+            "tracks_complete",
+            "animated_webp",
+        ],
+    )?;
+    if value.album.card_frames.is_empty() {
+        return Err("media-state policy requires functional Album card-frame rules".to_string());
+    }
+    let mut frame_conditions = HashSet::new();
+    for frame in &value.album.card_frames {
+        if frame.condition.trim().is_empty()
+            || frame.label.trim().is_empty()
+            || frame.colors.is_empty()
+            || !frame_conditions.insert(frame.condition.as_str())
+            || frame
+                .colors
+                .iter()
+                .any(|color| !value.colors.contains_key(color))
+        {
+            return Err("media-state policy contains an invalid Album card-frame rule".to_string());
+        }
+    }
+    Ok(value)
+}
+
+fn validate_condition_inventory<'a, const N: usize>(
+    scope: &str,
+    actual: impl Iterator<Item = &'a str>,
+    required: [&str; N],
+) -> Result<(), String> {
+    let actual = actual.collect::<HashSet<_>>();
+    let required = required.into_iter().collect::<HashSet<_>>();
+    if actual != required {
+        return Err(format!(
+            "media-state policy {scope} functional condition inventory is invalid"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_colors(colors: &BTreeMap<String, String>) -> Result<(), String> {
+    if colors.is_empty() {
+        return Err("media-state policy requires named colors".to_string());
+    }
+    for (name, color) in colors {
+        let valid = color.len() == 7
+            && color.starts_with('#')
+            && color[1..].bytes().all(|value| value.is_ascii_hexdigit());
+        if !valid {
+            return Err(format!("media-state color {name} must be a #RRGGBB value"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn presentation_order_and_palette_are_configurable_but_conditions_are_not() {
+        let canonical: serde_json::Value =
+            serde_json::from_str(DEFAULT_POLICY).expect("canonical seed JSON");
+        for (scope, key) in [
+            ("artist", "ranked_states"),
+            ("album", "ranked_name_states"),
+            ("album", "status_dots"),
+        ] {
+            let mut changed = canonical.clone();
+            changed[scope][key]
+                .as_array_mut()
+                .expect("functional rule array")
+                .swap(0, 1);
+            validate_policy(&changed.to_string())
+                .expect("presentation order must not be constrained by Media State");
+        }
+
+        let mut customized = canonical.clone();
+        customized["colors"]["red"] = serde_json::json!("#ab1234");
+        customized["artist"]["ranked_states"][1]["label"] =
+            serde_json::json!("Existing local description");
+        validate_policy(&customized.to_string())
+            .expect("custom palette and label must remain valid");
+
+        let mut missing_condition = canonical;
+        missing_condition["artist"]["ranked_states"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        assert!(
+            validate_policy(&missing_condition.to_string())
+                .expect_err("functional condition removal must fail")
+                .contains("functional condition inventory")
+        );
+    }
+
+    #[test]
+    fn auxiliary_blue_dot_metadata_survives_policy_serialization() {
+        let policy = parse_policy(DEFAULT_POLICY).expect("canonical seed policy");
+        assert!(
+            policy
+                .album
+                .status_dots
+                .last()
+                .expect("animated blue dot")
+                .auxiliary
+        );
+        let json = serde_json::to_string(&policy).expect("serializable policy");
+        assert!(json.contains("\"auxiliary\":true"));
+    }
+
+    #[test]
+    fn editor_displays_exact_embedded_source_or_preserves_custom_policy() {
+        let canonical = parse_policy(DEFAULT_POLICY).unwrap();
+        let normalized = serde_json::to_string(&canonical).unwrap();
+        assert_eq!(
+            editor_json(&parse_policy(&normalized).unwrap()),
+            DEFAULT_POLICY.replace("\r\n", "\n"),
+        );
+
+        let mut customized = canonical;
+        customized.colors.insert("red".into(), "#ab1234".into());
+        customized.artist.ranked_states[1].label = "Custom missing art label".into();
+        assert_eq!(parse_policy(&editor_json(&customized)).unwrap(), customized);
+    }
+
+    #[test]
+    fn artist_policy_never_selects_album_only_colors() {
+        for conditions in [
+            vec!["missing_artist_art"],
+            vec!["embedding_issues"],
+            vec!["albums_remaining"],
+            vec!["all_albums_complete"],
+            vec![],
+        ] {
+            let state = classify_artist(&conditions);
+            assert!(!matches!(
+                state.color_name.as_str(),
+                "white" | "dark_grey" | "orange" | "gold" | "blue"
+            ));
+        }
+    }
+
+    #[test]
+    fn artist_and_album_rankings_are_independent() {
+        let artist = classify_artist(&["missing_artist_art", "embedding_issues"]);
+        assert_eq!(artist.color_name, "yellow");
+        let album = classify_album(&["embedding_issues", "incomplete_tracks", "processed"]);
+        assert_eq!(album.color_name, "red");
+        assert!(classify_artist(&[]).color_name.is_empty());
+        assert!(classify_album(&[]).color_name.is_empty());
+    }
+
+    #[test]
+    fn red_album_definition_distinguishes_incomplete_error_from_missing_art() {
+        assert_eq!(policy().album.red_definition, "Incomplete / Error");
+        assert_eq!(
+            classify_artist(&["missing_artist_art"]).label,
+            "Missing Artist or Album Art"
+        );
+        assert_eq!(
+            classify_album(&["incomplete_tracks"]).label,
+            "Incomplete / Error"
+        );
+        assert_eq!(classify_album(&["incomplete_tracks"]).color_name, "red");
+        assert_eq!(classify_album(&["missing_art"]).color_name, "yellow");
+    }
+
+    #[test]
+    fn database_monitor_uses_policy_labels_and_semantic_colors() {
+        let local = database_monitor_presentation("current", "current");
+        assert_eq!(local.text, "Current");
+        assert_eq!(local.color_name, "green");
+        assert_eq!(database_monitor_poll_seconds(), 180);
+    }
+
+    #[test]
+    fn editor_validation_rejects_an_unknown_color() {
+        let invalid = DEFAULT_POLICY.replace("\"color\": \"yellow\"", "\"color\": \"not-defined\"");
+        assert!(
+            validate_policy(&invalid)
+                .expect_err("unknown color must fail")
+                .contains("unknown color")
+        );
+    }
+
+    #[test]
+    fn setup_adopts_existing_credential_directory_policy_without_rewriting_it() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join(POLICY_FILENAME);
+        let existing = format!("\n{DEFAULT_POLICY}\n");
+        std::fs::write(&path, &existing).unwrap();
+        let mut config = crate::config::Config::default();
+        config.credentials.credential_dir = temp.path().to_string_lossy().into_owned();
+
+        assert_eq!(ensure_policy(&config).unwrap(), path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), existing);
+    }
+
+    #[test]
+    fn setup_rejects_an_unrecognized_policy_without_overwriting_it() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join(POLICY_FILENAME);
+        let legacy = DEFAULT_POLICY.replace(CURRENT_POLICY_ID, LEGACY_POLICY_ID);
+        std::fs::write(&path, &legacy).unwrap();
+        let mut config = crate::config::Config::default();
+        config.credentials.credential_dir = temp.path().to_string_lossy().into_owned();
+
+        assert!(ensure_policy(&config).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), legacy);
+    }
+
+}

@@ -1,4 +1,4 @@
-use splined_windows::{embedded_artwork, library::*, storage::Storage};
+use splined_core::{embedded_artwork, library::*, review_storage::Storage};
 use std::fs;
 
 #[test]
@@ -7,7 +7,7 @@ fn isolated_setup_and_restart() -> Result<()> {
     let root = tmp.path();
     let music = root.join("music");
     fs::create_dir(&music)?;
-    assert!(Storage::new(root.join("v2_common/v4_common")).is_err());
+    assert!(Storage::new(root.join("v4_common/v4_common")).is_err());
     let store = Storage::new(root.join("v4_common"))?;
     let mut cfg = Setup::create(&store, music.clone())?;
     assert!(!store.root().join("_db/postgres").exists());

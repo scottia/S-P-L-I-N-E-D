@@ -1,0 +1,12 @@
+{
+  "name": "S.P.L.I.N.E.D. · Artwork Workspace",
+  "short_name": "SPLINED",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#121619",
+  "theme_color": "#121619",
+  "icons": [
+    {"src": "/assets/splined-dashboard-icon.png", "sizes": "1024x1024", "type": "image/png"}
+  ]
+}

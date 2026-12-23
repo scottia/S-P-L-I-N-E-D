@@ -1,6 +1,6 @@
 use crate::{
     embedded_artwork, safe_write,
-    storage::{Storage, checked, sha256_hex},
+    review_storage::{Storage, checked, sha256_hex},
 };
 use lofty::{
     file::TaggedFileExt,
@@ -134,7 +134,7 @@ pub fn open(store: &Storage, config: &Setup) -> Result<Connection> {
 
 fn excluded(path: &Path) -> bool {
     path.components().any(|c| {
-        ["v2_common", "v4_common", ".."]
+        ["v4_common", "v4_common", ".."]
             .iter()
             .any(|n| c.as_os_str().eq_ignore_ascii_case(n))
     })

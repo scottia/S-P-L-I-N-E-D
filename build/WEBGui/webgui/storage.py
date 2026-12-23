@@ -51,6 +51,22 @@ def local_path(path):
     return path
 
 
+OLD_SETTINGS = {
+    "scan": ("cache_dir", "temporary_cache_dir", "shared_artist_art_dir", "log_dir", "history_dir"),
+    "credentials": ("credential_dir",),
+    "samples": ("sample_dir",),
+    "fanarttv": ("credential_file",),
+    "lastfm": ("credential_file",),
+    "musicbrainz": ("token_file",),
+}
+
+
+def artist_art_name_key(name):
+    from splined_artist_unicode import search_literal
+
+    return "name-" + sha256(search_literal(name).encode()).hexdigest()[:32]
+
+
 class Storage:
     def __init__(self, root):
         self.root = local_path(root)
@@ -68,7 +84,7 @@ class Storage:
         return self
 
     def credential(self, name):
-        if name not in ("postgres", "admin", "navidrome"):
+        if name not in ("postgres", "navidrome"):
             raise ValueError("Unknown credential")
         return local_path(self.path("credentials_webgui") / (name + ".secret"))
 
@@ -82,6 +98,28 @@ class Storage:
     def thumbnail_cache(self):
         mode = "navidrome" if self.credential("navidrome").is_file() else "default_thumb_cache"
         return self.path(mode)
+
+
+    def apply_to(self, cfg):
+        for table, keys in OLD_SETTINGS.items():
+            fields = cfg.get(table)
+            if not isinstance(fields, dict):
+                continue
+            for key in keys:
+                fields.pop(key, None)
+        cfg["storage_root"] = str(self.root)
+
+
+def configured_storage(config_file, cfg):
+    config_file = Path(config_file)
+    if config_file.parent.parts[-2:] == ("_config", "webgui"):
+        storage = Storage(config_file.parents[2])
+        selected = cfg.get("storage_root")
+        if selected and Storage(selected).root != storage.root:
+            raise ValueError("WebGUI Config v5 storage_root differs from its installation root")
+        return storage
+    selected = cfg.get("storage_root")
+    return Storage(selected) if selected else None
 
 
 def installation_storage():

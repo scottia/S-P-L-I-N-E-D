@@ -29,6 +29,21 @@ ARTIST = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
 RECORDING = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
 
 
+TOKEN = secrets.token_hex(32)
+LOGIN = {"username": "owner", "password": "FixturePassword23"}
+
+
+def enroll(client):
+    status = client.get("/api/status").json()
+    assert status["admin_setup_required"]
+    client.headers["X-SPLINED-CSRF"] = status["csrf"]
+    payload = dict(LOGIN, confirmation=LOGIN["password"])
+    assert client.post("/api/admin/setup", json=dict(payload, token="bad")).is_error
+    reply = client.post("/api/admin/setup", json=dict(payload, token=TOKEN))
+    assert reply.status_code == 200, reply.text
+    assert client.get("/api/status").json()["authenticated"]
+
+
 def fixture(music):
     for directory in ("Record", "Compilations"):
         path = music / directory / "track.mp3"
@@ -77,8 +92,8 @@ class Installation(unittest.TestCase):
         for p in ("../secrets","v2_common/a.mp3","/abs.mp3","C:/outside.mp3"):
             with self.assertRaises(ValueError):
                 library.media(settings(self.store), p)
-        self.assertNotEqual(self.store.credential("admin").read_bytes(),
-                            self.store.credential("postgres").read_bytes())
+        self.assertFalse((self.store.path("credentials_webgui") / "admin.secret").exists())
+
 
     def test_projection(self):
         cfg = settings(self.store)
@@ -158,9 +173,41 @@ class Postgres(unittest.TestCase):
             admin.execute("ALTER ROLE dev_login NOCREATEDB")
         with patch.dict(os.environ, login):
             database.prepare_dev_database()
-            with TestClient(create_app(local)) as client:
-                self.assertEqual(client.get("/tracks", auth=(
-                    "admin", local.credential("admin").read_text())).status_code, 200)
+            with TestClient(create_app(local, token=TOKEN)) as client:
+                enroll(client)
+                self.assertEqual(client.get("/tracks").status_code, 200)
+
+    def test_independent_workspace(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        music = root / "music"
+        fixture(music)
+        store = setup(root/"v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        app = create_app(store, token=TOKEN)
+        with TestClient(app) as client:
+            enroll(client)
+            client.headers["X-SPLINED-CSRF"] = client.get("/api/status").json()["csrf"]
+            self.assertIn('id="settingsButton"', client.get("/").text)
+            self.assertEqual(client.get("/local-matches").status_code, 200)
+            self.assertEqual(client.get("/local-review.js").status_code, 200)
+            cfg = client.get("/api/settings").json()["config"]
+            rules = cfg["media_classification"]
+            self.assertNotIn("sharing_enabled", rules)
+            self.assertFalse(any("override" in key for key in rules["colors"]))
+            rules["colors"]["comp_default"] = ["#ABCDEF"]
+            reply = client.post("/api/settings", json={"config": cfg})
+            self.assertEqual(reply.status_code, 200, reply.text[:160])
+            app.state.context.services.refresh_index(mode="full")
+            app.state.context.services.refresh_index(mode="full")
+            self.assertNotIn("sqlite", str(client.get("/api/settings/contract").json()).lower())
+        with TestClient(create_app(store, token=TOKEN)) as client:
+            client.headers["X-SPLINED-CSRF"] = client.get("/api/status").json()["csrf"]
+            self.assertEqual(client.post("/api/login", json=LOGIN).status_code, 200)
+            saved = client.get("/api/settings").json()["config"]
+            self.assertEqual(saved["media_classification"]["colors"]["comp_default"], ["#ABCDEF"])
+        self.assertFalse((root / "v4_common/_db/sqlite").exists())
 
     def test_end_to_end(self):
         tmp = tempfile.TemporaryDirectory()
@@ -176,10 +223,9 @@ class Postgres(unittest.TestCase):
             with self.assertRaises(ValueError):
                 database.initialize(db, owner)
             db.rollback()
-        auth = ("admin", store.credential("admin").read_text())
-        with TestClient(create_app(store)) as client:
-            self.assertEqual(client.get("/").status_code, 401)
-            client.auth = auth
+        with TestClient(create_app(store, token=TOKEN)) as client:
+            self.assertEqual(client.get("/tracks").status_code, 401)
+            enroll(client)
             self.assertEqual(client.get("/").status_code, 200)
             self.assertNotEqual(client.post("/refresh").status_code, 200)
             client.headers["X-Splined"] = "review"
@@ -209,8 +255,11 @@ class Postgres(unittest.TestCase):
             self.assertEqual(client.post("/embed",json=choice).status_code,409)
             store.config_file.with_name("navidrome.jsonl").write_text("")
             self.assertEqual(client.post("/refresh").status_code,409)
-        with TestClient(create_app(store)) as client:
-            rows = client.get("/tracks",auth=auth).json()
+        with TestClient(create_app(store, token=TOKEN)) as client:
+            self.assertFalse(client.get("/api/status").json()["admin_setup_required"])
+            client.headers["X-SPLINED-CSRF"] = client.get("/api/status").json()["csrf"]
+            self.assertEqual(client.post("/api/login", json=LOGIN).status_code, 200)
+            rows = client.get("/tracks").json()
             self.assertEqual(rows[0]["album_key"], "nd:house:1:Record")
         with database.connect(store) as db:
             with self.assertRaises(ValueError):

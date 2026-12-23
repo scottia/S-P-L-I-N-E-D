@@ -31,7 +31,7 @@ def setup(root, music, comp_folder, side, *, external_postgres=False):
     if Path(comp_folder).anchor or ".." in Path(comp_folder).parts:
         raise ValueError("Use a relative compilation folder")
     storage.setup()
-    for key in (("admin",) if external_postgres else ("admin", "postgres")):
+    for key in (() if external_postgres else ("postgres",)):
         path = storage.credential(key)
         with path.open("x", encoding="ascii") as handle:
             path.chmod(0o600)

@@ -43,8 +43,7 @@ def prepare_dev_database():
                                  "database owned by the existing PGUSER") from error
 
 
-@contextmanager
-def connect(storage):
+def connection_parameters(storage):
     if "PGDATABASE" in os.environ:
         params = dev_connection()
     else:
@@ -52,7 +51,12 @@ def connect(storage):
                       port=int(os.environ.get("SPLINED_PG_PORT", "5432")),
                       user="splined_v4", dbname="splined_v4", connect_timeout=5,
                       password=storage.credential("postgres").read_text().strip())
-    with psycopg.connect(**params, options="-c search_path=public", row_factory=dict_row) as db:
+    return params
+
+
+@contextmanager
+def connect(storage):
+    with psycopg.connect(**connection_parameters(storage), options="-c search_path=public", row_factory=dict_row) as db:
         yield db
 
 

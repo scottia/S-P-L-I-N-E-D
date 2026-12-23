@@ -2,7 +2,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tempfile::{Builder, NamedTempFile};
 
 static CREDENTIAL_PROTECTION_WARNING: AtomicBool = AtomicBool::new(false);
@@ -263,6 +263,142 @@ where
     Ok(())
 }
 
+pub fn replace_binary_file<F>(
+    path: &Path,
+    contents: &[u8],
+    label: &str,
+    validate: F,
+) -> Result<(), String>
+where
+    F: Fn(&Path) -> Result<(), String>,
+{
+    if let Some(parent) = path.parent()
+        && !parent.exists()
+    {
+        fs::create_dir_all(parent).map_err(|error| {
+            format!(
+                "Unable to create {label} directory {}: {error}",
+                parent.display()
+            )
+        })?;
+    }
+    recover_backup_if_needed(path, label)?;
+    let parent = path.parent().ok_or_else(|| {
+        format!(
+            "Unable to determine parent directory for {label}: {}",
+            path.display()
+        )
+    })?;
+    let mut staged = NamedTempFile::new_in(parent).map_err(|error| {
+        format!(
+            "Unable to create staged {label} file in {}: {error}",
+            parent.display()
+        )
+    })?;
+    staged
+        .write_all(contents)
+        .map_err(|error| format!("Unable to write staged {label} file: {error}"))?;
+    staged
+        .flush()
+        .map_err(|error| format!("Unable to flush staged {label} file: {error}"))?;
+    staged
+        .as_file()
+        .sync_all()
+        .map_err(|error| format!("Unable to sync staged {label} file: {error}"))?;
+    validate(staged.path())?;
+    install_staged_file(path, staged, label)
+}
+
+/// Copy an existing file through a same-directory staging file, validate it,
+/// then atomically replace the destination. This avoids loading large SQLite
+/// backups into memory during restore.
+pub fn replace_file_from<F>(
+    path: &Path,
+    source: &Path,
+    label: &str,
+    validate: F,
+) -> Result<(), String>
+where
+    F: Fn(&Path) -> Result<(), String>,
+{
+    if !source.is_file() {
+        return Err(format!(
+            "Unable to restore {label}; source file does not exist: {}",
+            source.display()
+        ));
+    }
+    if let Some(parent) = path.parent()
+        && !parent.exists()
+    {
+        fs::create_dir_all(parent).map_err(|error| {
+            format!(
+                "Unable to create {label} directory {}: {error}",
+                parent.display()
+            )
+        })?;
+    }
+    recover_backup_if_needed(path, label)?;
+    let parent = path.parent().ok_or_else(|| {
+        format!(
+            "Unable to determine parent directory for {label}: {}",
+            path.display()
+        )
+    })?;
+    let mut staged = NamedTempFile::new_in(parent).map_err(|error| {
+        format!(
+            "Unable to create staged {label} file in {}: {error}",
+            parent.display()
+        )
+    })?;
+    let mut input = fs::File::open(source).map_err(|error| {
+        format!(
+            "Unable to open {label} source {}: {error}",
+            source.display()
+        )
+    })?;
+    std::io::copy(&mut input, &mut staged)
+        .map_err(|error| format!("Unable to copy staged {label} file: {error}"))?;
+    staged
+        .flush()
+        .map_err(|error| format!("Unable to flush staged {label} file: {error}"))?;
+    staged
+        .as_file()
+        .sync_all()
+        .map_err(|error| format!("Unable to sync staged {label} file: {error}"))?;
+    validate(staged.path())?;
+    install_staged_file(path, staged, label)
+}
+
+/// Prepare remote audio files locally, then validate a same-directory staged
+/// copy before replacing the original. Local audio files use the same-directory
+/// stage directly. Neither route reads the entire file into memory.
+pub fn transform_existing_file<M, V>(
+    path: &Path,
+    label: &str,
+    mutate: M,
+    validate: V,
+) -> Result<(), String>
+where
+    M: FnOnce(&Path) -> Result<(), String>,
+    V: Fn(&Path) -> Result<(), String>,
+{
+    transform_existing_file_with_trace(path, label, mutate, validate, &mut |_, _| {})
+}
+
+pub fn transform_existing_file_with_trace<M, V>(
+    path: &Path,
+    label: &str,
+    mutate: M,
+    validate: V,
+    trace: &mut dyn FnMut(&'static str, Duration),
+) -> Result<(), String>
+where
+    M: FnOnce(&Path) -> Result<(), String>,
+    V: Fn(&Path) -> Result<(), String>,
+{
+    transform_existing_file_with_finalizer(path, label, mutate, validate, trace, || Ok(()))
+}
+
 pub(crate) fn transform_existing_file_with_finalizer<M, V, F>(
     path: &Path,
     label: &str,
@@ -469,6 +605,99 @@ pub fn is_remote_path(_path: &Path) -> bool {
     false
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct StageCleanupReport {
+    pub removed: usize,
+    pub skipped_recent: usize,
+    pub skipped_busy: usize,
+    pub errors: usize,
+}
+
+/// Remove only old SPLINED audio stages from known album directories. This is
+/// intended to run in the background at startup, never on the UI thread.
+/// The age grace and exclusive-open check protect another client's active
+/// write on a shared music library.
+pub fn cleanup_stale_audio_stages(
+    album_directories: &[PathBuf],
+    minimum_age: Duration,
+) -> StageCleanupReport {
+    let mut report = StageCleanupReport::default();
+    let now = SystemTime::now();
+    for directory in album_directories {
+        let Ok(entries) = fs::read_dir(directory) else {
+            report.errors += 1;
+            continue;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                report.errors += 1;
+                continue;
+            };
+            if !entry
+                .file_name()
+                .to_str()
+                .is_some_and(is_splined_audio_stage_name)
+            {
+                continue;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                report.errors += 1;
+                continue;
+            };
+            if !file_type.is_file() || file_type.is_symlink() {
+                continue;
+            }
+            let Ok(metadata) = entry.metadata() else {
+                report.errors += 1;
+                continue;
+            };
+            if !metadata
+                .modified()
+                .ok()
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|age| age >= minimum_age)
+            {
+                report.skipped_recent += 1;
+                continue;
+            }
+            if !stage_is_exclusively_openable(&entry.path()) {
+                report.skipped_busy += 1;
+                continue;
+            }
+            match fs::remove_file(entry.path()) {
+                Ok(()) => report.removed += 1,
+                Err(_) => report.errors += 1,
+            }
+        }
+    }
+    report
+}
+
+fn is_splined_audio_stage_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    (lower.starts_with(".splined-stage-") || lower.starts_with(".splined-local-stage-"))
+        && [
+            ".mp3", ".flac", ".m4a", ".mp4", ".ogg", ".opus", ".wav", ".aiff", ".aif",
+        ]
+        .iter()
+        .any(|extension| lower.ends_with(extension))
+}
+
+#[cfg(windows)]
+fn stage_is_exclusively_openable(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(path)
+        .is_ok()
+}
+
+#[cfg(not(windows))]
+fn stage_is_exclusively_openable(_path: &Path) -> bool {
+    false
+}
+
 fn install_staged_file(path: &Path, staged: NamedTempFile, label: &str) -> Result<(), String> {
     install_staged_file_with_finalizer(path, staged, label, || Ok(()))
 }
@@ -534,5 +763,249 @@ fn install_staged_file_with_finalizer(
                 error.error
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn replace_text_file_round_trips_and_replaces() {
+        let dir = TempDir::new().expect("temp directory should create");
+        let path = dir.path().join("fixture.json");
+        replace_text_file(&path, "{\"value\":1}\n", "fixture", |text| {
+            serde_json::from_str::<serde_json::Value>(text)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        })
+        .expect("first write should succeed");
+        replace_text_file(&path, "{\"value\":2}\n", "fixture", |text| {
+            serde_json::from_str::<serde_json::Value>(text)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        })
+        .expect("replacement should succeed");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{\"value\":2}\n");
+        assert!(!backup_path(&path).exists());
+    }
+
+    #[test]
+    fn failed_validation_preserves_existing_file() {
+        let dir = TempDir::new().expect("temp directory should create");
+        let path = dir.path().join("fixture.json");
+        fs::write(&path, "good").unwrap();
+        let result = replace_text_file(&path, "bad", "fixture", |text| {
+            if text == "good" {
+                Ok(())
+            } else {
+                Err("invalid".to_string())
+            }
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "good");
+    }
+
+    #[test]
+    fn replace_binary_file_round_trips_and_replaces() {
+        let dir = TempDir::new().expect("temp directory should create");
+        let path = dir.path().join("fixture.bin");
+        replace_binary_file(&path, b"first", "fixture", |staged| {
+            if fs::read(staged).map_err(|error| error.to_string())? == b"first" {
+                Ok(())
+            } else {
+                Err("unexpected staged bytes".to_string())
+            }
+        })
+        .expect("first binary write should succeed");
+        replace_binary_file(&path, b"second", "fixture", |staged| {
+            if fs::read(staged).map_err(|error| error.to_string())? == b"second" {
+                Ok(())
+            } else {
+                Err("unexpected staged bytes".to_string())
+            }
+        })
+        .expect("binary replacement should succeed");
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        assert!(!backup_path(&path).exists());
+    }
+
+    #[test]
+    fn replace_file_from_streams_and_validates_large_artifacts() {
+        let dir = TempDir::new().expect("temp directory should create");
+        let source = dir.path().join("source.sqlite");
+        let destination = dir.path().join("destination.sqlite");
+        fs::write(&source, b"SQLite format 3\0snapshot").unwrap();
+        fs::write(&destination, b"old").unwrap();
+
+        replace_file_from(&destination, &source, "fixture database", |path| {
+            let bytes = fs::read(path).map_err(|error| error.to_string())?;
+            if bytes.starts_with(b"SQLite format 3\0") {
+                Ok(())
+            } else {
+                Err("not SQLite".to_string())
+            }
+        })
+        .unwrap();
+
+        assert_eq!(
+            fs::read(&destination).unwrap(),
+            b"SQLite format 3\0snapshot"
+        );
+        assert!(!backup_path(&destination).exists());
+    }
+
+    #[test]
+    fn failed_binary_validation_preserves_existing_file() {
+        let dir = TempDir::new().expect("temp directory should create");
+        let path = dir.path().join("fixture.bin");
+        fs::write(&path, b"good").unwrap();
+        let result = replace_binary_file(&path, b"bad", "fixture", |_staged| {
+            Err("invalid".to_string())
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"good");
+        assert!(!backup_path(&path).exists());
+    }
+
+    #[test]
+    fn transform_existing_file_preserves_source_extension_for_callbacks() {
+        let dir = TempDir::new().expect("temp directory should create");
+        let path = dir.path().join("track.mp3");
+        fs::write(&path, b"original").unwrap();
+
+        transform_existing_file(
+            &path,
+            "audio tags",
+            |staged| {
+                assert_eq!(
+                    staged.extension().and_then(|value| value.to_str()),
+                    Some("mp3")
+                );
+                fs::write(staged, b"updated").map_err(|error| error.to_string())
+            },
+            |staged| {
+                assert_eq!(
+                    staged.extension().and_then(|value| value.to_str()),
+                    Some("mp3")
+                );
+                if fs::read(staged).map_err(|error| error.to_string())? == b"updated" {
+                    Ok(())
+                } else {
+                    Err("unexpected staged bytes".to_string())
+                }
+            },
+        )
+        .expect("existing file transformation should succeed");
+
+        assert_eq!(fs::read(&path).unwrap(), b"updated");
+        assert!(!backup_path(&path).exists());
+    }
+
+    #[test]
+    fn local_preparation_keeps_recoverable_album_replacement() {
+        let dir = TempDir::new().expect("temporary directory");
+        let track = dir.path().join("song.mp3");
+        fs::write(&track, b"original").expect("original track");
+        let mut phases = Vec::new();
+        transform_existing_file_with_staging(
+            &track,
+            "audio tag",
+            |stage| {
+                assert_eq!(
+                    stage.extension().and_then(|value| value.to_str()),
+                    Some("mp3")
+                );
+                fs::write(stage, b"updated").map_err(|error| error.to_string())
+            },
+            |stage| {
+                (fs::read(stage).map_err(|error| error.to_string())? == b"updated")
+                    .then_some(())
+                    .ok_or_else(|| "invalid stage".to_string())
+            },
+            true,
+            &mut |phase, _| phases.push(phase),
+            || Ok(()),
+        )
+        .expect("local preparation should install");
+        assert_eq!(
+            phases,
+            [
+                "route_local_stage",
+                "recover_backup",
+                "create_local_stage",
+                "copy_to_local",
+                "mutate_local",
+                "validate_local",
+                "create_share_stage",
+                "copy_to_share",
+                "flush_share",
+                "sync_share",
+                "validate_share",
+                "replace_share",
+            ]
+        );
+        assert_eq!(fs::read(&track).unwrap(), b"updated");
+        assert!(!backup_path(&track).exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn startup_cleanup_removes_only_old_splined_audio_stages() {
+        let dir = TempDir::new().expect("temporary directory");
+        let album = dir.path().join("Album");
+        fs::create_dir(&album).expect("album directory");
+        let stage = album.join(".splined-stage-orphan.mp3");
+        let song = album.join("01 - Song.mp3");
+        let image = album.join(".splined-stage-image.jpg");
+        fs::write(&stage, b"stage").expect("stage");
+        fs::write(&song, b"song").expect("song");
+        fs::write(&image, b"image").expect("image");
+
+        let protected = cleanup_stale_audio_stages(
+            std::slice::from_ref(&album),
+            Duration::from_secs(24 * 60 * 60),
+        );
+        assert_eq!(protected.removed, 0);
+        assert_eq!(protected.skipped_recent, 1);
+        let cleaned = cleanup_stale_audio_stages(std::slice::from_ref(&album), Duration::ZERO);
+        #[cfg(windows)]
+        assert_eq!(cleaned.removed, 1);
+        #[cfg(not(windows))]
+        assert_eq!(cleaned.removed, 0);
+        assert!(song.exists());
+        assert!(image.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unc_audio_path_uses_local_preparation() {
+        assert!(is_remote_path(Path::new(r"\\server\share\song.mp3")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn startup_cleanup_skips_a_stage_held_open_by_another_writer() {
+        let dir = TempDir::new().expect("temporary directory");
+        let stage = dir.path().join(".splined-stage-active.mp3");
+        fs::write(&stage, b"active").expect("stage");
+        let held = fs::File::open(&stage).expect("hold stage open");
+        let report = cleanup_stale_audio_stages(&[dir.path().to_path_buf()], Duration::ZERO);
+        assert_eq!(report.removed, 0);
+        assert_eq!(report.skipped_busy, 1);
+        assert!(stage.exists());
+        drop(held);
+    }
+
+    #[test]
+    fn missing_destination_recovers_backup() {
+        let dir = TempDir::new().expect("temp directory should create");
+        let path = dir.path().join("fixture.json");
+        let backup = backup_path(&path);
+        fs::write(&backup, "recover me").unwrap();
+        recover_backup_if_needed(&path, "fixture").expect("recovery should succeed");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "recover me");
+        assert!(!backup.exists());
     }
 }

@@ -32,7 +32,9 @@ pub fn embedded_front_sha256s(track_path: &Path) -> Result<Vec<String>, String> 
 
 pub fn embedded_front_matches(track_path: &Path, artwork: &[u8]) -> Result<bool, String> {
     let expected = sha256_hex(artwork);
-    Ok(embedded_front_sha256s(track_path)? == [expected])
+    Ok(embedded_front_sha256s(track_path)?
+        .iter()
+        .any(|hash| hash == &expected))
 }
 
 /// Read-only dimensions and encoded byte count of the track's current front
@@ -64,31 +66,20 @@ pub fn embedded_front_metadata(track_path: &Path) -> Result<Option<(u32, u32, u6
     )))
 }
 
-pub fn front_artwork_at_size(
-    track_path: &Path,
-    side: u32,
-    verify_pixels: bool,
-) -> Result<Vec<u8>, String> {
+pub fn front_artwork_at_size(track_path: &Path, side: u32, verify_pixels: bool) -> Result<Vec<u8>, String> {
     let tagged = lofty::read_from_path(track_path).map_err(|error| error.to_string())?;
-    let picture = tagged
-        .tags()
-        .iter()
-        .flat_map(|tag| tag.pictures())
+    let picture = tagged.tags().iter().flat_map(|tag| tag.pictures())
         .find(|picture| picture.pic_type() == PictureType::CoverFront)
         .ok_or("No embedded front artwork")?;
     let reader = || image::ImageReader::new(Cursor::new(picture.data())).with_guessed_format();
-    let dimensions = reader()
-        .map_err(|error| error.to_string())?
-        .into_dimensions()
-        .map_err(|error| error.to_string())?;
+    let dimensions = reader().map_err(|error| error.to_string())?
+        .into_dimensions().map_err(|error| error.to_string())?;
     if dimensions != (side, side) {
         return Err("Artwork needs the configured COMP thumbnail size".into());
     }
     if verify_pixels {
-        reader()
-            .map_err(|error| error.to_string())?
-            .decode()
-            .map_err(|error| error.to_string())?;
+        reader().map_err(|error| error.to_string())?
+            .decode().map_err(|error| error.to_string())?;
     }
     Ok(picture.data().to_vec())
 }
@@ -216,9 +207,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let track = directory.path().join("existing.mp3");
         let mut image = Cursor::new(Vec::new());
-        image::DynamicImage::new_rgb8(10, 10)
-            .write_to(&mut image, image::ImageFormat::Png)
-            .unwrap();
+        image::DynamicImage::new_rgb8(10, 10).write_to(&mut image, image::ImageFormat::Png).unwrap();
         let artwork = image.into_inner();
         let mut frame = b"\x00image/png\x00\x03\x00".to_vec();
         frame.extend_from_slice(&artwork);
@@ -262,7 +251,7 @@ mod tests {
         original.extend_from_slice(&tag);
         // Existing MPEG payload is copied byte-for-byte, without decoding.
         let mut audio = vec![0u8; 417 * 8];
-        for frame in audio.as_chunks_mut::<417>().0 {
+        for frame in audio.chunks_exact_mut(417) {
             frame[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0x64]);
         }
         original.extend_from_slice(&audio);

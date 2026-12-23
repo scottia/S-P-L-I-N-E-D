@@ -1,34 +1,40 @@
 """Exercise the running splined-dev-v4 image with the CI-only music fixture."""
-import base64
+import secrets
 import json
 import os
-from pathlib import Path
+from http.cookiejar import CookieJar
 import time
 from urllib.error import URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request, build_opener, HTTPCookieProcessor
 
-key = (Path(os.environ["SPLINED_STORAGE_ROOT"])/"_credentials/webgui/admin.secret").read_bytes().strip()
-auth = base64.b64encode(b"admin:" + key).decode()
+browser = build_opener(HTTPCookieProcessor(CookieJar()))
+headers = {"X-Splined": "review", "Content-Type": "application/json"}
 url = "http://127.0.0.1:" + os.environ.get("SPLINEDEV4_PORT", "9757")
 
 
 def call(path, body=None):
     req = Request(url+path, data=json.dumps(body).encode() if body is not None else None,
-                  headers={"Authorization":"Basic "+auth, "X-Splined":"review",
-                           "Content-Type":"application/json"})
-    with urlopen(req, timeout=8) as response:
+                  headers=headers)
+    with browser.open(req, timeout=8) as response:
         return json.load(response)
 
 
 for attempt in range(45):
     try:
-        if call("/tracks") != []:
-            raise RuntimeError("The test library is not empty")
+        status = call("/api/status")
         break
     except (URLError, TimeoutError, ConnectionError):
         if attempt == 44:
             raise
         time.sleep(2)
+if not status["admin_setup_required"]:
+    raise RuntimeError("Expected first-run setup")
+headers["X-Splined-CSRF"] = status["csrf"]
+password = "CI7-" + secrets.token_hex(12)
+call("/api/admin/setup", dict(username="tester", password=password,
+                              confirmation=password, token=os.environ["SPLINED_WEB_TOKEN"]))
+if call("/tracks") != [] or not call("/api/status")["authenticated"]:
+    raise RuntimeError("Unexpected initial workspace")
 if call("/refresh", {}) != {"tracks":2}:
     raise RuntimeError("Failed to index the test library")
 row = call("/tracks")[0]

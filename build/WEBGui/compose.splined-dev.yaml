@@ -22,15 +22,18 @@ services:
         target: /music
         bind: {create_host_path: false}
       - ${DOWNLOADSDIR:?Set DOWNLOADSDIR}/0_backups/splined/v4_common/_cache:/splined/v4_common/_cache:rw
-      - ${DOWNLOADSDIR}/0_backups/splined/v4_common/_config/webgui:/splined/v4_common/_config/webgui:ro
-      - ${DOWNLOADSDIR}/0_backups/splined/v4_common/_credentials/webgui:/splined/v4_common/_credentials/webgui:ro
+      - ${DOWNLOADSDIR}/0_backups/splined/v4_common/_config/webgui:/splined/v4_common/_config/webgui:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v4_common/_credentials/webgui:/splined/v4_common/_credentials/webgui:rw
       - ${DOWNLOADSDIR}/0_backups/splined/v4_common/_backups/config/webgui:/splined/v4_common/_backups/config/webgui:rw
       - ${DOWNLOADSDIR}/0_backups/splined/v4_common/_logs/postgres:/splined/v4_common/_logs/postgres:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v4_common/_logs/history/postgres:/splined/v4_common/_logs/history/postgres:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v4_common/_backups/db_backups/postgres:/splined/v4_common/_backups/db_backups/postgres:rw
       - ${DOWNLOADSDIR}/0_backups/splined/v4_common/_shared:/splined/v4_common/_shared:rw
     tmpfs:
       - /tmp
     environment:
       TZ: ${TZ:-UTC}
+      SPLINED_WEB_TOKEN: ${SPLINED_WEB_TOKEN:?Set the administrator setup token}
       SPLINED_STORAGE_ROOT: /splined/v4_common
       SPLINED_PG_HOST: splined-dev-postgres
       SPLINED_PG_PORT: "5432"

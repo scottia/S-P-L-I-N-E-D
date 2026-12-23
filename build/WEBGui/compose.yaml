@@ -24,6 +24,8 @@ services:
     image: dev-splined-v4:candidate
     pull_policy: never
     build: .
+    environment:
+      SPLINED_WEB_TOKEN: ${SPLINED_WEB_TOKEN:?Set the administrator setup token}
     user: "${SPLINED_UID:-1000}:${SPLINED_GID:-1000}"
     depends_on:
       postgres: {condition: service_healthy}
@@ -33,8 +35,8 @@ services:
         source: ${SPLINED_MUSIC:?Set SPLINED_MUSIC to the music directory}
         target: /music
         bind: {create_host_path: false}
-      - ./v4_common/_credentials/webgui:/v4_common/_credentials/webgui:ro
-      - ./v4_common/_config/webgui:/v4_common/_config/webgui:ro
+      - ./v4_common/_credentials/webgui:/v4_common/_credentials/webgui:rw
+      - ./v4_common/_config/webgui:/v4_common/_config/webgui:rw
       - ./v4_common/_cache:/v4_common/_cache
       - ./v4_common/_logs:/v4_common/_logs
       - ./v4_common/_backups:/v4_common/_backups

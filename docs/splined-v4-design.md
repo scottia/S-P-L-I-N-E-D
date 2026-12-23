@@ -1,21 +1,21 @@
 # SPLINED v4 client foundation
 
-Windows and WebGUI each open a local library, show candidate covers, preview a selected picture and verify an individual embed. The first test is simple. Put a song on an artist album and on a curated compilation. The compilation should offer the artist album’s finished cover, even without a compilation release ID.
+The Windows and WebGUI artwork workspaces use the v3.0.56 client source. Each client owns its settings, media classification, artist cache, queues and completion records. Windows and WebGUI each open a local library, show candidate covers, preview a selected picture and verify an individual embed. The first test is simple. Put a song on an artist album and on a curated compilation. The compilation should offer the artist album’s finished cover, even without a compilation release ID.
 
 ## Two independent installations
 
 | Client | Application | Fresh store under its own `v4_common` |
 | --- | --- | --- |
-| Windows | `build/Windows` | `_db/sqlite/splined-v4.sqlite` |
-| WebGUI | `build/WEBGui` | Dedicated PostgreSQL database `splined_v4` in `_db/postgres/data` |
+| Windows | `build/Windows` | `_db/sqlite/workspace-v4.sqlite`, local queue and `splined-v4.sqlite` for local matches |
+| WebGUI | `build/WEBGui` | PostgreSQL database `splined_v4` for standalone or `splined_dev4` for the existing server |
 
 Each client initializes its own empty store and checks the installation identity on reopen. Use a separate root per installation. Neither client reads previous SPLINED data or needs the other client. Music folders and their artwork are available for fresh indexing. Refresh discovers changes made in those folders.
 
-[Storage paths](../build/WEBGui/webgui/storage-paths.json) retain `_config`, `_credentials`, `_db`, `_backups`, `_cache`, `_logs` and `_shared`. The last directory holds artwork resources inside one installation. Both builds use the same [table definitions and matching query](../build/WEBGui/webgui/library.sql) at build time.
+[Storage paths](../build/WEBGui/webgui/storage-paths.json) retain `_config`, `_credentials`, `_db`, `_backups`, `_cache`, `_logs` and `_shared`. The last directory holds artwork resources inside one installation. The main workspace indexes each library with the native client. The local-matches view has its own refresh and uses the same [table definitions and matching query](../build/WEBGui/webgui/library.sql) in both clients. In WebGUI, open **Settings → Library changes → Tracks and local matches**. On Windows, run `splined.exe --local-matches`.
 
 ## Try it on a test copy
 
-Use a folder of tagged MP3 or FLAC files. Keep it outside installation storage. **Embed selected picture writes to the selected file.** Refresh and preview leave it alone. The initial test configuration uses a `Compilations` folder and a 1200-pixel square front picture. Edit `comp_folder` and `side` in the client’s `config.toml` to change those defaults. Keep the installation identity intact.
+Use a folder of tagged MP3 or FLAC files. Keep it outside installation storage. **Embed selected picture writes to the selected file.** Refresh and preview leave it alone. The local-matches configuration uses a `Compilations` folder and a 1200-pixel square front picture. Edit `comp_folder` and `side` in the client’s `config.toml` to change those defaults. Keep the installation identity intact.
 
 ### Windows
 
@@ -25,7 +25,7 @@ Use Rust stable with the MSVC build tools. From the repository root run
 cargo run --locked --manifest-path build/Windows/Cargo.toml
 ```
 
-Choose the music folder on first launch. The default root is `%LOCALAPPDATA%\SPLINED\v4_common`. Set `SPLINED_STORAGE_ROOT` before launch to choose another absolute path ending in `v4_common`. Settings live in `_config/windows/config.toml`.
+Choose the music folder and a dedicated `v4_common` directory in Setup. The portable artwork workspace defaults to `v4_common` beside the executable. Set `SPLINED_STORAGE_ROOT` before launch to choose another absolute path ending in `v4_common`. Workspace settings live in `_config/windows/workspace.toml` and `ui.toml`. The local-matches view reads its own `config.toml`. Use the same root for both views.
 
 ### WebGUI
 
@@ -35,10 +35,11 @@ From `build/WEBGui`, run the setup command once with Python 3.12 or later. These
 python3 -m webgui.setup --root "$PWD/v4_common" --music /music
 export SPLINED_MUSIC=/absolute/path/to/test-music
 export SPLINED_UID="$(id -u)" SPLINED_GID="$(id -g)"
+# Supply SPLINED_WEB_TOKEN from the deployment environment or the Compose .env file.
 docker compose up --build
 ```
 
-Open [the local WebGUI](http://127.0.0.1:9757) as `admin` using `_credentials/webgui/admin.secret`. Keep that file and `postgres.secret` private. Only the WebGUI port is published, on loopback. Settings live in `_config/webgui/config.toml`. Use `docker compose down` to stop the services. Start them again with the same environment and storage.
+Open [the local WebGUI](http://127.0.0.1:9757) and select **Create Admin**. Enter the value of `SPLINED_WEB_TOKEN`, choose a username and enter a separate password twice. Subsequent sign-ins use the chosen account. The server stores the password hash in its own PostgreSQL database. Keep the deployment token and `postgres.secret` private. Only the WebGUI port is published, on loopback. Installation and local matches use `_config/webgui/config.toml`. The artwork workspace saves local settings to `_config/webgui/workspace.toml`. Use `docker compose down` to stop the services. Start them again with the same environment and storage.
 
 ## Test the v4 packages
 
@@ -54,6 +55,7 @@ For a manual build after integration, use [Workflow 20’s Run workflow menu](ht
 export DOWNLOADSDIR=/absolute/path/to/downloads MEDIADIR3=/absolute/path/to/test-music
 export SPLINEDEV4_PORT=9757 TZ=UTC
 export SPLINED_UID="$(id -u)" SPLINED_GID="$(id -g)"
+# Supply SPLINED_WEB_TOKEN from the deployment environment or the Compose .env file.
 sha256sum -c SHA256SUMS-WEBGUI-BUILD.txt
 docker load -i release-assets/splined-webgui-container-image.tar.gz
 dest="$DOWNLOADSDIR/scripts/splined/_splined_dev"
@@ -64,9 +66,9 @@ python3 -m webgui.setup --root "$DOWNLOADSDIR/0_backups/splined/v4_common" --mus
 docker compose -p splined-v4-dev -f compose.splined-dev.yaml --profile media up -d --no-build
 ```
 
-Run setup only once. The [standalone Compose file](../build/WEBGui/compose.splined-dev.yaml) uses `dev-splined-v4:candidate` for the `splined-dev-v4` service, a private `splined-dev-postgres` service and the `media` or `all` profile. Only PostgreSQL mounts its data directory. Sign in as `admin` with the secret generated under the new root. This service maps host port `9757` to container port `8080` on all interfaces by default. For local-only access set `SPLINEDEV4_PORT=127.0.0.1:9757`. Use HTTPS through a reverse proxy for remote access. The ZIP contains the tested image. Check its tag and image ID against `webgui-build-manifest.json` with `docker image inspect dev-splined-v4:candidate`. Keep this standalone evaluation separate from any existing development installation.
+Run setup only once. The [standalone Compose file](../build/WEBGui/compose.splined-dev.yaml) uses `dev-splined-v4:candidate` for the `splined-dev-v4` service, a private `splined-dev-postgres` service and the `media` or `all` profile. Only PostgreSQL mounts its data directory. Use Create Admin on first access. This service maps host port `9757` to container port `8080` on all interfaces by default. For local-only access set `SPLINEDEV4_PORT=127.0.0.1:9757`. Use HTTPS through a reverse proxy for remote access. The ZIP contains the tested image. Check its tag and image ID against `webgui-build-manifest.json` with `docker image inspect dev-splined-v4:candidate`. Keep this standalone evaluation separate from any existing development installation.
 
-**Existing PostgreSQL server.** The single-service development build uses the existing server and login from `PGHOST`, `PGPORT`, `PGUSER` and `PGPASSWORD`. Set `SPLINEDEV4_POSTGRES_DB=splined_dev4` in the host Compose environment for `PGDATABASE`. On first start the development wrapper creates only that database if the login has `CREATEDB`. Otherwise a server administrator can create it empty with the existing login as owner. No role creation or password change is needed. Keep the same login available on restarts. The WebGUI installation ID and empty-database checks still apply. Web sign-in uses `admin` and `_credentials/webgui/admin.secret`.
+**Existing PostgreSQL server.** The single-service development build uses the existing server and login from `PGHOST`, `PGPORT`, `PGUSER` and `PGPASSWORD`. Set `SPLINEDEV4_POSTGRES_DB=splined_dev4` in the host Compose environment for `PGDATABASE`. On first start the development wrapper creates only that database if the login has `CREATEDB`. Otherwise a server administrator can create it empty with the existing login as owner. No role creation or password change is needed. Keep the same login available on restarts. The WebGUI installation ID and empty-database checks still apply. Pass `SPLINED_WEB_TOKEN` through to the service. Existing evaluation installations keep their installation identity. Use Create Admin to enroll the first account. The WebGUI needs write access to its configuration and credential folders. It needs no SQLite mounts.
 
 ## Import once, match locally
 
