@@ -9,7 +9,7 @@ from urllib.request import Request, urlopen
 
 key = (Path(os.environ["SPLINED_STORAGE_ROOT"])/"_credentials/webgui/admin.secret").read_bytes().strip()
 auth = base64.b64encode(b"admin:" + key).decode()
-url = "http://127.0.0.1:" + os.environ.get("SPLINEDEV_PORT", "8080")
+url = "http://127.0.0.1:" + os.environ.get("SPLINEDEV4_PORT", "9757")
 
 
 def call(path, body=None):

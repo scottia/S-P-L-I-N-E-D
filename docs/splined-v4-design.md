@@ -38,7 +38,7 @@ export SPLINED_UID="$(id -u)" SPLINED_GID="$(id -g)"
 docker compose up --build
 ```
 
-Open [the local WebGUI](http://127.0.0.1:8080) as `admin` using `_credentials/webgui/admin.secret`. Keep that file and `postgres.secret` private. Only the WebGUI port is published, on loopback. Settings live in `_config/webgui/config.toml`. Use `docker compose down` to stop the services. Start them again with the same environment and storage.
+Open [the local WebGUI](http://127.0.0.1:9757) as `admin` using `_credentials/webgui/admin.secret`. Keep that file and `postgres.secret` private. Only the WebGUI port is published, on loopback. Settings live in `_config/webgui/config.toml`. Use `docker compose down` to stop the services. Start them again with the same environment and storage.
 
 ## Test the v4 packages
 
@@ -52,7 +52,7 @@ For a manual build after integration, use [Workflow 20’s Run workflow menu](ht
 
 ```sh
 export DOWNLOADSDIR=/absolute/path/to/downloads MEDIADIR3=/absolute/path/to/test-music
-export SPLINEDEV_PORT=8080 TZ=UTC
+export SPLINEDEV4_PORT=9757 TZ=UTC
 export SPLINED_UID="$(id -u)" SPLINED_GID="$(id -g)"
 sha256sum -c SHA256SUMS-WEBGUI-BUILD.txt
 docker load -i release-assets/splined-webgui-container-image.tar.gz
@@ -64,7 +64,7 @@ python3 -m webgui.setup --root "$DOWNLOADSDIR/0_backups/splined/v4_common" --mus
 docker compose -p splined-v4-dev -f compose.splined-dev.yaml --profile media up -d --no-build
 ```
 
-Run setup only once. The [splined-dev Compose file](../build/WEBGui/compose.splined-dev.yaml) uses `dev-splined:v4-candidate`, a private `splined-dev-postgres` service and the `media` or `all` profile. Only PostgreSQL mounts its data directory. Sign in as `admin` with the secret generated under the new root. The port binds to loopback by default. For remote use, protect this connection with HTTPS through your reverse proxy. Set `SPLINEDEV_BIND` only if the proxy requires a different interface. The image is already built. Do not run an older build wrapper or point the service at another database.
+Run setup only once. The [splined-dev Compose file](../build/WEBGui/compose.splined-dev.yaml) uses `dev-splined:v4-candidate`, a private `splined-dev-postgres` service and the `media` or `all` profile. Only PostgreSQL mounts its data directory. Sign in as `admin` with the secret generated under the new root. This service maps host port `9757` to container port `8080` on all interfaces by default. For local-only access set `SPLINEDEV4_PORT=127.0.0.1:9757`. Use HTTPS through a reverse proxy for remote access. The image is already built. Do not run an older build wrapper or point the service at another database.
 
 ## Import once, match locally
 

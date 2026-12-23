@@ -15,7 +15,7 @@ services:
       splined-dev-postgres:
         condition: service_healthy
     ports:
-      - "${SPLINEDEV_BIND:-127.0.0.1}:${SPLINEDEV_PORT:?Set SPLINEDEV_PORT}:8080"
+      - "${SPLINEDEV4_PORT:-9757}:8080"
     volumes:
       - type: bind
         source: ${MEDIADIR3:?Set MEDIADIR3}

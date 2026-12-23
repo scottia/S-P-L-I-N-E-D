@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export DOWNLOADSDIR="$RUNNER_TEMP/downloads" MEDIADIR3="$RUNNER_TEMP/test-music"
-export SPLINED_UID="$(id -u)" SPLINED_GID="$(id -g)" SPLINEDEV_PORT=8080
+export SPLINED_UID="$(id -u)" SPLINED_GID="$(id -g)" SPLINEDEV4_PORT=9757
 export SPLINED_STORAGE_ROOT="$DOWNLOADSDIR/0_backups/splined/v4_common"
 source_dir="$DOWNLOADSDIR/scripts/splined/_splined_dev"
 root="$PWD"
