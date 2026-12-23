@@ -24,9 +24,10 @@ owns the presentation baseline, ranking, enable/disable state, WebP options, mix
 colors, blinking-dot presentation, banners, and Album Status Key.
 
 The [presentation guide](media-classification-settings.md) describes the
-independent settings. In particular, pending COMP Album NAME (Vivid Magenta),
-ordinary Album NAME default (Cyan) and pending COMP Track NAME (Cyan) are three
-separate configurable conditions. Unmatched name evidence uses theme text.
+independent settings. Preserve the distinct missing Album art indicator
+(Yellow), COMP-only missing art indicator (Magenta) and pending COMP report
+row (Magenta). Unmatched name evidence uses theme text.
+
 Palette, ranks and enabled controls do not determine write authority.
 
 ## Evidence and hydration

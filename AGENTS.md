@@ -142,15 +142,17 @@ for exact baseline labels, ranks, colors and visible positions.
   an automatic fallback.
 - Artist NAME aggregates applicable Artist, Album, Track and COMP evidence.
   Album NAME, FRAME, DOT and BANNER and COMP Track NAME each use their own
-  conditions. Keep the ordinary Album NAME Cyan baseline separate from
-  the pending COMP Album NAME Vivid Magenta and the pending COMP Track NAME
-  Cyan baseline. Raw Unprocessed filter counts are independent inventory.
+  conditions. Keep missing Artist Art (Cyan), missing COMP or Album Art
+  for Type ALBUM (Yellow), missing only COMP Track Art for Type COMP (Magenta)
+  and the separate COMP report pending row (Magenta) distinct. Raw Unprocessed filter counts are independent inventory.
 - Use saved Enable and rank settings for rankable conditions. Dots and
   banners use fixed order. Preserve the relative order of the remaining rows.
   Retire every opposing-writer indicator, including disabled controls and counts.
-
-- Preserve configurable mixed/blinking
-  treatments, the explicit WebP options and independent static-cover evidence.
+  The [rendering test](.github/scripts/test_media_state_rendering.py) still
+  binds the v3 presentation inventory. Retain `media-classification-settings.json`
+  unchanged in Stage 1. Follow the [validation dependencies](docs/SCHEMA-VALIDATION.md#media-classification-settings)
+  before activating that retirement. Keep tests separate from protected changes.
+- Preserve configurable mixed/blinking treatments, the explicit WebP options and independent static-cover evidence.
   Disable Color changes the surface to its theme-aware neutral presentation.
   Baseline Reset restores its swatches. Neither action changes processing state.
 
@@ -167,7 +169,7 @@ for exact baseline labels, ranks, colors and visible positions.
   owned Artist folders and managed Artist-Art packages for every row in the
   presentation group. The canonical row's MBID or path cannot hide valid
   `artist.*` or `banner.*` saved under another grouped row.
-- **ART-004 — Artist identity and credit resolution:** In connected mode use scoped Navidrome owners, roles and recording relationships. Apply the following local rules for standalone indexing and gaps without overriding verified imported edges. both clients use
+- **ART-004 — Artist identity and credit resolution:** In connected mode use scoped Navidrome owners, roles and recording relationships. Apply the following local rules for standalone indexing and gaps without overriding verified imported edges. Both clients use
   one ordered catalog method while retaining native storage: (1) capture
   original local metadata evidence; (2) establish durable Artist identity and
   physical Album ownership; (3) resolve category overrides before folder
@@ -181,7 +183,7 @@ for exact baseline labels, ranks, colors and visible positions.
   membership authority; and (11) apply equivalent typed search semantics and
   unique presentation/association counting. Preserve all durable keys, MBIDs
   and edges. Catalog presentation, search-token and COMP-match normalization
-  remain separate namespaces; the independent COMP matcher is unchanged.
+  remain distinct. Preserve COMP identity verification during local discovery.
 - **UI-001 — Publish local progress immediately:** Header, Embedding Center,
   status bar and equivalent progress surfaces must update from newly committed
   local state without remote coordination polling. Never infer completion from a refresh or wait for a provider to publish local results.

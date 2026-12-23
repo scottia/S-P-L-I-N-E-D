@@ -5,9 +5,9 @@
 
 For `ART-COLOR-001..006`, `ALB-COLOR-001..006`, `VISUAL-001..004` and
 `STATE-POLICY-001..004`, see [functional evidence](media-state-classification-policy.md)
-and [activation prerequisites](SCHEMA-VALIDATION.md#media-state). Review
-the [proposed inventory in #512](https://github.com/scottia/S-P-L-I-N-E-D/pull/512)
-alongside this guide. Consumers still require follow-up work.
+and [activation prerequisites](SCHEMA-VALIDATION.md#media-classification-settings).
+The checked-in v3 inventory remains intact while a required test depends
+on it. The v4 target below applies after separate test and client alignment.
 
 Windows and WebGUI use the [Media Classification Settings contract](../schema/media-classification-settings.json)
 for the section order, stable identifiers, default colors and ranks. Media
@@ -52,6 +52,20 @@ Magenta 1, Purple 2, Red 3 and Green 4. Banners and dots remain unranked.
 The enabled blue dot blinks only for a verified animated canonical
 `cover.webp`. Static WebP and a path alone cannot establish animation.
 Frames remain steady.
+
+| Surface | Required v4 keys in order | Default treatment |
+| --- | --- | --- |
+| Names and track indicators | `artist_missing_art`, `album_name_missing_art`, `album_name_mismatched`, `album_name_comp_pending`, `album_name_cover_present`, `album_name_error`, `artist_complete` | Cyan, Yellow, Purple, Magenta, Orange, Red, Green |
+| Frames | `frame_default`, `frame_comp_embedding`, `frame_comp_pending`, `frame_mismatched`, `frame_error`, `frame_complete` | Yellow/Magenta, Magenta/Purple, Magenta, Purple, Red, Green |
+| COMP report | `comp_default`, `comp_mismatched`, `comp_error`, `comp_complete` | Magenta, Purple, Red, Green |
+| Dots | `dot_default`, `dot_comp_pending`, `dot_mismatched`, `dot_cover_present`, `dot_animated_webp`, `dot_error`, `dot_complete` | Yellow, Magenta, Purple, Orange, Blue, Red, Green |
+| Banners | `compiled`, `featured_on`, `soundtrack`, `various`, `artist` | Keep current name, frame, background and letter defaults. |
+
+Remove `override` from `non_rankable_kinds`. Delete retired rows from
+`groups[].rows` including `sharing_only` and `sharing_evidence`. Delete
+their entries wherever present in `defaults.enabled`, `ranks`, `colors`,
+`types` and `banners`. Preserve every surviving row's saved meaning, WebP
+flags, supported Types, palette and disable controls.
 
 The combined Magenta/Purple frame uses existing pending COMP thumbnail and
 verified mismatch evidence together. A row moved to another Type applies where

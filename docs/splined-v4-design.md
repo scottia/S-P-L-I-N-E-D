@@ -5,6 +5,8 @@
 The owner selected the v4 direction and the sequence below. This PR proposes
 its governing text. [Contract draft #512](https://github.com/scottia/S-P-L-I-N-E-D/pull/512)
 is reviewed separately. Neither draft activates the new rules on the base.
+[Three v3 inventories](SCHEMA-VALIDATION.md#required-protected-contract-changes)
+remain unchanged pending validator and rendering test alignment.
 Only Stage 1 is authorized. Keep v3 maintenance on `dev` and production on `main`.
 
 [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
@@ -309,5 +311,8 @@ and `STATE-POLICY-001..004`. [COMP](../schema/comp-report-policy.json),
 [lifecycle](../schema/lifecycle-policy.json) and [settings](../schema/settings-ui.json)
 remain subject to `AUDIO-INTEGRITY-001..006` and `GUARD-001..004` where applicable.
 Links show the contracts at the reader's revision. Compare the separate policy
-draft before assuming v4 semantics. No build, dispatch, version change or
+draft before assuming v4 semantics. Keep [provider ranges and source controls](source-policies-range-types.md)
+and [Config v5](config-v5-reference.md) subject to their v4 scope. Use
+[Storage Architecture v2](storage-architecture-v2.md) only to trace the
+origin of preserved naming and resource purposes. No build, dispatch, version change or
 release is part of this review.

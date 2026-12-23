@@ -62,8 +62,7 @@ name, frame, banner, dot and Track controls. Remove peer conditions from each.
 
 A stale or missing embedded Artist ID is not an immediate terminal failure.
 When local evidence is insufficient, SPLINED searches bounded MusicBrainz
-Artist-name results, applies both the
-provider threshold and local normalized-name threshold, then constrains all
+Artist-name results, applies both the provider threshold and local normalized-name threshold, then constrains all
 Recording searches to the recovered Artist ID.
 
 ## Recording search and displayed results

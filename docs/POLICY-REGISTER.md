@@ -9,8 +9,8 @@ changes documentation and compatible contracts only. Shipped v3 behavior,
 historical approvals and the `dev` line are independent.
 
 **Authority order.** The owner approves behavior. Native readers, database
-contents, code, tests and shipped colors are evidence. Current COMP and
-Media State JSON still encode v3 semantics under mandatory validators.
+contents, code, tests and shipped colors are evidence. Current COMP, Media State and Media Classification JSON retain v3 fields
+under mandatory validators and rendering tests.
 Their obsolete fields confer no v4 authority. Preserve those files unchanged
 until the dependencies in the ledger are met. Every unaffected safeguard
 remains in force. No implementation or gate exception follows from this text.
@@ -57,7 +57,8 @@ colors do not establish functional state.
 
 The [presentation inventory and defaults](../schema/media-classification-settings.json)
 define the exact labels, enabled conditions, saved ranks, colors, positions
-and supported treatments. The [operator guide](media-classification-settings.md)
+and supported treatments for current consumers. Retain that inventory in
+Stage 1. The [operator guide](media-classification-settings.md)
 records the applicable local presentation. Missing Artist Art uses Cyan.
 Missing ONLY COMP Track Art uses Magenta in the key indicator and the COMP
 report editor. Enable, Disable Color, and Baseline Reset control presentation.
@@ -195,7 +196,6 @@ native differences, acceptance and deployment limitations.
 | `LIFE-006` | **Evidence-preserving visual classification.** Preserve independent Artist NAME, Album NAME, frame, Album CARD dot, and COMP-track functional evidence while switching views or incrementally hydrating details. | Selection, focus, and transient hydration preserve verified evidence. Configured colors and ranks affect presentation only. Both clients project enabled DOTs, FRAMEs, banners and COMP rows from verified evidence. The first Key column and Media Filter use the same typed indicators and selected-Artist counts. |
 | `LIFE-007` | **Deterministic search, COMP and thumbnail authority.** Keep Artist search typed to Artists, Album search typed to Albums, and selected COMP/Album decisions pinned through discovery, artwork preparation and verified write, respecting the canonical COMP policy and configured preferred embedded dimensions. | No stale lookup reopens a completed discovery phase or replaces an accepted selected result. Applicable COMP or Album writes derive their embedded square image at the current configured preferred side (1200 px is the default, not a fixed policy). No non-artwork media metadata mutation; preserve immutable source WebP and the artwork-only verification gate. |
 | `LIFE-008` | **Independent database ownership.** Keep local identities, validation, jobs, policy, audit and queues in the current client. Use physical file checks and authorized Navidrome evidence. | Start each client without the other. Reject previous SPLINED data sources. No peer import, polling, outbox, transfers or inferred completion. |
-
 | `LIFE-009` | **Shared acceptance without identical implementations.** Equivalent supported Windows and WebGUI workflows must meet the same outcome and failure-boundary acceptance criteria while retaining native UI, job/queue, database and cancellation implementations. | Focused tests cover applicable normal, delayed, stale, double-click, cancellation, restart/recovery and terminal cases. Measure and document genuine runtime parity or deviations independently; a green unit test alone does not prove installed parity. Verify local settings revision handling, launch zeros, lock behavior and typed filtering in both clients. |
 
 The [lifecycle guide](lifecycle-policy.md) distinguishes equivalent outcomes,
@@ -218,7 +218,6 @@ These rules **supplement**, but do not alter, `ART-*`, `ART-COLOR-*`, `ALB-COLOR
 | `WEB-LIFE-006` | **Canonical Artist/Album presentation.** Preserve ART-COLOR, ALB-COLOR, VISUAL, and STATE-POLICY functional evidence while applying current Config v5 presentation. Selection, focus, and partial hydration must not discard valid indexed evidence or manufacture an unsupported classification. | Classification follows current verified evidence across navigation and rendering. Retain verified classification during transient loading. Enable/Disable Color/rank changes do not rewrite evidence. Staged Album indicators preserve all enabled independently applicable dots. |
 | `WEB-LIFE-007` | **Deterministic search and COMP stages.** Artist Search returns Artist results; Album Search returns Album results. MusicBrainz/COMP discovery, result choice, artwork preparation and writing are separate stages; respect pinned COMP policy and existing limits. | Current Artist/Album identity stays pinned; stale discovery cannot restart after accepted selection; COMP writes prepare and verify the configured preferred square thumbnail size (1200px is a default, not a fixed requirement), preserving all non-artwork metadata. |
 | `WEB-LIFE-008` | **WebGUI ownership.** Keep catalog, PostgreSQL jobs, validation and audit in this WebGUI installation. | No SQLite dependency, shared-field reconciliation, prior database import or peer credential. Indexing and presentation cannot assert an unverified outcome. |
-
 | `WEB-LIFE-009` | **Focused lifecycle acceptance.** Every affected change must prove the relevant normal, slow, superseded, cancelled, restarted, recovered and terminal transition paths. | Attach focused tests/evidence to the behavior PR, including stale responses, double-clicks, selection color stability, queue nonce recovery, bounded polling and UI status. Reuse accepted evidence and avoid unrelated build-only reruns; a product PR may not automatically amend owner policy. |
 
 **Policy governance:** Codex may audit and implement owner-approved application corrections in the designated behavior PR, but **must not edit this register, `AGENTS.md`, `POLICY-INDEX.md`, other normative documentation, or protected policy JSON as an automatic side effect of product work**. A separate, explicit owner instruction and review scope are required for policy/documentation revisions. Policy conflicts are reported, not silently repaired by changing the contract.

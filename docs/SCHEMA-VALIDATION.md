@@ -5,9 +5,10 @@
 ## V4 Stage 1 review status
 
 The owner approved the eight-stage direction and directed temporary retention
-of the two incompatible executable contracts. [#511](https://github.com/scottia/S-P-L-I-N-E-D/pull/511)
+of COMP and Media State. A separate presentation test also binds the v3
+Media Classification inventory. [#511](https://github.com/scottia/S-P-L-I-N-E-D/pull/511)
 proposes governing text. [#512](https://github.com/scottia/S-P-L-I-N-E-D/pull/512)
-proposes compatible JSON revisions. Neither draft changes `dev-v4` until
+proposes Lifecycle and Settings UI revisions. Neither draft changes `dev-v4` until
 reviewed and merged. The inspected base is
 `bf4e5807dbdd44cda5f79a5b200d4c2684561bc1`, with current v3 readers and
 contracts. Native support, deployment and parity remain unproven.
@@ -15,7 +16,7 @@ contracts. Native support, deployment and parity remain unproven.
 | Input | Stage 1 review boundary |
 | --- | --- |
 | [Lifecycle](../schema/lifecycle-policy.json) | Protected change in #512. Preserve schema identity, both runtimes, ordered `LIFE-001..009`, refinements `WEB-LIFE-001..009`, guard and evidence requirements. Replace synchronized ownership with independent operation. |
-| [Media Classification](../schema/media-classification-settings.json) | #512 removes peer-only controls, types, ranks, swatches and defaults. Preserve viable order, defaults and independent WebP treatment. Update consumers later. |
+| [Media Classification](../schema/media-classification-settings.json) | Unchanged in both drafts. An existing required rendering test depends on the old rows. See [presentation retirement](#media-classification-settings). |
 | [Settings UI](../schema/settings-ui.json) | #512 removes shared SQLite, peer connection and extra client lock controls. Preserve WebGUI's own PostgreSQL setting and independent settings-only portability. |
 | [COMP](../schema/comp-report-policy.json) and [Media State](../schema/media-state-classification.json) | Protected, byte-for-byte retained in both drafts by owner direction. They validate today's v3 inputs. They are pending retirement of fields below and cannot define the completed v4 runtime. |
 | [SQLite DDL](../schema/media.sql), [storage registry](../build/WEBGui/webgui/storage-paths.json) and examples | Reference inputs only. Changes belong to Stages 2–5. No DDL execution, live storage or migration in this documentation review. |
@@ -68,12 +69,29 @@ Affected requirements are `ART-COLOR-001..006`, `ALB-COLOR-001..006`,
   exact Artist, Album and dot inventories. Remove peer loading and activation
   paths as well. Preserve strict validation of color references, distinct
   frame conditions and the auxiliary animated WebP dot.
-- The #512 presentation inventory is staged for the new contract. The
-  [Windows](../build/Windows/src/media_classification_settings.rs) and
-  [WebGUI](../build/WEBGui/webgui/media_classification_settings.py) readers
-  still contain sharing settings, row lookup and publication code. Remove
-  those references, including `sharing_enabled` access and portable shared
-  revisions, before application use. A JSON check cannot certify these consumers.
+
+### Media Classification settings
+
+`ART-COLOR-001..006`, `ALB-COLOR-001..006`, `VISUAL-001..004`,
+`STATE-POLICY-001..004`, `LIFE-006/008/009` and `WEB-LIFE-006/008/009`
+also require removal of peer presentation. This third file is a presentation
+contract outside the three protected functional JSON paths. The existing
+[workflow scope job](../.github/workflows/validate.yml) discovers
+[test_rev5_defaults_are_the_presentation_authority](../.github/scripts/test_media_state_rendering.py)
+which requires `override` among non-rankable kinds, the eight name ranks
+including `album_name_override`, four sharing-only rows and `sharing_enabled`.
+Removing them now breaks the unchanged test. Keeping them in the v3 executable
+input does not authorize sharing in v4.
+
+Under separate authorization update test coverage and both consumers,
+including [Rust](../build/Windows/src/media_classification_settings.rs),
+[Python](../build/WEBGui/webgui/media_classification_settings.py), browser
+rendering, portable preferences and [WebGUI tests](../build/WEBGui/webgui/tests/test_media_classification_settings.py).
+Retire peer fetch, publish, ranking and revision handling. Reject stale peer
+input. Verify the [exact local inventory](media-classification-settings.md#verified-evidence),
+valid types, colors, contiguous ranks, fixed dots and banners, reset semantics
+and selected-Artist counts. Keep this alignment separate from protected JSON
+edits. No inactive peer fields or dummy defaults in the completed contract.
 
 ## Validation dependencies and stop conditions
 

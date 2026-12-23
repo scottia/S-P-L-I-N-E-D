@@ -6,7 +6,9 @@
 
 The governing direction for `dev-v4` is recorded in [#511](https://github.com/scottia/S-P-L-I-N-E-D/pull/511).
 The [separate policy review](https://github.com/scottia/S-P-L-I-N-E-D/pull/512)
-addresses Lifecycle, Settings UI and classification presentation. The linked
+addresses Lifecycle and Settings UI. The [rendering test](../.github/scripts/test_media_state_rendering.py)
+binds the v3 presentation inventory. See the [pending field changes](SCHEMA-VALIDATION.md#media-classification-settings).
+The linked
 code below locates existing dependencies. It does not demonstrate v4 compliance.
 
 | Identifiers | Windows and WebGUI implementation references | Required evidence |
