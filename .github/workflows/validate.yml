@@ -1,11 +1,12 @@
 name: Validate supported runtimes
 on:
   pull_request:
-    branches: [dev, main]
+    branches: [dev, dev-v4, main]
   workflow_dispatch:
 permissions:
   contents: read
 env:
+  VALIDATION_BASE_BRANCH: ${{ github.ref == 'refs/heads/dev-v4' && 'dev-v4' || 'dev' }}
   VALIDATION_BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
   VALIDATION_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 jobs:
@@ -45,6 +46,16 @@ jobs:
             echo "Combining the current main base with the current dev head produces exactly the dev tree."
           } >> "$GITHUB_STEP_SUMMARY"
   scope:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pr: ${{ github.event.number }}
+            revision: ${{ github.event.pull_request.head.sha || github.sha }}
+          - pr: 511
+            revision: 930c1f42599f91fd4c97917aac63056c585604dc
+          - pr: 512
+            revision: acca4293ef0f1b94f3227d693a60c40938daa3da
     name: Select relevant validation
     if: ${{ github.event_name != 'pull_request' || github.base_ref != 'main' || github.head_ref != 'dev' }}
     runs-on: ubuntu-latest
@@ -53,7 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ env.VALIDATION_HEAD_SHA }}
+          ref: ${{ matrix.revision }}
           fetch-depth: 0
       - name: Check validation selection rules
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
@@ -61,14 +72,29 @@ jobs:
         id: scope
         env:
           BASE_SHA: ${{ env.VALIDATION_BASE_SHA }}
-          HEAD_SHA: ${{ env.VALIDATION_HEAD_SHA }}
+          HEAD_SHA: ${{ matrix.revision }}
         run: |
           if [ -z "$BASE_SHA" ]; then
-            git fetch origin dev
-            BASE_SHA=$(git rev-parse origin/dev)
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            git fetch origin "$VALIDATION_BASE_BRANCH"
+            BASE_SHA=$(git rev-parse "origin/$VALIDATION_BASE_BRANCH")
           fi
-          python3 .github/scripts/validation_scope.py "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          test "$BASE_SHA" = "bf4e5807dbdd44cda5f79a5b200d4c2684561bc1"
+          test "$(git ls-remote origin "refs/pull/${{ matrix.pr }}/head" | cut -f1)" = "$HEAD_SHA"
+          echo "Validation PR #${{ matrix.pr }} base $BASE_SHA, head $HEAD_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 .github/scripts/validation_scope.py "$BASE_SHA" "$HEAD_SHA" | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
   policy-review:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pr: ${{ github.event.number }}
+            revision: ${{ github.event.pull_request.head.sha || github.sha }}
+          - pr: 511
+            revision: 930c1f42599f91fd4c97917aac63056c585604dc
+          - pr: 512
+            revision: acca4293ef0f1b94f3227d693a60c40938daa3da
     name: Canonical policy JSON — review gate
     permissions:
       contents: read
@@ -77,17 +103,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ env.VALIDATION_HEAD_SHA }}
+          ref: ${{ matrix.revision }}
           fetch-depth: 0
       - name: Verify protected JSON file integrity using the trusted base
         env:
           BASE_SHA: ${{ env.VALIDATION_BASE_SHA }}
-          HEAD_SHA: ${{ env.VALIDATION_HEAD_SHA }}
+          HEAD_SHA: ${{ matrix.revision }}
         run: |
           if [ -z "$BASE_SHA" ]; then
-            git fetch origin dev
-            BASE_SHA=$(git rev-parse origin/dev)
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            git fetch origin "$VALIDATION_BASE_BRANCH"
+            BASE_SHA=$(git rev-parse "origin/$VALIDATION_BASE_BRANCH")
           fi
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          test "$BASE_SHA" = "bf4e5807dbdd44cda5f79a5b200d4c2684561bc1"
+          test "$(git ls-remote origin "refs/pull/${{ matrix.pr }}/head" | cut -f1)" = "$HEAD_SHA"
+          echo "Validation PR #${{ matrix.pr }} base $BASE_SHA, head $HEAD_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
           TRUSTED_GATE="$RUNNER_TEMP/splined-policy-review.py"
           git show "$BASE_SHA:.github/scripts/check_protected_policies.py" > "$TRUSTED_GATE"
           python3 "$TRUSTED_GATE" "$BASE_SHA" "$HEAD_SHA"
@@ -96,6 +127,16 @@ jobs:
           PYTHONPATH: .:build/WEBGui:build/WEBGui/webgui/backend
         run: python3 .github/scripts/validate_release_policy_contracts.py
   webgui:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pr: ${{ github.event.number }}
+            revision: ${{ github.event.pull_request.head.sha || github.sha }}
+          - pr: 511
+            revision: 930c1f42599f91fd4c97917aac63056c585604dc
+          - pr: 512
+            revision: acca4293ef0f1b94f3227d693a60c40938daa3da
     needs: scope
     if: ${{ (github.event_name != 'pull_request' || github.base_ref != 'main' || github.head_ref != 'dev') && needs.scope.outputs.webgui == 'true' }}
     runs-on: ubuntu-latest
@@ -116,7 +157,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ env.VALIDATION_HEAD_SHA }}
+          ref: ${{ matrix.revision }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
@@ -147,6 +188,16 @@ jobs:
       - if: always()
         run: docker logs splined-webgui-test || true
   windows-advisory:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pr: ${{ github.event.number }}
+            revision: ${{ github.event.pull_request.head.sha || github.sha }}
+          - pr: 511
+            revision: 930c1f42599f91fd4c97917aac63056c585604dc
+          - pr: 512
+            revision: acca4293ef0f1b94f3227d693a60c40938daa3da
     name: Windows Rust/Slint — advisory
     needs: scope
     if: ${{ github.event_name != 'pull_request' || github.base_ref != 'main' || github.head_ref != 'dev' }}
@@ -155,9 +206,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ env.VALIDATION_HEAD_SHA }}
+          ref: ${{ matrix.revision }}
       - name: Report permanent PR policy exception
         env:
-          TESTED_REVISION: ${{ env.VALIDATION_HEAD_SHA }}
+          TESTED_REVISION: ${{ matrix.revision }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: python3 .github/scripts/windows_advisory.py
