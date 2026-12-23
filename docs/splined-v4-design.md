@@ -1,5 +1,8 @@
 # SPLINED v4.0.0 · Windows and WebGUI
 
+**SPLINED v4 is a new design based on the functionality of v3.0.56.** Both
+clients support Navidrome, with an optional SPLINED plugin.
+
 Open either client, see the last indexed library immediately, and start working on art.
 When Navidrome is available, import its library relationships on a schedule. A COMP
 Report should be able to find a recording on an artist’s own album and offer the
@@ -7,8 +10,8 @@ finished local cover without another online search.
 
 SPLINED keeps two full clients. Windows uses its own SQLite database. WebGUI uses
 its own PostgreSQL database. Both support local library import without Navidrome.
-The optional SPLINED plugin for Navidrome can help with configuration and artwork
-actions. Neither client needs the plugin, the other client, or a new central service.
+The plugin can help with configuration and artwork actions. Neither client
+needs the plugin, the other client, or a new central service.
 
 [Library](#what-changes-for-the-user) · [COMP Report](#comp-matching-and-artwork-reuse) · [Architecture](#import-once-query-locally) · [Plugin](#optional-splined-plugin-for-navidrome) · [Delivery](#delivery-stages)
 
@@ -198,55 +201,61 @@ If a notification fails, retry only the notification. Never repeat the embed.
 
 ## Delivery stages
 
-### Stage 1 — Documentation, policy and release management
+### Stage 1 — Update documentation and policies on `dev-v4`
 
-Keep the product decisions, development sequence and release plan together.
-The owner decides when to start each later stage.
+Document the new architecture, the responsibilities of each client and the
+release plan. Align the branch’s documentation and policies with those
+decisions. The owner decides when to start each later stage.
 
-### Stage 2 — Storage Architecture v4
+### Stage 2 — Create `/v4_common`
 
-Setup gives each installation its own `/v4_common` home for settings,
-credentials, catalog, cache, logs, backups and artwork resources. Use
-`_config`, `_credentials`, `_db`, `_cache`, `_logs`, `_backups` and `_shared`
-for those purposes. The artwork folder is independent of catalog access.
+Use the `v2_common` directory layout as the template for a fresh `/v4_common`
+root. Retain `_backups`, `_cache`, `_config`, `_credentials`, `_db` and `_logs`.
+Use `_shared` for artwork resources. Leave the existing installation and
+its contents untouched.
 
 ### Stage 3 — Database initialization
 
-Create each client’s catalog independently. Index the music and existing
-artwork from scratch. Reopen the same installation’s catalog on restart.
-Each installation begins with its own data, without a database migration.
+Create a new PostgreSQL instance for WebGUI and a new SQLite database for
+Windows. Neither client may access, reuse, import, migrate or restore any
+previous SPLINED database records. Index the existing music and artwork
+directly. On restart, each client opens only its own v4 catalog.
 
-### Stage 4 — Database sharing removal
+### Stage 4 — Remove database sharing
 
-Remove dependencies on shared database access, synchronization and
-cross-client coordination. Run either client alone, including its library,
-artwork choices, settings and queues.
+Remove shared database access, synchronization and cross-client coordination.
+Each client manages its own library index, settings, artwork choices and queues
+and can operate with the other client absent.
 
-### Stage 5 — SPLINED v4 client development
+### Stage 5 — Build the v4 WebGUI and Windows clients
 
-Deliver the full standalone experience in Windows and WebGUI, from selecting
-an artist through saving a cover and finishing a COMP Report. Build on
-the working tools in `build/Windows` and `build/WEBGui` where they serve
-these workflows.
+Develop the new clients in `build/WEBGui` and `build/Windows`. Reuse working
+source where it serves the v4 design. Deliver the full standalone workflow
+from Setup and Artist Overview through artwork editing, album embedding and
+COMP Reports.
 
 ### Stage 6 — Navidrome alignment
 
-Connect library import, scheduled updates, local artwork reuse and optional
-plugin access. Demonstrate the [two-song example](#two-songs-one-finished-cover)
-with and without the plugin.
+Use Navidrome’s indexed artist, album and recording relationships. Connect
+scheduled imports, local artwork reuse and targeted refresh. Offer the optional
+SPLINED plugin and demonstrate the [two-song example](#two-songs-one-finished-cover)
+with and without it.
 
-### Stage 7 — Workflow 21 creation
+### Stage 7 — Copy Workflow 20 to create Workflow 21 for `dev-v4`
 
-Let the owner select a `dev-v4` revision or draft for evaluation. Build
-Windows portable and WebGUI from that one revision. Identify each candidate
-by source, version and artifact. Evaluation produces no production release.
+Leave Workflow 20 unchanged. Adapt the copy so the owner can select a
+`dev-v4` revision or a draft targeting that branch for evaluation. Configure
+WebGUI and Windows portable builds to identify their source, version and
+artifacts. Keep evaluation separate from publication.
 
 ### Stage 8 — Client builds and testing
 
-Use the same library on both clients. Compare how quickly it opens, the albums
-shown for each artist and the finished artwork offered in COMP. Try a local
-installation, a connected library and an offline restart. Check the results
-in a player. Review Windows and the WebGUI desktop and Apple profiles.
+Run Workflow 21 to build and test WebGUI and Windows from the same
+`dev-v4` revision. Use the same library on both clients. Compare how quickly
+it opens, the albums shown for each artist and the finished artwork offered
+in COMP. Try a local installation, a connected library and an offline restart.
+Check the results in a player. Review Windows and the WebGUI desktop and
+Apple profiles together.
 
 ### From development to release
 
