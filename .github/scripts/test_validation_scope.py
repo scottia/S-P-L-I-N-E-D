@@ -109,6 +109,22 @@ class ValidationScopeTests(unittest.TestCase):
             "\n".join(self.release_mutations("3.0.26", "3.0.26")),
         ))
 
+    def test_dev_v4_uses_pr_revisions_and_preserves_manual_base(self):
+        workflow = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf-8")
+        self.assertIn("branches: [dev, dev-v4, main]", workflow)
+        self.assertIn("github.event.pull_request.base.sha", workflow)
+        self.assertIn("github.event.pull_request.head.sha", workflow)
+        self.assertIn("github.ref == 'refs/heads/dev-v4' && 'dev-v4' || 'dev'", workflow)
+        for name, following in (("scope", "policy-review"), ("policy-review", "webgui")):
+            with self.subTest(job=name):
+                job = workflow.split(f"\n  {name}:\n", 1)[1].split(f"\n  {following}:\n", 1)[0]
+                self.assertIn("ref: ${{ env.VALIDATION_HEAD_SHA }}", job)
+                self.assertIn("BASE_SHA: ${{ env.VALIDATION_BASE_SHA }}", job)
+                self.assertIn("HEAD_SHA: ${{ env.VALIDATION_HEAD_SHA }}", job)
+                self.assertIn('test "$GITHUB_EVENT_NAME" = workflow_dispatch', job)
+                self.assertIn('git rev-parse "origin/$VALIDATION_BASE_BRANCH"', job)
+                self.assertIn('test "$(git rev-parse HEAD)" = "$HEAD_SHA"', job)
+
     def test_workflow_jobs_use_scope_outputs(self):
         workflow = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf-8")
         webgui = workflow.split("  webgui:\n", 1)[1].split("  windows-advisory:\n", 1)[0]
