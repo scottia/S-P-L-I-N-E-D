@@ -1,5 +1,20 @@
 # Windows SQLite media database
 
+## V4 requirements under review on `dev-v4`
+
+[AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
+
+Initialize only a [fresh private Windows catalog](catalog-authority.md).
+Remove shared SQLite, snapshots, legacy detection, reconciliation, outbox,
+mirror and PostgreSQL paths. Keep native generation, search, revalidation
+and evidence safeguards. Index physical media or use the selected
+[Navidrome import](splined-v4-design.md#import-sources-and-identity).
+Test isolation from every previous SPLINED database.
+
+## V3 reference
+
+The instructions and evidence below apply to v3 only.
+
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
 > **Applicable references:** [SQLite DDL](../schema/media.sql), [catalog authority](catalog-authority.md), [lifecycle](../schema/lifecycle-policy.json), `ART-001..004`, `SAFE-001`, `LIFE-008..009`, and `STATE-POLICY-001..004`.
@@ -559,7 +574,7 @@ An opposing COMP event updates only the matching indexed track authority and
 thumbnail. Neither path performs a full library scan or converts a track event
 into Album-level OVERRIDE state.
 
-The [catalog authority guide](catalog-authority.md#shared-unknown-biographies)
+The [catalog authority guide](https://github.com/scottia/S-P-L-I-N-E-D/blob/bf4e5807dbdd44cda5f79a5b200d4c2684561bc1/docs/catalog-authority.md#shared-unknown-biographies)
 describes separate shared UNKNOWN biography decisions and revision-checked
 restoration. The PostgreSQL biography and WebGUI queue tables do not replace
 the Windows-owned synchronized catalog fields.

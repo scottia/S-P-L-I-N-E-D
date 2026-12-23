@@ -8,6 +8,12 @@
 </p>
 
 ---
+> **v4 development on `dev-v4`** · [Eight-stage design](docs/splined-v4-design.md) · [Policy status](docs/SCHEMA-VALIDATION.md) · [Production history and release rules](docs/release-management-v4.md)
+>
+> Stage 1 is under review. The instructions below describe the existing
+> product. Continue using v3 procedures for v3 installations. V4 will start
+> with independent new catalogs and will leave `v2_common` untouched.
+
 ## 🎨 What is S:P:L:I:N:E:D?
 
 **S:P:L:I:N:E:D** helps people with organized music libraries find, review,
