@@ -106,11 +106,16 @@ def disposable_postgres(test, store):
     def run(binary, *args):
         result = subprocess.run([binaries / binary, "-D", data, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=60)
         if result.returncode:
-            raise RuntimeError(f"{binary} failed ({result.returncode})")
+            log = data.parent / "test.log"
+            detail = log.read_text(errors="replace")[-1400:] if log.exists() else ""
+            raise RuntimeError(f"{binary} failed ({result.returncode}) {detail}")
 
     run("initdb","-U","splined_v4","--auth=scram-sha-256","--pwfile="+str(key),
         "--locale=C","--encoding=UTF8")
-    run("pg_ctl","-l",data.parent/"test.log","-o",f"-p {port} -h 127.0.0.1 -F","-w","start")
+    # Ubuntu's default system socket directory belongs to postgres. This test
+    # uses only its own loopback port, including when run by an ordinary user.
+    options = f"-p {port} -h 127.0.0.1 -F -c unix_socket_directories="
+    run("pg_ctl","-l",data.parent/"test.log","-o",options,"-w","start")
     test.addCleanup(run,"pg_ctl","-m","fast","-w","stop")
     with psycopg.connect(host="127.0.0.1",port=port, user="splined_v4", dbname="postgres",
                          password=key.read_text(), autocommit=True) as admin:
