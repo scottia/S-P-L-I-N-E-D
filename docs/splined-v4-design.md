@@ -48,7 +48,7 @@ For a manual build after integration, use [Workflow 20’s Run workflow menu](ht
 
 **Windows.** Extract `splined-quick-portable-windows`. Compare `Get-FileHash .\splined.exe` with `SHA256SUMS.txt` and start the executable. Use the Windows instructions above to select an isolated music folder.
 
-**WebGUI.** Extract `splined-webgui-release` into an empty directory on the Docker host. From that directory, load the tested image and unpack the Compose files. Keep the existing development deployment separate. The commands assume an unused `_splined_dev` folder and a free container name `splined-dev`. If either is in use, point `DOWNLOADSDIR` at a fresh test directory and stop the old development container before starting this one.
+**WebGUI.** Extract `splined-webgui-release` into an empty directory on the Docker host. From that directory, load the tested image and unpack the Compose files. The standalone test below needs an unused `_splined_dev` folder, a free container name `splined-dev-v4` and an available host port. Use a fresh `DOWNLOADSDIR` for this test.
 
 ```sh
 export DOWNLOADSDIR=/absolute/path/to/downloads MEDIADIR3=/absolute/path/to/test-music
@@ -64,7 +64,7 @@ python3 -m webgui.setup --root "$DOWNLOADSDIR/0_backups/splined/v4_common" --mus
 docker compose -p splined-v4-dev -f compose.splined-dev.yaml --profile media up -d --no-build
 ```
 
-Run setup only once. The [splined-dev Compose file](../build/WEBGui/compose.splined-dev.yaml) uses `dev-splined:v4-candidate`, a private `splined-dev-postgres` service and the `media` or `all` profile. Only PostgreSQL mounts its data directory. Sign in as `admin` with the secret generated under the new root. This service maps host port `9757` to container port `8080` on all interfaces by default. For local-only access set `SPLINEDEV4_PORT=127.0.0.1:9757`. Use HTTPS through a reverse proxy for remote access. The image is already built. Do not run an older build wrapper or point the service at another database.
+Run setup only once. The [standalone Compose file](../build/WEBGui/compose.splined-dev.yaml) uses `dev-splined-v4:candidate` for the `splined-dev-v4` service, a private `splined-dev-postgres` service and the `media` or `all` profile. Only PostgreSQL mounts its data directory. Sign in as `admin` with the secret generated under the new root. This service maps host port `9757` to container port `8080` on all interfaces by default. For local-only access set `SPLINEDEV4_PORT=127.0.0.1:9757`. Use HTTPS through a reverse proxy for remote access. The ZIP contains the tested image. Check its tag and image ID against `webgui-build-manifest.json` with `docker image inspect dev-splined-v4:candidate`. Keep this standalone evaluation separate from any existing development installation.
 
 ## Import once, match locally
 

@@ -1,9 +1,9 @@
 # Run with --profile media after initial setup and docker load.
 services:
-  splined-dev:
-    image: dev-splined:v4-candidate
+  splined-dev-v4:
+    image: dev-splined-v4:candidate
     pull_policy: never
-    container_name: splined-dev
+    container_name: splined-dev-v4
     init: true
     security_opt:
       - no-new-privileges:true

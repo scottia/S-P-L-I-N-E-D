@@ -13,7 +13,7 @@ on:
         type: boolean
         default: true
       target_webgui:
-        description: WebGUI image for splined-dev
+        description: WebGUI image for splined-dev-v4
         type: boolean
         default: true
       pr_evaluation:
@@ -165,12 +165,13 @@ jobs:
           retention-days: 14
 
   image:
-    name: WebGUI tests and splined-dev image
+    name: WebGUI tests and splined-dev-v4 image
     needs: scope
     if: needs.scope.outputs.webgui == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
+      WEBGUI_IMAGE: dev-splined-v4:candidate
       SOURCE_COMMIT: ${{ needs.scope.outputs.source }}
       SOURCE_VERSION: ${{ needs.scope.outputs.version }}
       CANDIDATE_ID: ${{ needs.scope.outputs.candidate }}

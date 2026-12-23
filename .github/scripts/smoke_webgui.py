@@ -1,4 +1,4 @@
-"""Exercise the running splined-dev image with the CI-only music fixture."""
+"""Exercise the running splined-dev-v4 image with the CI-only music fixture."""
 import base64
 import json
 import os

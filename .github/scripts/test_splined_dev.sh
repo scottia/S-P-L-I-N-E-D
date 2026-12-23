@@ -16,7 +16,7 @@ python -c 'from test_clients import fixture, Path, os; fixture(Path(os.environ["
 python -m webgui.setup --root "$SPLINED_STORAGE_ROOT" --music /music --side 64
 compose=(docker compose --project-name splined-evaluation --profile media -f compose.splined-dev.yaml)
 "${compose[@]}" config -q
-docker build --build-arg SOURCE_COMMIT="$SOURCE_COMMIT" -t dev-splined:v4-candidate .
+docker build --build-arg SOURCE_COMMIT="$SOURCE_COMMIT" -t "$WEBGUI_IMAGE" .
 cleanup() {
   if [[ "$?" != 0 ]]; then "${compose[@]}" logs --tail=80; fi
   "${compose[@]}" down --volumes
@@ -24,8 +24,8 @@ cleanup() {
 trap cleanup EXIT
 "${compose[@]}" up -d --no-build
 python "$root/.github/scripts/smoke_webgui.py"
-image=$(docker inspect --format '{{.Image}}' splined-dev)
-test "$image" = "$(docker image inspect --format '{{.Id}}' dev-splined:v4-candidate)"
+image=$(docker inspect --format '{{.Image}}' "$("${compose[@]}" ps -q splined-dev-v4)")
+test "$image" = "$(docker image inspect --format '{{.Id}}' "$WEBGUI_IMAGE")"
 test "$SOURCE_COMMIT" = "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")"
-docker save dev-splined:v4-candidate | gzip -n > "$assets/splined-webgui-container-image.tar.gz"
+docker save "$WEBGUI_IMAGE" | gzip -n > "$assets/splined-webgui-container-image.tar.gz"
 echo "TESTED_IMAGE=$image" >> "$GITHUB_ENV"
