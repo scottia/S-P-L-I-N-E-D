@@ -18,7 +18,7 @@
       "id": "library",
       "label": "Library & Files",
       "icon": "⌂",
-      "description": "Choose the server’s music library and review derived storage paths.",
+      "description": "Choose this installation’s music library and review its own v4 storage paths.",
       "fields": [
         {"path": "library.music_library", "label": "Music Library", "type": "path", "required": true, "runtimes": ["windows", "webgui"]},
         {"path": "library.various_artist_path", "label": "Various Artist", "type": "path", "default": "", "runtimes": ["windows", "webgui"], "help": "Optional single category root. Every descendant is included automatically. Blank or the Music Library root leaves this category undefined."},
@@ -33,17 +33,14 @@
         {"path": "scan.artist_separator_regex", "label": "Artist Filename / Tag Separator Regex", "type": "regex", "default": "(?i)(?: / | feat\\. | feat | ft\\. | ft |; )", "advanced": true, "runtimes": ["windows", "webgui"], "help": "Applied only to a single joined Artist/TPE1 value or strict numbered filename. True multi-value tags remain authoritative. The default mirrors Navidrome: spaced slash, feat./feat, ft./ft, and semicolon-space."},
         {"path": "scan.artist_separator_profile", "label": "Artist Separator Profile", "type": "statement", "default": "Navidrome default", "advanced": true, "runtimes": ["windows", "webgui"], "help": "Saving or importing a different separator requires resetting this client's database before re-indexing."},
         {"path": "library.ignored_subs", "label": "Ignored Folders", "type": "list", "default": [], "runtimes": ["windows", "webgui"], "help": "Comma-separated folder names. Quotes are unnecessary for names containing spaces because this is not a shell command."},
-        {"path": "database.url", "label": "PostgreSQL Connection URL", "type": "password", "default": "", "advanced": true, "runtimes": ["webgui"], "help": "Container deployments manage this from PostgreSQL environment variables. It is never returned to the browser."},
-        {"path": "scan.sqlite_shared", "label": "Shared / Network SQLite", "type": "boolean", "advanced": true, "runtimes": ["windows"], "help": "Select SQLite shared-file storage and journaling. This does not enable PostgreSQL coordination or change catalog ownership."},
-        {"path": "scan.postgres_coordination", "label": "Coordinate with WebGUI PostgreSQL", "type": "boolean", "advanced": true, "runtimes": ["windows"], "help": "Independent opt-in for local or shared SQLite. Validate the saved coordination credential; an authorized PostgreSQL media-state revision activates in memory without local media-state mirroring. Windows retains synchronized catalog authority."},
-        {"path": "scan.windows_client_lock", "label": "Use extra .client-lock for shared SQLite", "type": "boolean", "advanced": true, "runtimes": ["windows"], "help": "Optional extra native client lock for shared SQLite only; independent of PostgreSQL artwork coordination."}
+        {"path": "database.url", "label": "PostgreSQL Connection URL", "type": "password", "default": "", "advanced": true, "runtimes": ["webgui"], "help": "Container deployments manage this from PostgreSQL environment variables. It is never returned to the browser."}
       ]
     },
     {
       "id": "media-classification",
       "label": "Media Classification",
       "icon": "◉",
-      "description": "Configure status colors, presentation conditions, rankings, banners, frames, dots, sharing, and portable settings transfer.",
+      "description": "Configure status colors, presentation conditions, rankings, banners, frames, dots and portable settings transfer for this installation.",
       "fields": [],
       "runtimes": ["windows", "webgui"]
     },

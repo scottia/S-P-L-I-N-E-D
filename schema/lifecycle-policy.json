@@ -7,22 +7,22 @@
     "webgui"
   ],
   "application_scope": {
-    "windows": "Rust/Slint and Windows SQLite catalog",
-    "webgui": "Python/browser and PostgreSQL catalog, jobs and local coordination"
+    "windows": "Rust/Slint and a private Windows SQLite catalog",
+    "webgui": "Python/browser and a private WebGUI PostgreSQL catalog and jobs"
   },
   "contract_relationships": {
     "webgui_refinements": "WEB-LIFE-001..009 remain WebGUI-specific refinements of matching LIFE-001..009 shared outcomes",
-    "media_state": "schema/media-state-classification.json defines Artist and Album functional evidence. Preserve verified evidence during loading. Config v5 projects the evidence using schema/media-classification-settings.json, saved Enable settings, colors and ranks, and fixed dot and banner order. Unmatched Artist and Album NAME evidence uses theme text.",
-    "comp": "schema/comp-report-policy.json remains the independent COMP policy",
+    "media_state": "schema/media-state-classification.json defines Artist and Album functional evidence. Preserve verified evidence during loading. Config v5 projects the evidence using schema/media-classification-settings.json, saved Enable settings, colors and ranks, and fixed dot and banner order. Unmatched Artist and Album NAME evidence uses theme text. Retire opposing-application evidence through separate validated revision. Use only installation-local evidence in v4.",
+    "comp": "schema/comp-report-policy.json governs COMP identity, pinning and verified completion. Retained v3 coordination fields await separate protected revision and have no v4 operational role.",
     "artwork_integrity": "AUDIO-INTEGRITY-001..006 in docs/POLICY-REGISTER.md remain binding",
-    "catalog_authority": "Windows SQLite owns designated synchronized Artist/Album/Track fields; PostgreSQL retains its separately owned operational/derived state"
+    "catalog_authority": "Each installation owns its fresh v4 catalog, verified evidence, jobs and policy revisions. Neither client uses the other database or any previous SPLINED database."
   },
   "enforcement_state": {
     "format": "declarative JSON source contract",
     "windows_runtime_loader": "implemented: native Rust/Slint startup loads and validates the canonical JSON before catalog/database startup",
     "webgui_runtime_loader": "implemented: Python/browser startup loads and validates the canonical JSON before catalog/database startup",
     "automatic_sqlite_postgresql_sync": "not provided by JSON",
-    "independent_json_protection_gate": "active: the required Canonical policy JSON review gate runs the diff verifier from the trusted base and canonical validators against the proposed head. Protected revisions must modify existing ordinary JSON blobs without additions, deletions, renames, type or mode changes, or changes to the validation boundary in the same PR."
+    "independent_json_protection_gate": "Require dev-v4 validation coverage before approval. The mandatory Canonical policy JSON review gate must run the diff verifier from the trusted base and canonical validators against the proposed head. Protected revisions must modify existing ordinary JSON blobs without additions, deletions, renames, type or mode changes, or changes to the validation boundary in the same PR."
   },
   "requirements": [
     {
@@ -48,7 +48,7 @@
       ],
       "webgui_refinement": "WEB-LIFE-002",
       "title": "Usable catalog before secondary work",
-      "rule": "Publish already indexed/published Artist and Album presentation promptly; defer unrelated thumbnail decoding, remote metadata/provider results, coordination and full candidate inspection.",
+      "rule": "Show indexed Artist and Album presentation promptly. Defer unrelated thumbnail decoding, provider results, background refresh and full candidate inspection.",
       "acceptance": [
         "The initial usable list and selected overview do not await unrelated secondary work.",
         "Equivalent direct and related-Artist navigation converge on the correct current identity.",
@@ -63,7 +63,7 @@
       ],
       "webgui_refinement": "WEB-LIFE-003",
       "title": "Bounded background work",
-      "rule": "Bound parallel discovery, thumbnail, polling, probe, search and coordination work; coalesce identical requests and supersede or cancel obsolete work using each client's mechanisms.",
+      "rule": "Bound parallel discovery, thumbnail, polling, probe, search and refresh work. Coalesce identical requests and supersede or cancel obsolete work using each client’s mechanisms.",
       "acceptance": [
         "No overlapping duplicate requests or unbounded polling loops.",
         "Background activity becomes idle or backs off and cannot starve interactive work.",
@@ -95,7 +95,7 @@
       "title": "Phase-accurate progress and completion",
       "rule": "Progress belongs to its active operation and reflects observed work; staging/ready, embedding, verification, successful completion, cancellation and failure remain distinct.",
       "acceptance": [
-        "A late provider, index or coordination message cannot overwrite newer operation status.",
+        "A late provider, index or job message cannot overwrite newer operation status.",
         "Only verified media/artwork outcomes appear completed or GREEN; staging alone never claims embedded completion.",
         "Where available, report current item, processed/total counts and final outcome without blocking the client."
       ]
@@ -108,7 +108,7 @@
       ],
       "webgui_refinement": "WEB-LIFE-006",
       "title": "Evidence-preserving visual classification",
-      "rule": "Project verified Artist, Album and COMP evidence through the active shared Media Classification settings while switching views or incrementally hydrating details.",
+      "rule": "Project verified Artist, Album and COMP evidence through the active installation’s Media Classification settings while switching views or incrementally hydrating details.",
       "acceptance": [
         "Selection, focus or transient hydration preserves verified classifications until current evidence establishes another applicable classification.",
         "An error indicator requires existing incomplete or error evidence applicable to its surface. The configured error row can render under the existing verified evidence on Album frames and COMP report rows. Unmatched evidence retains the theme foreground.",
@@ -125,9 +125,9 @@
       "title": "Deterministic search, COMP and thumbnail authority",
       "rule": "Keep Artist search typed to Artists, Album search typed to Albums, and selected COMP/Album decisions pinned through discovery, artwork preparation and verified write, respecting the canonical COMP policy and configured preferred embedded dimensions.",
       "acceptance": [
-        "No stale lookup reopens a completed discovery phase or replaces an accepted selected result.",
+        "Use verified indexed Artist and Recording relationships and reusable local artwork first. Use MusicBrainz for unresolved identity or explicit requests. No stale lookup reopens a completed discovery phase or replaces an accepted selected result.",
         "Applicable COMP or Album writes derive their embedded square image at the current configured preferred side (1200 px is the default, not a fixed policy).",
-        "No non-artwork media metadata mutation; preserve immutable source WebP and the artwork-only verification gate."
+        "Require authoritative Artist and Recording IDs for COMP completion. Change only the selected embedded front picture. Verify each write, unchanged audio and every non-artwork metadata value individually. Preserve immutable source WebP and the artwork-only verification gate. Leave the original intact if verification fails."
       ]
     },
     {
@@ -138,11 +138,11 @@
       ],
       "webgui_refinement": "WEB-LIFE-008",
       "title": "Database ownership and validation provenance",
-      "rule": "Maintain Windows SQLite authority for designated synchronized Artist/Album/Track fields and PostgreSQL ownership of WebGUI-only jobs, validation, audit and coordination; lifecycle progress or a refresh is not a transfer of authority.",
+      "rule": "Initialize an independent Windows SQLite or WebGUI PostgreSQL catalog. Keep each installation’s validation, audit and queue evidence local. Verify physical files afresh.",
       "acceptance": [
-        "No client silently rewrites the other client's protected catalog ownership fields to clear a notice or appear complete.",
+        "Neither client opens, imports, migrates, reconciles or restores a prior SPLINED database or accesses the other client’s records. Existing media and artwork remain available for fresh indexing.",
         "Revalidation/completion notices derive only from the actual successfully validated work; cancelled, failed and unseen records are not claimed as verified.",
-        "This JSON is a behavioral contract only: it is not database synchronization transport, schema migration or a new data owner."
+        "No shared database, SNAP, cross-client synchronization, coordination, writer locks, policy mirrors, opposing indicators or COMP transfers. Preserve individual write verification."
       ]
     },
     {
@@ -157,7 +157,7 @@
       "acceptance": [
         "Focused tests cover applicable normal, delayed, stale, double-click, cancellation, restart/recovery and terminal cases.",
         "Measure and document genuine runtime parity or deviations independently; a green unit test alone does not prove installed parity.",
-        "Windows and WebGUI use the same schema-driven sections, stable keys, ranks, colors and type validation. The Media Filter opens with zero counts before Artist selection, preserves selection and lock behavior across library views, and responds to saved or shared revisions. Sharing and portable import preserve version and conflict checks while replacing superseded settings."
+        "Windows and WebGUI use the same schema-driven sections, stable keys, ranks, colors and type validation. The Media Filter opens with zero counts before Artist selection, preserves selection and lock behavior across library views, and responds to locally saved revisions. Portable preference import retains version and conflict checks and excludes credentials, paths and database records."
       ]
     }
   ],
@@ -165,7 +165,7 @@
     "runtime_consumers": "Both Windows Rust/Slint and WebGUI Python/browser must load and validate the exact shared JSON and associate applicable LIFE-001..009 outcomes with their native behavior; schema_version, policy_id, rule IDs, runtime applicability and refinements must fail closed on invalid input.",
     "source_binding": "Each accepted LIFE-00x outcome must have a source-path and focused test mapping for the appropriate runtime. Reading a JSON file without applying its acceptance rules is not evidence of behavior enforcement.",
     "protection_gate": "Historical activation added schema/lifecycle-policy.json to the existing protected set alongside Media State and COMP. Current revisions follow the automated trusted-base diff check and canonical validation without bypassing the gate or weakening existing coverage.",
-    "performance_and_authority": "No new startup network wait, filesystem inventory, cross-client database replication, shared SQLite/PostgreSQL schema, implicit write, or revision mirroring. Preserve Windows-owned fields and WebGUI-owned operational state.",
+    "performance_and_authority": "Keep SQLite/PostgreSQL ownership independent. No new startup network wait, filesystem inventory, implicit write, replication or revision mirroring.",
     "activation_evidence": "Document green focused Rust and Python validation, relevant WebGUI/browser/Slint acceptance for changed behavior, CI, and actual deployed parity only where observed. Keep unverified client aspects open.",
     "downstream_prs": "Historical activation follow-ups #307 and #314 are merged into dev. Current reviews apply LIFE-001..009 to equivalent supported operations, with WEB-LIFE-001..009 retained as WebGUI-specific refinements within their existing runtime scope."
   }
