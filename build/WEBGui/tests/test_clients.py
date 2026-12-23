@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import secrets
 import sqlite3
 import subprocess
 import sys
@@ -125,6 +126,42 @@ def disposable_postgres(test, store):
 
 @unittest.skipUnless(os.getenv("SPLINED_TEST_PG_BIN"), "requires disposable PostgreSQL binaries")
 class Postgres(unittest.TestCase):
+    def test_existing_server_login(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        standalone = setup(root/"standalone"/"v4_common", root, "Compilations", 64)
+        disposable_postgres(self, standalone)
+        local = setup(root/"v4_common", root, "Compilations", 64, external_postgres=True)
+        self.assertFalse(local.credential("postgres").exists())
+        owner = settings(local)["installation"]
+        login = dict(PGHOST="127.0.0.1", PGPORT=os.environ["SPLINED_PG_PORT"],
+                     PGUSER="dev_login", PGPASSWORD=secrets.token_urlsafe(24),
+                     PGDATABASE="splined_dev4")
+        with database.connect(standalone) as admin:
+            admin.execute(psycopg.sql.SQL("CREATE ROLE dev_login LOGIN CREATEDB NOCREATEROLE "
+                                          "PASSWORD {}").format(psycopg.sql.Literal(login["PGPASSWORD"])))
+        with patch.dict(os.environ, login):
+            database.prepare_dev_database()
+            with database.connect(local) as db:
+                self.assertEqual((db.info.dbname, db.info.user), ("splined_dev4", "dev_login"))
+                database.initialize(db, owner)
+                with self.assertRaises(ValueError):
+                    database.initialize(db, "other-installation")
+            with patch.dict(os.environ, PGDATABASE="splined"):
+                with self.assertRaises(ValueError):
+                    database.prepare_dev_database()
+                with self.assertRaises(ValueError):
+                    with database.connect(local):
+                        self.fail("Unexpected database connection")
+        with database.connect(standalone) as admin:
+            admin.execute("ALTER ROLE dev_login NOCREATEDB")
+        with patch.dict(os.environ, login):
+            database.prepare_dev_database()
+            with TestClient(create_app(local)) as client:
+                self.assertEqual(client.get("/tracks", auth=(
+                    "admin", local.credential("admin").read_text())).status_code, 200)
+
     def test_end_to_end(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

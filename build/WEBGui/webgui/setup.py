@@ -21,7 +21,7 @@ def settings(storage):
     return cfg
 
 
-def setup(root, music, comp_folder, side):
+def setup(root, music, comp_folder, side, *, external_postgres=False):
     storage = Storage(root)
     data = storage.path("pgdata")
     if storage.config_file.exists() or (data.exists() and any(data.iterdir())):
@@ -31,7 +31,7 @@ def setup(root, music, comp_folder, side):
     if Path(comp_folder).anchor or ".." in Path(comp_folder).parts:
         raise ValueError("Use a relative compilation folder")
     storage.setup()
-    for key in ("admin", "postgres"):
+    for key in (("admin",) if external_postgres else ("admin", "postgres")):
         path = storage.credential(key)
         with path.open("x", encoding="ascii") as handle:
             path.chmod(0o600)

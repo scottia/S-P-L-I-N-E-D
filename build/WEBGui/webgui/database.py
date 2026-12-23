@@ -7,22 +7,62 @@ import psycopg
 from psycopg.rows import dict_row
 
 SCHEMA = Path(__file__).with_name("library.sql").read_text(encoding="utf8")
+DEV_DATABASE = "splined_dev4"
+
+
+def dev_connection():
+    """The single-service development Compose passes the existing server login."""
+    if os.environ.get("PGDATABASE") != DEV_DATABASE:
+        raise ValueError(f"Set SPLINEDEV4_POSTGRES_DB={DEV_DATABASE}")
+    for key in ("PGHOST", "PGUSER", "PGPASSWORD"):
+        if not os.environ.get(key):
+            raise ValueError(f"Missing {key} for the existing PostgreSQL server")
+    return dict(host=os.environ["PGHOST"], port=int(os.getenv("PGPORT", "5432")),
+                user=os.environ["PGUSER"], password=os.environ["PGPASSWORD"],
+                dbname=DEV_DATABASE, connect_timeout=5)
+
+
+def prepare_dev_database():
+    """First start only. Existing databases need no cluster-level privileges."""
+    params = dev_connection()
+    try:
+        with psycopg.connect(**params):
+            return
+    except psycopg.OperationalError as original:
+        # libpq does not always return SQLSTATE for a missing database on connect.
+        with psycopg.connect(**dict(params, dbname="postgres"), autocommit=True,
+                             options="-c search_path=pg_catalog") as admin:
+            if admin.execute("SELECT 1 FROM pg_database WHERE datname = %s",
+                             (DEV_DATABASE,)).fetchone():
+                raise original
+            try:
+                admin.execute(psycopg.sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(
+                    psycopg.sql.Identifier(DEV_DATABASE)))
+            except psycopg.errors.InsufficientPrivilege as error:
+                raise ValueError("Have the server administrator create an empty splined_dev4 "
+                                 "database owned by the existing PGUSER") from error
 
 
 @contextmanager
 def connect(storage):
-    with psycopg.connect(
-        host=os.environ.get("SPLINED_PG_HOST", "postgres"),
-        port=int(os.environ.get("SPLINED_PG_PORT", "5432")),
-        user="splined_v4", dbname="splined_v4",
-        password=storage.credential("postgres").read_text().strip(),
-        options="-c search_path=public", connect_timeout=5, row_factory=dict_row,
-    ) as db:
+    if "PGDATABASE" in os.environ:
+        params = dev_connection()
+    else:
+        params = dict(host=os.environ.get("SPLINED_PG_HOST", "postgres"),
+                      port=int(os.environ.get("SPLINED_PG_PORT", "5432")),
+                      user="splined_v4", dbname="splined_v4", connect_timeout=5,
+                      password=storage.credential("postgres").read_text().strip())
+    with psycopg.connect(**params, options="-c search_path=public", row_factory=dict_row) as db:
         yield db
 
 
 def initialize(db, owner):
-    if db.info.dbname != "splined_v4" or db.info.user != "splined_v4":
+    if "PGDATABASE" in os.environ:
+        params = dev_connection()
+        expected = params["dbname"], params["user"]
+    else:
+        expected = "splined_v4", "splined_v4"
+    if (db.info.dbname, db.info.user) != expected:
         raise ValueError("A dedicated SPLINED v4 database is required")
     if not db.execute("SELECT to_regclass('public.installation') AS id").fetchone()["id"]:
         if db.execute("""
