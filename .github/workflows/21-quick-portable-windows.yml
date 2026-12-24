@@ -35,7 +35,7 @@ on:
         type: string
 
       force_rebuild:
-        description: "FRESH TEST BUILD: skip the Windows dependency cache. Workflow 21 always builds fresh packages."
+        description: "FRESH TEST BUILD: skip both Windows caches. Workflow 21 always builds fresh packages."
         default: false
         type: boolean
 
@@ -50,6 +50,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: "1.99.0"
+  WINDOWS_TARGET: "x86_64-pc-windows-msvc"
 
 jobs:
   resolve-source:
@@ -152,10 +153,28 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
           key: v4-cargo-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('build/Windows/Cargo.lock') }}
-      - name: Report dependency cache
+      - name: Look up compatible v4 compiled intermediates
+        id: compiled
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/Windows/target/x86_64-pc-windows-msvc/release/deps
+            build/Windows/target/x86_64-pc-windows-msvc/release/build
+            build/Windows/target/x86_64-pc-windows-msvc/release/.fingerprint
+            build/Windows/target/x86_64-pc-windows-msvc/release/incremental
+            build/Windows/target/release/deps
+            build/Windows/target/release/build
+            build/Windows/target/release/.fingerprint
+            build/Windows/target/release/incremental
+          key: ${{ runner.os }}-splined-wf21-incremental-compiled-v4-${{ env.RUST_TOOLCHAIN }}-${{ env.WINDOWS_TARGET }}-${{ hashFiles('build/Windows/Cargo.lock') }}-${{ needs.resolve-source.outputs.source }}
+          restore-keys: |
+            ${{ runner.os }}-splined-wf21-incremental-compiled-v4-${{ env.RUST_TOOLCHAIN }}-${{ env.WINDOWS_TARGET }}-${{ hashFiles('build/Windows/Cargo.lock') }}-
+          lookup-only: true
+      - name: Report Windows caches
         shell: pwsh
         run: |
           "Windows dependency cache available · ${{ steps.cargo.outputs.cache-hit == 'true' }}" >> $env:GITHUB_STEP_SUMMARY
+          "Compiled cache available · ${{ steps.compiled.outputs.cache-matched-key != '' }}" >> $env:GITHUB_STEP_SUMMARY
 
   build:
     name: Build and package standalone splined.exe
@@ -175,24 +194,71 @@ jobs:
         with:
           ref: ${{ env.SOURCE_COMMIT }}
           persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Cargo dependency payload
+        id: dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: ${{ !inputs.force_rebuild }}
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
           key: v4-cargo-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('build/Windows/Cargo.lock') }}
-      - name: Build and package the locked AMD64 executable
+      - name: Restore compatible v4 compiled intermediates
+        id: compiled
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !inputs.force_rebuild }}
+        with:
+          path: |
+            build/Windows/target/x86_64-pc-windows-msvc/release/deps
+            build/Windows/target/x86_64-pc-windows-msvc/release/build
+            build/Windows/target/x86_64-pc-windows-msvc/release/.fingerprint
+            build/Windows/target/x86_64-pc-windows-msvc/release/incremental
+            build/Windows/target/release/deps
+            build/Windows/target/release/build
+            build/Windows/target/release/.fingerprint
+            build/Windows/target/release/incremental
+          key: ${{ runner.os }}-splined-wf21-incremental-compiled-v4-${{ env.RUST_TOOLCHAIN }}-${{ env.WINDOWS_TARGET }}-${{ hashFiles('build/Windows/Cargo.lock') }}-${{ needs.resolve-source.outputs.source }}
+          restore-keys: |
+            ${{ runner.os }}-splined-wf21-incremental-compiled-v4-${{ env.RUST_TOOLCHAIN }}-${{ env.WINDOWS_TARGET }}-${{ hashFiles('build/Windows/Cargo.lock') }}-
+      - name: Install Windows Rust toolchain
+        shell: pwsh
+        run: rustup toolchain install "$env:RUST_TOOLCHAIN" --target "$env:WINDOWS_TARGET" --profile minimal --no-self-update
+      - name: Build optimized quick portable executable
+        id: compile
+        shell: pwsh
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.RUST_TOOLCHAIN }}
+          SPLINED_BUILD_COMMIT: ${{ env.SOURCE_COMMIT }}
+          CARGO_PROFILE_RELEASE_INCREMENTAL: "true"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          $progress = Start-ThreadJob -ArgumentList $timer -ScriptBlock {
+            param($timer)
+            while ($true) {
+              Start-Sleep -Seconds 30
+              [Console]::WriteLine("Cargo build still running after $([int]$timer.Elapsed.TotalSeconds) seconds")
+            }
+          }
+          try {
+            cargo build --locked --release --manifest-path build/Windows/Cargo.toml --target $env:WINDOWS_TARGET
+          } finally {
+            Remove-Job -Job $progress -Force
+          }
+          "elapsed_seconds=$([int]$timer.Elapsed.TotalSeconds)" | Add-Content $env:GITHUB_OUTPUT
+      - name: Package the locked AMD64 executable
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
-          rustup toolchain install "$env:RUST_TOOLCHAIN" --profile minimal --no-self-update
-          $env:RUSTUP_TOOLCHAIN = $env:RUST_TOOLCHAIN
-          cargo build --locked --release --manifest-path build/Windows/Cargo.toml
           New-Item -ItemType Directory -Path quick-portable | Out-Null
-          Copy-Item build/Windows/target/release/splined.exe quick-portable/
+          Copy-Item "build/Windows/target/$env:WINDOWS_TARGET/release/splined.exe" quick-portable/
           python .github/scripts/v4_candidate.py windows
+          "Cargo downloads · ${{ inputs.force_rebuild && 'bypassed' || steps.dependencies.outputs.cache-hit == 'true' && 'hit' || 'miss' }}" >> $env:GITHUB_STEP_SUMMARY
+          "Compiled intermediates · ${{ inputs.force_rebuild && 'bypassed' || steps.compiled.outputs.cache-hit == 'true' && 'exact hit' || steps.compiled.outputs.cache-hit == 'false' && 'compatible hit' || 'miss' }}" >> $env:GITHUB_STEP_SUMMARY
+          "Compilation · ${{ steps.compile.outputs.elapsed_seconds }} seconds" >> $env:GITHUB_STEP_SUMMARY
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

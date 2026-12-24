@@ -66,6 +66,45 @@ class OfficialReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("python .github/scripts/v4_candidate.py webgui", v4)
         self.assertIn("python .github/scripts/v4_candidate.py windows", v4)
 
+    def test_windows_candidates_report_progress_and_preserve_cargo_failures(self) -> None:
+        for path in (V3_RC, V4_RC):
+            with self.subTest(workflow=path.name):
+                build = source(path).split("\n  build:\n")[1].split("\n  build-webgui:\n")[0]
+                compile_step = build.split("id: compile\n")[1].split("\n      - ")[0]
+                self.assertIn('CARGO_PROFILE_RELEASE_INCREMENTAL: "true"', compile_step)
+                self.assertIn("SPLINED_BUILD_COMMIT:", compile_step)
+                self.assertIn("$PSNativeCommandUseErrorActionPreference = $true", compile_step)
+                self.assertIn("Start-Sleep -Seconds 30", compile_step)
+                self.assertIn("[Console]::WriteLine", compile_step)
+                self.assertRegex(compile_step, r"try \{\s+cargo build --locked --release .*--target \$env:WINDOWS_TARGET\s+\} finally \{\s+Remove-Job")
+                self.assertIn("steps.compile.outputs.elapsed_seconds", build)
+
+    def test_v4_compiled_cache_matches_report_and_stays_separate(self) -> None:
+        report, build = source(V4_RC).split("\n  cache-report:\n")[1].split("\n  build:\n")
+        build = build.split("\n  build-webgui:\n")[0]
+        audit = report.split("id: compiled\n")[1].split("\n      - ")[0]
+        restore = build.split("id: compiled\n")[1].split("\n      - ")[0]
+        self.assertIn("actions/cache/restore@", audit)
+        self.assertIn("lookup-only: true", audit)
+        self.assertIn("actions/cache@", restore)
+        self.assertIn("!inputs.force_rebuild", restore)
+        self.assertIn("!inputs.force_rebuild", build.split("id: dependencies\n")[1].split("\n      - ")[0])
+        inputs = restore.split("with:\n")[1]
+        self.assertEqual(inputs, audit.split("with:\n")[1].split("\n          lookup-only:")[0])
+        family = ("${{ runner.os }}-splined-wf21-incremental-compiled-v4-"
+                  "${{ env.RUST_TOOLCHAIN }}-${{ env.WINDOWS_TARGET }}-"
+                  "${{ hashFiles('build/Windows/Cargo.lock') }}-")
+        self.assertIn("key: " + family + "${{ needs.resolve-source.outputs.source }}", inputs)
+        self.assertEqual(inputs.split("restore-keys: |")[1].strip(), family)
+        paths = inputs.split("path: |")[1].split("key:")[0].split()
+        self.assertEqual(set(paths), {
+            f"build/Windows/target/{target}release/{folder}"
+            for target in ("", "x86_64-pc-windows-msvc/")
+            for folder in ("deps", "build", ".fingerprint", "incremental")
+        })
+        self.assertIn("build/Windows/target/$env:WINDOWS_TARGET/release/splined.exe", build)
+        self.assertNotIn("splined-wf21-", source(V3_RC))
+
     def test_public_names_and_manual_dispatch_are_exact(self) -> None:
         for path, workflow, name in (
             (ALL, self.all, "01. Build ALL [Release]"),
