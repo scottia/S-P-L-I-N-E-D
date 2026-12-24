@@ -57,7 +57,7 @@ pub fn navidrome_artwork_filename(server: &str, cover_id: &str, size: u32) -> St
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Storage(PathBuf);
+pub struct Storage(PathBuf, crate::config::WindowsDirectories);
 
 impl Storage {
     pub fn new(root: impl Into<PathBuf>) -> Result<Self, String> {
@@ -82,11 +82,20 @@ impl Storage {
             return Err("Choose a dedicated v4_common directory".into());
         }
         checked(&root)?;
-        Ok(Self(root))
+        Ok(Self(root, Default::default()))
     }
 
     pub fn root(&self) -> &Path {
         &self.0
+    }
+
+    pub fn with_workspace(mut self) -> Result<Self, String> {
+        let file = checked(&self.path("config_windows")?.join("workspace.toml"))?;
+        if file.try_exists().map_err(|error| error.to_string())? {
+            let config = crate::config::load_config_at_path(&file, &crate::portable::state_root()?)?;
+            self.1 = config.windows_directories;
+        }
+        Ok(self)
     }
 
     pub fn setup(&self) -> Result<(), String> {
@@ -97,8 +106,10 @@ impl Storage {
     }
 
     pub fn path(&self, purpose: &str) -> Result<PathBuf, String> {
-        let rel = paths().get(purpose).ok_or("Unknown Windows storage path")?;
-        checked(&self.0.join(rel))
+        if !paths().contains_key(purpose) {
+            return Err("Unknown Windows storage path".into());
+        }
+        checked(&crate::storage::resolve_path(self.root(), &self.1, purpose))
     }
 
     pub fn config_file(&self) -> Result<PathBuf, String> {

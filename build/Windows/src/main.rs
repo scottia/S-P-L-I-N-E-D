@@ -9904,40 +9904,47 @@ fn preview_setup_database_path_ui(ui: &AppWindow, value: &str) {
     );
 }
 
+fn launch_database_directory() -> Result<PathBuf, String> {
+    let root = splined_core::portable::state_root()?.join("v4_common");
+    Ok(splined_core::storage::Storage::default_path_at(&root, "sqlite"))
+}
+
 fn update_setup_storage_fields(ui: &AppWindow, path: &str, config: Option<&Config>) {
-    let Ok(storage) = splined_core::storage::Storage::new(Path::new(path.trim())) else {
+    use splined_core::portable::display_path;
+    use splined_core::storage::Storage;
+
+    let Ok(storage) = Storage::new(Path::new(path.trim())) else {
+        // A partially typed root must not clear the user's other folder choices.
         ui.set_setup_storage_has_config(false);
-        ui.set_settings_database_dir(SharedString::default());
-        ui.set_settings_shared_artist_art_dir(SharedString::default());
-        ui.set_settings_temporary_cache_dir(SharedString::default());
-        ui.set_settings_log_dir(SharedString::default());
-        ui.set_settings_credential_dir(SharedString::default());
-        ui.set_settings_sample_dir(SharedString::default());
-        ui.set_setup_database_summary("Choose an absolute Storage Root.".into());
         return;
     };
-    use splined_core::portable::display_path;
-    let display = |purpose| display_path(&storage.path(purpose));
-    let configured = |purpose, value: Option<&str>| {
-        value.filter(|path| !path.trim().is_empty())
-            .map_or_else(|| display(purpose), str::to_owned)
+    let previous = ui.get_setup_defaults_root();
+    let previous = Path::new(previous.as_str());
+    let effective = config.map(|config| storage.clone().with_directories(&config.windows_directories));
+    let selected = |purpose, current: SharedString| -> SharedString {
+        if let Some(effective) = &effective {
+            return display_path(&effective.path(purpose)).into();
+        }
+        // Move only defaults when the root changes. SQLite stays with the launcher.
+        if !current.trim().is_empty() && (purpose == "sqlite"
+            || Path::new(current.trim()) != Storage::default_path_at(previous, purpose))
+        {
+            return current;
+        }
+        if purpose == "sqlite" && let Ok(local) = launch_database_directory() {
+            return display_path(&local).into();
+        }
+        display_path(&storage.path(purpose)).into()
     };
-    let preferences = config.map(|config| &config.windows_directories);
-    let database = display("sqlite");
-    ui.set_settings_database_dir(database.clone().into());
-    ui.set_settings_shared_artist_art_dir(
-        configured("artist_art", preferences.map(|dirs| dirs.artist_art.as_str())).into(),
-    );
-    ui.set_settings_temporary_cache_dir(display("tmp").into());
-    ui.set_settings_log_dir(
-        configured("sqlite_logs", preferences.map(|dirs| dirs.logs.as_str())).into(),
-    );
-    ui.set_settings_credential_dir(display("credentials_windows").into());
-    ui.set_settings_sample_dir(
-        configured("samples", preferences.map(|dirs| dirs.samples.as_str())).into(),
-    );
+    ui.set_settings_database_dir(selected("sqlite", ui.get_settings_database_dir()));
+    ui.set_settings_shared_artist_art_dir(selected("artist_art", ui.get_settings_shared_artist_art_dir()));
+    ui.set_settings_temporary_cache_dir(selected("tmp", ui.get_settings_temporary_cache_dir()));
+    ui.set_settings_log_dir(selected("sqlite_logs", ui.get_settings_log_dir()));
+    ui.set_settings_credential_dir(selected("credentials_windows", ui.get_settings_credential_dir()));
+    ui.set_settings_sample_dir(selected("samples", ui.get_settings_sample_dir()));
+    ui.set_setup_defaults_root(display_path(storage.root()).into());
     ui.set_setup_storage_has_config(storage.path("config_windows").join("workspace.toml").is_file());
-    preview_setup_database_path_ui(ui, &database);
+    preview_setup_database_path_ui(ui, ui.get_settings_database_dir().as_str());
 }
 
 fn setup_storage_selection(path: &Path) -> Result<splined_core::storage::Storage, String> {
@@ -10642,6 +10649,9 @@ fn load_application_state(
             let mut setup = splined_core::config::parse_config(include_str!("../config.example.toml"))
                 .expect("windows/config.example.toml must remain a valid Config v5 draft");
             if let Ok(storage) = splined_core::portable::installation_storage() {
+                if let Ok(directory) = launch_database_directory() {
+                    setup.windows_directories.database = splined_core::portable::display_path(&directory);
+                }
                 setup.apply_storage(&storage);
             }
             setup.library.music_library.clear();
@@ -11939,7 +11949,10 @@ fn bind_embed_queue(
     state: Arc<Mutex<ApplicationState>>,
     controller: Arc<ScanController>,
 ) -> Result<Arc<AtomicBool>, String> {
-    let database = embed_queue::local_queue_path()?;
+    let database = {
+        let app = state.lock().map_err(|_| "The Windows workspace is unavailable.")?;
+        embed_queue::local_queue_path(&app.config)?
+    };
     let worker_lock = embed_queue::lock_worker(&database)?;
     embed_queue::recover_interrupted(&database)?;
     sync_embed_queue_locks(&state, &database)?;
@@ -17873,7 +17886,17 @@ fn bind_callbacks(
         });
     }
     {
-        let weak = ui.as_weak();
+    let weak = ui.as_weak();
+    ui.on_use_launch_database(move || {
+        if let Some(ui) = weak.upgrade() && let Ok(directory) = launch_database_directory() {
+            let path = splined_core::portable::display_path(&directory);
+            ui.set_settings_database_dir(path.clone().into());
+            ui.set_settings_section_dirty(true);
+            inspect_setup_database_path_ui(&ui, &path);
+        }
+    });
+
+    let weak = ui.as_weak();
         ui.on_setup_database_path_edited(move |path| {
             if let Some(ui) = weak.upgrade() {
                 preview_setup_database_path_ui(&ui, path.as_str());
@@ -17926,6 +17949,9 @@ fn bind_callbacks(
                     let (Some(path), Some(ui)) = (selected, weak.upgrade()) else {
                         return;
                     };
+                    if matches!(target.as_str(), "database" | "credentials" | "temporary") {
+                        ui.set_settings_section_dirty(true);
+                    }
                     match target.as_str() {
                         "configuration" if ui.get_setup_required()
                             && !ui.get_setup_saving() && !ui.get_setup_storage_pinned() => {
@@ -18371,8 +18397,28 @@ fn bind_service_callbacks(
                         .source_policies
                         .clone();
                 }
+                let prior_database = config.scan.cache_dir.clone();
+                let prior_credentials = config.credentials.credential_dir.clone();
                 apply_settings_section_ui(&ui, &mut config, &section)?;
-                if section == "Connections" {
+                // Queue workers and provider policy readers are bound for the session.
+                // On a folder switch never replay their old state into the new folder.
+                let switch_directories = (section == "Library"
+                    && Path::new(&config.scan.cache_dir) != Path::new(&prior_database))
+                    || (section == "Connections"
+                        && Path::new(&config.credentials.credential_dir) != Path::new(&prior_credentials));
+                if switch_directories {
+                    if pending_classification.is_some() {
+                        return Err("Save Media Classification before changing working folders.".into());
+                    }
+                    let app = state.lock().map_err(|_| "The Windows workspace is unavailable.")?;
+                    if ui.get_operation_busy() || ui.get_embed_panel_running()
+                        || ui.get_embed_panel_staging_count() > 0
+                        || app.embed_album_states.values().any(|status| matches!(status.as_str(), "queued" | "running"))
+                    {
+                        return Err("Wait for active tasks and embedding to finish before changing working folders.".into());
+                    }
+                }
+                if section == "Connections" && !switch_directories {
                     validate_media_state_policy(
                         ui.get_settings_media_state_policy_json().as_str(),
                     )?;
@@ -18390,6 +18436,17 @@ fn bind_service_callbacks(
                 } else {
                     splined_core::settings::save_config(&config)?
                 };
+                if switch_directories {
+                    if section == "Library" {
+                        let mut preferences = splined_core::settings::load_ui_preferences()?;
+                        apply_saved_message_preferences(
+                            &mut preferences, ui.get_settings_disable_intro_message(),
+                            ui.get_settings_disable_confirmation_messages(),
+                        );
+                        splined_core::settings::save_ui_preferences(&preferences)?;
+                    }
+                    return slint::quit_event_loop().map_err(|error| error.to_string());
+                }
                 if section != "Library" {
                     if section == "Connections" {
                         save_media_state_policy(
@@ -19964,6 +20021,7 @@ fn set_settings_ui(ui: &AppWindow, config: &Config) {
     ui.set_settings_database_dir(
         splined_core::portable::display_path(Path::new(&config.scan.cache_dir)).into(),
     );
+    ui.set_active_database_dir(ui.get_settings_database_dir());
     inspect_setup_database_path_ui(ui, &config.scan.cache_dir);
     ui.set_settings_shared_artist_art_dir(
         splined_core::portable::display_path(&configured_shared_artist_art_dir(config)).into(),
@@ -19977,6 +20035,7 @@ fn set_settings_ui(ui: &AppWindow, config: &Config) {
     ui.set_settings_credential_dir(
         splined_core::portable::display_path(Path::new(&config.credentials.credential_dir)).into(),
     );
+    ui.set_active_credential_dir(ui.get_settings_credential_dir());
     ui.set_settings_ignored_subs(config.library.ignored_subs.join(", ").into());
     ui.set_settings_mode(
         match config.mode {
@@ -20151,10 +20210,10 @@ fn read_setup_library_fields(ui: &AppWindow, config: &mut Config) {
 }
 
 fn validate_setup_sqlite_storage(config: &Config) -> Result<(), String> {
-    let storage = config.storage().ok_or("Select the v4_common storage root in Setup.")?;
-    if Path::new(&config.scan.cache_dir) != storage.path("sqlite") {
-        return Err("Windows uses its own _db/sqlite directory under v4_common.".into());
-    }
+    let directory = Path::new(&config.scan.cache_dir);
+    splined_core::config::validate_local_directory(&config.scan.cache_dir, "Database Directory")?;
+    splined_core::review_storage::checked(&database_path(directory))?;
+    embed_queue::local_queue_path(config)?;
     Ok(())
 }
 
@@ -20165,15 +20224,24 @@ fn apply_settings_ui(
 ) -> Result<(), String> {
     read_setup_library_fields(ui, config);
     update_artist_separator_setting(ui, config)?;
+    config.windows_directories.database = selected_windows_directory(
+        storage.root(), "sqlite", ui.get_settings_database_dir().as_str(), "Database Directory",
+    )?;
+    config.windows_directories.temporary_cache = selected_windows_directory(
+        storage.root(), "tmp", ui.get_settings_temporary_cache_dir().as_str(), "Temporary Cache Directory",
+    )?;
+    config.windows_directories.credentials = selected_windows_directory(
+        storage.root(), "credentials_windows", ui.get_settings_credential_dir().as_str(), "Provider Credential Directory",
+    )?;
     config.windows_directories.artist_art = selected_windows_directory(
-        storage, "artist_art", ui.get_settings_shared_artist_art_dir().as_str(),
+        storage.root(), "artist_art", ui.get_settings_shared_artist_art_dir().as_str(),
         "V/A / OST Artist Images Directory",
     )?;
     config.windows_directories.logs = selected_windows_directory(
-        storage, "sqlite_logs", ui.get_settings_log_dir().as_str(), "Log Directory",
+        storage.root(), "sqlite_logs", ui.get_settings_log_dir().as_str(), "Log Directory",
     )?;
     config.windows_directories.samples = selected_windows_directory(
-        storage, "samples", ui.get_settings_sample_dir().as_str(), "Sample Images Directory",
+        storage.root(), "samples", ui.get_settings_sample_dir().as_str(), "Sample Images Directory",
     )?;
     config.apply_storage(storage);
     config.mode = match ui.get_settings_mode().as_str() {
@@ -20276,13 +20344,13 @@ fn apply_settings_section_ui(
             config.scan.scan_library_dir = ui.get_settings_scan_library().trim().to_string();
             update_artist_separator_setting(ui, config)?;
             config.scan.scan_mode = ui.get_settings_scan_mode();
-            config.scan.cache_dir = ui.get_settings_database_dir().trim().to_string();
-            config.scan.temporary_cache_dir =
-                ui.get_settings_temporary_cache_dir().trim().to_string();
-            config.credentials.credential_dir = ui.get_settings_credential_dir().trim().to_string();
+            config.windows_directories.database = windows_directory_override(
+                config, "sqlite", ui.get_settings_database_dir().as_str(), "Database Directory",
+            )?;
+            config.windows_directories.temporary_cache = windows_directory_override(
+                config, "tmp", ui.get_settings_temporary_cache_dir().as_str(), "Temporary Cache Directory",
+            )?;
             config.library.ignored_subs = split_values(ui.get_settings_ignored_subs().as_str());
-            if ui.get_settings_advanced_visible() {
-            }
         }
         "Embedding" => {
             let artist_art = ui.get_settings_shared_artist_art_dir();
@@ -20354,6 +20422,9 @@ fn apply_settings_section_ui(
             config.scan.log_dir = logs.trim().to_owned();
         }
         "Connections" => {
+            config.windows_directories.credentials = windows_directory_override(
+                config, "credentials_windows", ui.get_settings_credential_dir().as_str(), "Provider Credential Directory",
+            )?;
             config.aisplined.enabled = ui.get_settings_ai_enabled();
             config.aisplined.endpoint = ui.get_settings_ai_endpoint().trim().to_string();
             config.aisplined.minimum_short_side = parse_setting(
@@ -20383,16 +20454,14 @@ fn apply_settings_section_ui(
 fn windows_directory_override(
     config: &Config, purpose: &str, value: &str, label: &str,
 ) -> Result<String, String> {
-    let Some(storage) = config.storage() else { return Ok(String::new()) };
-    selected_windows_directory(&storage, purpose, value, label)
+    if config.storage_root.is_empty() { return Ok(String::new()) }
+    selected_windows_directory(Path::new(&config.storage_root), purpose, value, label)
 }
 
-fn selected_windows_directory(
-    storage: &splined_core::storage::Storage, purpose: &str, value: &str, label: &str,
-) -> Result<String, String> {
+fn selected_windows_directory(root: &Path, purpose: &str, value: &str, label: &str) -> Result<String, String> {
     let value = value.trim();
     splined_core::config::validate_local_directory(value, label)?;
-    if storage.path(purpose) == Path::new(value) {
+    if splined_core::storage::Storage::default_path_at(root, purpose) == Path::new(value) {
         return Ok(String::new());
     }
     Ok(value.to_owned())

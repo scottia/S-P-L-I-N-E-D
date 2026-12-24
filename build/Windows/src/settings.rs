@@ -1232,6 +1232,55 @@ mod tests {
         assert!(!selected.path("queue_sqlite").exists());
     }
 
+    #[test]
+    fn shared_root_keeps_sqlite_and_working_directories_at_the_selected_locations() {
+        use crate::portable::display_path;
+        let launcher = TempDir::new().unwrap();
+        let share = TempDir::new().unwrap();
+        let storage = crate::storage::Storage::new(share.path().join("v4_common")).unwrap();
+        let local = launcher.path().join("v4_common/_db/sqlite");
+        let credentials = launcher.path().join("Provider files");
+        let scratch = launcher.path().join("Scratch");
+        let mut config = test_config(launcher.path());
+        config.windows_directories.database = display_path(&local);
+        config.windows_directories.credentials = display_path(&credentials);
+        config.windows_directories.temporary_cache = display_path(&scratch);
+        config.windows_directories.logs = display_path(&launcher.path().join("Run logs"));
+        config.apply_storage(&storage);
+
+        let file = storage.path("config_windows").join("workspace.toml");
+        save_config_at_path(&config, launcher.path(), &file).unwrap();
+        let loaded = load_config_at_path(&file, launcher.path()).unwrap();
+        let runtime = loaded.storage().unwrap();
+        assert_eq!(loaded.windows_directories, config.windows_directories);
+        assert_eq!(Path::new(&loaded.scan.cache_dir), local);
+        assert_eq!(runtime.path("artist_art"), storage.path("artist_art"));
+        assert_eq!(runtime.path("active_thumbs"), storage.path("active_thumbs"));
+        assert_eq!(runtime.path("artist_search"), scratch.join("artist_search"));
+        assert_eq!(runtime.path("sqlite_run"), launcher.path().join("Run logs/run"));
+        assert_eq!(Path::new(&loaded.musicbrainz.token_file), credentials.join("musicbrainz.json"));
+        assert_eq!(Path::new(&loaded.fanarttv.credential_file), credentials.join("fanarttv.json"));
+        assert_eq!(Path::new(&loaded.lastfm.credential_file), credentials.join("lastfm.json"));
+        assert!(scratch.is_dir() && credentials.is_dir());
+        std::fs::write(credentials.join("navidrome.json"), "{}").unwrap();
+        assert_eq!(runtime.thumbnail_cache(), storage.path("navidrome"));
+
+        crate::media_database::media_snapshot_for_setup(&loaded).unwrap();
+        assert!(local.join("workspace-v4.sqlite").is_file());
+        let queue = crate::embed_queue::local_queue_path(&loaded).unwrap();
+        assert_eq!(queue, local.join("embedding-queue-v4.sqlite"));
+        let _lock = crate::embed_queue::lock_worker(&queue).unwrap();
+        assert!(crate::embed_queue::list(&queue).unwrap().is_empty());
+        assert!(queue.is_file());
+        let review = crate::review_storage::Storage::new(storage.root()).unwrap().with_workspace().unwrap();
+        let setup = crate::library::Setup::create(&review, launcher.path().join("music")).unwrap();
+        let _db = crate::library::open(&review, &setup).unwrap();
+        assert!(local.join("splined-v4.sqlite").is_file());
+        assert!(!storage.path("sqlite").exists());
+        assert!(!storage.path("credentials_windows").exists());
+        assert!(!storage.path("tmp").exists());
+    }
+
     fn test_config(root: &Path) -> Config {
         let library = root.join("music");
         std::fs::create_dir_all(&library).unwrap();

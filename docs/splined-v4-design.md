@@ -37,7 +37,11 @@ Use Rust stable with the MSVC build tools. From the repository root run
 cargo run --locked --manifest-path build/Windows/Cargo.toml
 ```
 
-Choose the music folder and `v4_common` itself in Setup. On a mapped drive Windows uses a rollback journal for its private catalog and queue. Only one Windows installation should own that SQLite directory. WebGUI needs no mount for SQLite or its backups. The portable artwork workspace defaults to `v4_common` beside the executable. Set `SPLINED_STORAGE_ROOT` before launch to choose another absolute path ending in `v4_common`. Workspace settings live in `_config/windows/workspace.toml` and `ui.toml`. The local-matches view reads its own `config.toml`. Use the same root for both views.
+Choose your music folder and the `v4_common` storage root in Setup. For example, select `N:\downloads\0_backups\splined\v4_common` to use shared artwork. The Windows workspace keeps `workspace.toml` and `ui.toml` in `_config/windows`. The local-matches view reads its own `config.toml` there. Setting `SPLINED_STORAGE_ROOT` fixes only the root for a launch.
+
+New portable setups default to `v4_common\_db\sqlite` beside `splined.exe` even when artwork lives on another drive. Choose **Use launch folder** or **Browse** to set the SQLite folder. The Windows catalog, embedding queue and local-matches database use that folder. You can browse independently for temporary files, credentials, artist images, logs and samples. With an existing configuration in Setup, save your edits before opening the workspace.
+
+Existing installations keep their saved locations. To change the database, open **Settings → Library → Database Directory**. To change credentials, open **Settings → Connections → Provider Credential Directory**. Choose **Save & Close**, then start SPLINED again. Windows opens the files in the selected folder or creates a fresh index if needed. It leaves previous databases, queue entries and credentials in their original folders. Only one Windows installation should own each SQLite folder. Windows uses a rollback journal on mapped drives. WebGUI needs no mount for SQLite or its backups.
 
 ### WebGUI
 

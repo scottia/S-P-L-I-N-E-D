@@ -362,6 +362,12 @@ impl Default for AiSplinedConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct WindowsDirectories {
     #[serde(skip_serializing_if = "String::is_empty")]
+    pub database: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub temporary_cache: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub credentials: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub artist_art: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub samples: String,
@@ -371,11 +377,14 @@ pub struct WindowsDirectories {
 
 impl WindowsDirectories {
     fn is_empty(&self) -> bool {
-        self.artist_art.is_empty() && self.samples.is_empty() && self.logs.is_empty()
+        self == &Self::default()
     }
 
     fn validate(&self) -> Result<(), String> {
         for (label, value) in [
+            ("Database Directory", &self.database),
+            ("Temporary Cache Directory", &self.temporary_cache),
+            ("Provider Credential Directory", &self.credentials),
             ("V/A / OST Artist Images Directory", &self.artist_art),
             ("Sample Images Directory", &self.samples),
             ("Log Directory", &self.logs),
@@ -392,6 +401,9 @@ pub fn validate_local_directory(value: &str, label: &str) -> Result<(), String> 
         && (!path.is_absolute() || path.components().any(|part| part == std::path::Component::ParentDir))
     {
         return Err(format!("{label} must be an absolute folder path without parent traversal."));
+    }
+    if path.components().any(|part| part.as_os_str().eq_ignore_ascii_case("v2_common")) {
+        return Err(format!("{label} must be outside v2_common."));
     }
     Ok(())
 }
@@ -1004,7 +1016,7 @@ pub fn load_config_at_path(path: &Path, runtime_root: &Path) -> Result<Config, S
         .unwrap_or_else(|| display_path(runtime_root));
     resolve_runtime_paths(&mut config, runtime_root);
     if let Some(storage) = path.parent().and_then(crate::storage::Storage::for_config_dir) {
-        config.apply_storage(&storage?);
+        config.apply_checked_storage(storage?)?;
     }
 
     Ok(config)
@@ -1012,21 +1024,30 @@ pub fn load_config_at_path(path: &Path, runtime_root: &Path) -> Result<Config, S
 
 impl Config {
     pub fn storage(&self) -> Option<crate::storage::Storage> {
-        crate::storage::Storage::new(PathBuf::from(&self.storage_root)).ok()
+        crate::storage::Storage::new(PathBuf::from(&self.storage_root))
+            .ok().map(|storage| storage.with_directories(&self.windows_directories))
+    }
+
+    fn apply_checked_storage(&mut self, storage: crate::storage::Storage) -> Result<(), String> {
+        let resolved = storage.with_directories(&self.windows_directories);
+        resolved.validate_paths()?;
+        self.apply_resolved_storage(&resolved);
+        Ok(())
     }
 
     pub fn apply_storage(&mut self, storage: &crate::storage::Storage) {
+        self.apply_resolved_storage(&storage.clone().with_directories(&self.windows_directories));
+    }
+
+    fn apply_resolved_storage(&mut self, storage: &crate::storage::Storage) {
         let display = |purpose| display_path(&storage.path(purpose));
-        let selected = |purpose, value: &str| {
-            if value.trim().is_empty() { display(purpose) } else { value.trim().to_owned() }
-        };
         self.storage_root = display_path(storage.root());
         self.configuration_path = display("config_windows");
         self.scan.cache_dir = display("sqlite");
         self.scan.temporary_cache_dir = display("tmp");
-        self.scan.shared_artist_art_dir = selected("artist_art", &self.windows_directories.artist_art);
-        self.scan.log_dir = selected("sqlite_logs", &self.windows_directories.logs);
-        self.samples.sample_dir = selected("samples", &self.windows_directories.samples);
+        self.scan.shared_artist_art_dir = display("artist_art");
+        self.scan.log_dir = display("sqlite_logs");
+        self.samples.sample_dir = display("samples");
         self.credentials.credential_dir = display("credentials_windows");
         let credentials = storage.path("credentials_windows");
         self.fanarttv.credential_file = display_path(&credentials.join("fanarttv.json"));
@@ -1251,7 +1272,7 @@ pub fn load_config_text_at_root(text: &str, root: &Path) -> Result<Config, Strin
     resolve_runtime_paths(&mut config, root);
     if !config.storage_root.is_empty() {
         let storage = crate::storage::Storage::new(PathBuf::from(&config.storage_root))?;
-        config.apply_storage(&storage);
+        config.apply_checked_storage(storage)?;
     }
     Ok(config)
 }

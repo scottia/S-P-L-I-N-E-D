@@ -15,6 +15,27 @@ pub(crate) fn paths() -> &'static HashMap<String, String> {
     })
 }
 
+// Resolve descendants too, so the queue, run logs and preview caches follow their parent.
+pub(crate) fn resolve_path(root: &Path, dirs: &crate::config::WindowsDirectories, purpose: &str) -> PathBuf {
+    let registry = paths();
+    let relative = &registry[purpose];
+    for (key, value) in [
+        ("sqlite", &dirs.database),
+        ("tmp", &dirs.temporary_cache),
+        ("credentials_windows", &dirs.credentials),
+        ("artist_art", &dirs.artist_art),
+        ("sqlite_logs", &dirs.logs),
+        ("samples", &dirs.samples),
+    ] {
+        if !value.trim().is_empty()
+            && let Ok(rest) = Path::new(relative).strip_prefix(&registry[key])
+        {
+            return rest.components().fold(PathBuf::from(value.trim()), |path, part| path.join(part));
+        }
+    }
+    Storage::default_path_at(root, purpose)
+}
+
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut hex = String::with_capacity(64);
@@ -39,7 +60,7 @@ pub fn navidrome_artwork_filename(server: &str, cover_id: &str, size: u32) -> St
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Storage(PathBuf);
+pub struct Storage(PathBuf, crate::config::WindowsDirectories);
 
 impl Storage {
     pub fn new(root: impl Into<PathBuf>) -> Result<Self, String> {
@@ -51,18 +72,39 @@ impl Storage {
             return Err(format!("SPLINED storage root is not a directory: {}", root.display()));
         }
         crate::review_storage::Storage::new(root.clone())?;
-        for rel in paths().values() {
-            crate::review_storage::checked(&root.join(rel))?;
+        // Check bootstrap paths before reading the Windows configuration. Other
+        // folders may be on another drive, so only check their resolved paths.
+        for purpose in ["config_windows", "backup_config_windows", "backup_sqlite", "diagnostics"] {
+            crate::review_storage::checked(&Self::default_path_at(&root, purpose))?;
         }
-        Ok(Self(root))
+        Ok(Self(root, Default::default()))
+    }
+
+    pub(crate) fn validate_paths(&self) -> Result<(), String> {
+        for purpose in paths().keys() {
+            crate::review_storage::checked(&self.path(purpose))?;
+        }
+        let database = self.path("sqlite");
+        crate::review_storage::checked(&crate::media_database::database_path(&database))?;
+        crate::review_storage::checked(&database.join("splined-v4.sqlite"))?;
+        Ok(())
     }
 
     pub fn root(&self) -> &Path {
         &self.0
     }
 
+    pub fn with_directories(mut self, directories: &crate::config::WindowsDirectories) -> Self {
+        self.1 = directories.clone();
+        self
+    }
+
+    pub fn default_path_at(root: &Path, purpose: &str) -> PathBuf {
+        paths()[purpose].split('/').fold(root.to_owned(), |path, part| path.join(part))
+    }
+
     pub fn path(&self, purpose: &str) -> PathBuf {
-        paths()[purpose].split('/').fold(self.0.clone(), |path, part| path.join(part))
+        resolve_path(self.root(), &self.1, purpose)
     }
 
     pub fn for_config_dir(directory: &Path) -> Option<Result<Self, String>> {

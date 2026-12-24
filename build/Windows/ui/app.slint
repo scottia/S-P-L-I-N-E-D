@@ -2536,6 +2536,10 @@ export component AppWindow inherits Window {
     in-out property <bool> settings-storage-checking: false;
     in-out property <string> settings-storage-message;
     in-out property <string> settings-database-dir;
+    in property <string> active-database-dir;
+    in property <string> active-credential-dir;
+    in-out property <string> setup-defaults-root;
+    callback use-launch-database();
     in-out property <string> settings-shared-artist-art-dir;
     in-out property <string> storage-cache-usage: "Calculating…";
     in-out property <string> storage-database-usage: "Calculating…";
@@ -2943,7 +2947,7 @@ export component AppWindow inherits Window {
                     SetupPathField {
                         label: "Storage Root";
                         value <=> root.settings-configuration-dir;
-                        summary: root.setup-storage-pinned ? "This launch uses the root set by SPLINED_STORAGE_ROOT." : "Choose the folder containing _config, _db, and other SPLINED storage.";
+                        summary: root.setup-storage-pinned ? "This launch uses the root set by SPLINED_STORAGE_ROOT." : "Choose v4_common for Windows settings and shared artwork. Each folder below can use another drive.";
                         enabled: !root.setup-saving && !root.setup-storage-pinned;
                         browse => root.browse-setting-directory("configuration");
                         edited(value) => root.setup-storage-edited(value, false);
@@ -2983,16 +2987,19 @@ export component AppWindow inherits Window {
                     SetupPathField { label: "Soundtracks"; value <=> root.settings-soundtracks-path; hint: "Defaults to Media Library"; summary: "Independent optional root for soundtrack Albums; it may be outside Various Artist."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("soundtracks"); guide => root.open-about-link("setup-soundtracks"); }
                     SetupPathField { label: "Curated Compilations"; value <=> root.settings-curated-compilations-path; hint: "Defaults to Media Library"; summary: "Highest-priority category root; Albums remain overview cards but leave Artist file lists."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("curated-compilations"); guide => root.open-about-link("setup-curated"); }
                     SetupPathField { label: "Scan Library (optional)"; value <=> root.settings-scan-library; hint: "Defaults to Media Library when blank"; summary: "Optional discovery boundary; blank scans the Music Library and never changes its authority."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("scan"); guide => root.open-about-link("setup-scan"); }
-                    SetupPathField { label: "SQLite/database directory"; value <=> root.settings-database-dir; hint: "Directory that owns workspace-v4.sqlite"; summary: "Only Windows opens this SQLite database. The v4_common folder can also hold WebGUI artwork."; enabled: false; browse => root.browse-setting-directory("database"); guide => root.open-about-link("setup-database"); edited(value) => root.setup-database-path-edited(value); }
+                    SetupPathField { label: "SQLite/database directory"; value <=> root.settings-database-dir; hint: "Directory that owns workspace-v4.sqlite"; summary: "Choose a private folder for the Windows index and embedding queue, even when artwork is on a network drive."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("database"); guide => root.open-about-link("setup-database"); edited(value) => root.setup-database-path-edited(value); }
 
-                    Text { text: root.setup-database-summary; color: AppTheme.foreground; }
+                    HorizontalLayout { height: 32px * AppTheme.ui-scale; spacing: 8px * AppTheme.ui-scale;
+                        Button { text: "Use launch folder"; enabled: root.setup-inputs-enabled; clicked => root.use-launch-database(); }
+                        Text { text: root.setup-database-summary; color: AppTheme.foreground; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                    }
 
                     Heading { text: "Supporting Storage"; color: AppTheme.cyan; height: (30px * AppTheme.ui-scale); }
-                    Text { text: "Storage Root provides the default folders. You can choose a different location for Artist Images, Logs, or Sample Images."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (40px * AppTheme.ui-scale); }
+                    Text { text: "Browse to any local or network folder for each setting. Leave a field blank to use its default."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (40px * AppTheme.ui-scale); }
                     SetupPathField { label: "V/A / OST Artist Images Directory"; value <=> root.settings-shared-artist-art-dir; hint: "Materialized portrait/banner files"; summary: "Shared portraits and banners for real Artists credited on V/A and soundtrack Albums."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("artist-art"); guide => root.open-about-link("setup-artist-art"); }
-                    SetupPathField { label: "Temporary cache"; value <=> root.settings-temporary-cache-dir; hint: "Disposable candidate and preview files"; summary: "Disposable downloads and previews; local storage avoids slow artwork searches."; enabled: false; browse => root.browse-setting-directory("temporary"); guide => root.open-about-link("setup-cache"); }
+                    SetupPathField { label: "Temporary cache"; value <=> root.settings-temporary-cache-dir; hint: "Disposable candidate and preview files"; summary: "Use a local folder for faster downloads and previews."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("temporary"); guide => root.open-about-link("setup-cache"); }
                     SetupPathField { label: "Log directory"; value <=> root.settings-log-dir; hint: "Runtime diagnostics"; summary: "Current per-run diagnostics are written below this root in run; no music is stored here."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("logs"); guide => root.open-about-link("setup-logs"); }
-                    SetupPathField { label: "Credential directory"; value <=> root.settings-credential-dir; hint: "Provider credentials"; summary: "Provider credentials plus media-state-classification.json and comp-report-policy.json; existing files are never replaced by Setup."; enabled: false; browse => root.browse-setting-directory("credentials"); guide => root.open-about-link("setup-credentials"); }
+                    SetupPathField { label: "Credential directory"; value <=> root.settings-credential-dir; hint: "Provider credentials"; summary: "Windows provider credentials and local policies. Setup keeps existing files."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("credentials"); guide => root.open-about-link("setup-credentials"); }
                     SetupPathField { label: "Sample images directory"; value <=> root.settings-sample-dir; hint: "Optional Artist / Album Sample Library"; summary: "Optional Samples source images; this directory is never indexed as music."; enabled: root.setup-inputs-enabled; browse => root.browse-sample-directory(); guide => root.open-about-link("setup-samples"); }
                     SettingField { label: "Ignored subdirectories"; value <=> root.settings-ignored-subs; hint: "Comma-separated; optional"; enabled: root.setup-inputs-enabled; }
 
@@ -4352,7 +4359,7 @@ export component AppWindow inherits Window {
                     VerticalLayout { padding: (10px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                         HorizontalLayout { height: (32px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                             SettingsHeading { text: "Library & Files"; horizontal-stretch: 1; }
-                            NeonAction { width: (72px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); label: "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
+                            NeonAction { width: (root.settings-database-dir != root.active-database-dir ? 150px : 72px) * AppTheme.ui-scale; height: (30px * AppTheme.ui-scale); label: root.settings-database-dir != root.active-database-dir ? "Save & Close" : "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
                         }
                         Text { text: "Choose the music library and manage its local SQLite index."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (36px * AppTheme.ui-scale); wrap: word-wrap; }
                         ScrollView { vertical-stretch: 1;
@@ -4362,7 +4369,7 @@ export component AppWindow inherits Window {
                                 PathSettingField {
                                     label: "Storage Root";
                                     value <=> root.settings-next-storage-root;
-                                    hint: "Folder containing _config and _db";
+                                    hint: "v4_common folder containing _config and shared artwork";
                                     enabled: !root.setup-storage-pinned && !root.settings-storage-checking;
                                     browse => root.browse-setting-directory("next-storage-root");
                                 }
@@ -4385,7 +4392,12 @@ export component AppWindow inherits Window {
                                 SettingToggle { label: "Scan Mode Enabled"; value <=> root.settings-scan-mode; }
                                 if root.settings-scan-mode: PathSettingField { label: "Scan Folder"; value <=> root.settings-scan-library; hint: "Optional · defaults to Music Library"; browse => root.browse-setting-directory("scan"); }
                                 if root.settings-scan-mode: Text { text: "Optional alternate folder to scan while the Music Library remains the catalog authority."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (30px * AppTheme.ui-scale); wrap: word-wrap; }
-                                PathSettingField { label: "Database Directory"; value <=> root.settings-database-dir; hint: "Owns workspace-v4.sqlite"; enabled: false; browse => root.browse-setting-directory("database"); }
+                                PathSettingField { label: "Database Directory"; value <=> root.settings-database-dir; hint: "Owns workspace-v4.sqlite"; edited(value) => { root.settings-section-dirty = true; } browse => root.browse-setting-directory("database"); }
+                    HorizontalLayout { height: 32px * AppTheme.ui-scale; spacing: 8px * AppTheme.ui-scale;
+                        Button { text: "Use launch folder"; clicked => root.use-launch-database(); }
+                        Text { text: root.settings-database-dir != root.active-database-dir ? "Reopen after saving to use the selected index and queue. Existing files stay in place." : "Keep SQLite beside the Windows app or browse to another folder.";
+                            color: AppTheme.secondary-foreground; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                    }
                                 HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                     SettingsHeading { text: "Library changes"; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; horizontal-stretch: 1; }
                                     NeonAction { width: (186px * AppTheme.ui-scale); height: (32px * AppTheme.ui-scale); label: root.media-refresh-running ? (root.media-refresh-cancel-requested ? "Stopping…" : "Stop index refresh") : "Run full index refresh"; tone: root.media-refresh-running ? "red" : "yellow"; enabled: root.media-refresh-running ? !root.media-refresh-cancel-requested : (!root.running && !root.operation-busy); clicked => { if (root.media-refresh-running) { root.cancel-media-refresh(); } else { root.refresh-library(true); } } }
@@ -4412,7 +4424,7 @@ export component AppWindow inherits Window {
                                     Text { text: "Navidrome default · spaced slash, feat./feat, ft./ft, semicolon-space"; color: AppTheme.secondary-foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; height: (22px * AppTheme.ui-scale); wrap: word-wrap; }
                                     SettingsHelpTip { summary: "How is the Artist separator applied?"; detail: "Use literal delimiters, positive ASCII classes, whitespace \\s, groups and alternatives. A leading (?i) folds ASCII case. Groups may be optional. Individual characters and classes support ?, * and +. The expression must consume characters. Import a JSON separators array for literal delimiters. After changing and saving this setting, Reset SQLite Database before Refresh DB."; }
                                 }
-                                PathSettingField { label: "Temporary Cache Directory"; value <=> root.settings-temporary-cache-dir; hint: "Disposable run files"; enabled: false; browse => root.browse-setting-directory("temporary"); }
+                                PathSettingField { label: "Temporary Cache Directory"; value <=> root.settings-temporary-cache-dir; hint: "Disposable run files"; edited(value) => { root.settings-section-dirty = true; } browse => root.browse-setting-directory("temporary"); }
                                 SettingField { label: "Ignored Folders"; value <=> root.settings-ignored-subs; hint: "Comma-separated"; }
                                 SettingsHeading { text: "Confirmation Messages"; height: (27px * AppTheme.ui-scale); }
                                 SettingToggle { label: "Disable Intro Message"; value <=> root.settings-disable-intro-message; }
@@ -4925,7 +4937,7 @@ export component AppWindow inherits Window {
                         HorizontalLayout { height: (32px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                             SettingsHeading { text: root.settings-section == "Sources" ? "Artwork Sources" : "Connections"; horizontal-stretch: 1; }
                             if root.settings-section == "Sources": NeonAction { width: (72px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); label: "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
-                            if root.settings-section == "Connections" && root.settings-advanced-visible: NeonAction { width: (72px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); label: "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
+                            if root.settings-section == "Connections": NeonAction { width: (root.settings-credential-dir != root.active-credential-dir ? 150px : 72px) * AppTheme.ui-scale; height: (30px * AppTheme.ui-scale); label: root.settings-credential-dir != root.active-credential-dir ? "Save & Close" : "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
                         }
                         Text { text: root.settings-section == "Sources" ? "Choose which providers search for artwork, their priority, and candidate quality rules." : "Manage provider sign-in and test connectivity separately from artwork search."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (36px * AppTheme.ui-scale); wrap: word-wrap; }
                         ScrollView { vertical-stretch: 1;
@@ -4982,7 +4994,11 @@ export component AppWindow inherits Window {
                                 if root.settings-section == "Connections": VerticalLayout { spacing: (6px * AppTheme.ui-scale);
                                 SettingsHelpTip { summary: "Does Test enable artwork search?"; detail: "No. Test checks the provider connection (Navidrome uses a live OpenSubsonic ping). Credentials are stored in separate provider JSON files. To include a connected service in candidate search, also enable it and save Artwork Sources."; }
                                 SettingsHeading { text: "Credentials Path"; height: (27px * AppTheme.ui-scale); }
-                                PathSettingField { label: "Provider Credential Directory"; value <=> root.settings-credential-dir; hint: "Provider credentials"; enabled: false; }
+                                PathSettingField { label: "Provider Credential Directory"; value <=> root.settings-credential-dir; hint: "Provider credentials"; edited(value) => { root.settings-section-dirty = true; } browse => root.browse-setting-directory("credentials"); }
+                    if root.settings-credential-dir != root.active-credential-dir: Text {
+                        text: "Save and close, then reopen SPLINED to load this folder’s credentials and policies. Existing files stay in place.";
+                        color: AppTheme.yellow; wrap: word-wrap;
+                    }
                                 SettingsHeading { text: "Source Provider Credentials"; height: (27px * AppTheme.ui-scale); }
                                 HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                     SettingsLabel { text: "Provider"; width: (220px * AppTheme.ui-scale); }
@@ -5004,7 +5020,7 @@ export component AppWindow inherits Window {
                                 HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (6px * AppTheme.ui-scale);
                                     Button { text: "Reload"; clicked => root.load-credential(root.credential-provider); }
                                     Button { text: "Test"; clicked => root.test-credential(root.credential-provider, root.credential-server-name, root.credential-server, root.credential-auth, root.credential-username, root.credential-identifier, root.credential-secret); }
-                                    Button { text: "Save Connection"; clicked => root.save-credential(root.credential-provider, root.credential-server-name, root.credential-server, root.credential-auth, root.credential-username, root.credential-identifier, root.credential-secret); }
+                                    Button { text: "Save Connection"; enabled: root.settings-credential-dir == root.active-credential-dir; clicked => root.save-credential(root.credential-provider, root.credential-server-name, root.credential-server, root.credential-auth, root.credential-username, root.credential-identifier, root.credential-secret); }
                                 }
                                 if root.settings-advanced-visible: VerticalLayout { spacing: (6px * AppTheme.ui-scale);
                                     SettingsHeading { text: "Artist & Album State Policy · JSON"; height: (27px * AppTheme.ui-scale); }

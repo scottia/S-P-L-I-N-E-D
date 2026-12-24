@@ -421,18 +421,23 @@ fn windows_setup_keeps_library_and_local_sqlite_controls_available_after_portabl
     ui.set_settings_database_dir(r"\\server\media\v4_common\_db\sqlite".into());
     assert!(!ui.get_setup_ready());
     assert!(ui.get_settings_music_library().is_empty());
+    ui.invoke_use_launch_database();
+    assert_eq!(
+        Path::new(ui.get_settings_database_dir().as_str()),
+        splined_core::portable::state_root().unwrap().join("v4_common/_db/sqlite"),
+    );
 
-    let browsed_music = Rc::new(Cell::new(false));
-    let clicked_music = Rc::clone(&browsed_music);
+    let browsed = Rc::new(RefCell::new(std::collections::HashSet::new()));
+    let clicked = Rc::clone(&browsed);
     ui.on_browse_setting_directory(move |target| {
-        if target == "music" {
-            clicked_music.set(true);
-        }
+        clicked.borrow_mut().insert(target.to_string());
     });
-    window.set_size(PhysicalSize::new(1600, 1620));
+    // Fit the entire scrollable Setup form, including the last two folder fields.
+    const HEIGHT: u32 = 2400;
+    window.set_size(PhysicalSize::new(1600, HEIGHT));
     ui.show().unwrap();
     window.draw_if_needed(|renderer| {
-        renderer.render(&mut vec![Rgb8Pixel::default(); 1600 * 1620], 1600);
+        renderer.render(&mut vec![Rgb8Pixel::default(); 1600 * HEIGHT as usize], 1600);
     });
     let click = |x: f32, y: f32| {
         let position = LogicalPosition::new(x, y);
@@ -445,11 +450,13 @@ fn windows_setup_keeps_library_and_local_sqlite_controls_available_after_portabl
         });
     };
 
-    for y in (365..650).step_by(10) {
+    for y in (365..HEIGHT).step_by(10) {
         click(1438.0, y as f32);
-        if browsed_music.get() { break; }
+        if browsed.borrow().contains("credentials") { break; }
     }
-    assert!(browsed_music.get(), "Music Library Browse is unreachable");
+    for target in ["music", "database", "artist-art", "temporary", "logs", "credentials"] {
+        assert!(browsed.borrow().contains(target), "{target} Browse is unreachable. Reached {:?}", browsed.borrow());
+    }
     assert!(ui.get_settings_music_library().is_empty());
     assert!(!storage.path("sqlite").join("workspace-v4.sqlite").exists());
     ui.set_settings_configuration_dir(storage.root().to_string_lossy().as_ref().into());
@@ -501,6 +508,34 @@ fn windows_setup_browsing_existing_configuration_populates_saved_paths_and_sqlit
     let mut edited = draft.lock().unwrap().clone();
     apply_settings_ui(&ui, &mut edited, &storage).unwrap();
     assert_eq!(Path::new(&edited.scan.log_dir), new_logs);
+
+    let local = fixture.path().join("Launch folder/v4_common/_db/sqlite");
+    let scratch = fixture.path().join("Scratch");
+    let credentials = fixture.path().join("Credentials");
+    ui.set_settings_database_dir(local.to_string_lossy().into_owned().into());
+    ui.set_settings_temporary_cache_dir(scratch.to_string_lossy().into_owned().into());
+    ui.set_settings_credential_dir(credentials.to_string_lossy().into_owned().into());
+    let other = splined_core::storage::Storage::new(fixture.path().join("Share/v4_common")).unwrap();
+    ui.invoke_setup_storage_edited("partial".into(), false);
+    ui.invoke_setup_storage_edited(other.root().to_string_lossy().into_owned().into(), true);
+    assert_eq!(Path::new(ui.get_settings_shared_artist_art_dir().as_str()), other.path("artist_art"));
+    apply_settings_ui(&ui, &mut edited, &other).unwrap();
+    assert_eq!(Path::new(&edited.scan.log_dir), new_logs);
+    assert_eq!(Path::new(&edited.scan.cache_dir), local);
+    assert_eq!(Path::new(&edited.scan.temporary_cache_dir), scratch);
+    assert_eq!(Path::new(&edited.credentials.credential_dir), credentials);
+
+    ui.set_setup_required(false);
+    set_settings_ui(&ui, &edited);
+    apply_settings_section_ui(&ui, &mut edited, "Library").unwrap();
+    apply_settings_section_ui(&ui, &mut edited, "Connections").unwrap();
+    assert_eq!(Path::new(&edited.scan.cache_dir), local);
+    assert_eq!(Path::new(&edited.scan.temporary_cache_dir), scratch);
+    assert_eq!(Path::new(&edited.credentials.credential_dir), credentials);
+    ui.set_settings_database_dir(other.path("sqlite").to_string_lossy().into_owned().into());
+    apply_settings_section_ui(&ui, &mut edited, "Library").unwrap();
+    assert!(edited.windows_directories.database.is_empty());
+    assert_eq!(Path::new(&edited.scan.cache_dir), other.path("sqlite"));
     assert_eq!(fs::read_to_string(config_path).unwrap(), original);
     assert!(!storage.path("sqlite").join("workspace-v4.sqlite").exists());
 }

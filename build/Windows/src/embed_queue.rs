@@ -26,8 +26,9 @@ pub struct EmbedJob {
     pub detail: String,
 }
 
-pub fn local_queue_path() -> Result<PathBuf, String> {
-    Ok(crate::portable::installation_storage()?.path("queue_sqlite"))
+pub fn local_queue_path(config: &crate::config::Config) -> Result<PathBuf, String> {
+    let storage = config.storage().ok_or("The Windows storage root is unavailable.")?;
+    crate::review_storage::checked(&storage.path("queue_sqlite"))
 }
 
 pub fn lock_worker(path: &Path) -> Result<fs::File, String> {

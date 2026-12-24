@@ -93,7 +93,7 @@ fn preview(review: &Review) -> library::Result<slint::Image> {
 fn run() -> library::Result<()> {
     let app = App::new()?;
     let root = splined_core::portable::installation_storage()?.root().to_owned();
-    let store = Storage::new(root)?;
+    let store = Storage::new(root)?.with_workspace()?;
     let choices = Rc::new(RefCell::new(Vec::<Choice>::new()));
     let selection = Rc::new(RefCell::new(None::<Review>));
     app.set_location(store.root().display().to_string().into());

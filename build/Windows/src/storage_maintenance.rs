@@ -166,6 +166,7 @@ fn inspect_names(directory: &Path, nested: usize, names: &mut Vec<String>) -> Re
 fn inventory() -> Result<Value, String> {
     let storage = installation_storage()?;
     let config = load_config_at_path(&storage.path("config_windows").join("workspace.toml"), storage.root())?;
+    let storage = storage.with_directories(&config.windows_directories);
     let database = database_path(&config.scan.cache_dir);
     let layout = storage_layout(&storage);
     match fs::metadata(&database) {
@@ -226,7 +227,9 @@ fn inventory() -> Result<Value, String> {
 }
 
 fn apply(plan_bytes: &[u8]) -> Result<Value, String> {
-    apply_at_storage(plan_bytes, &installation_storage()?)
+    let storage = installation_storage()?;
+    let config = load_config_at_path(&storage.path("config_windows").join("workspace.toml"), storage.root())?;
+    apply_at_storage(plan_bytes, &storage.with_directories(&config.windows_directories))
 }
 
 fn apply_at_storage(plan_bytes: &[u8], storage: &crate::storage::Storage) -> Result<Value, String> {
