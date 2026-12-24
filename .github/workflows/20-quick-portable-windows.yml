@@ -419,9 +419,20 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
-          $started = Get-Date
-          cargo build --locked --release --manifest-path build/Windows/Cargo.toml --target $env:WINDOWS_TARGET
-          "elapsed_seconds=$([Math]::Round(((Get-Date) - $started).TotalSeconds))" | Add-Content $env:GITHUB_OUTPUT
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          $progress = Start-ThreadJob -ArgumentList $timer -ScriptBlock {
+            param($timer)
+            while ($true) {
+              Start-Sleep -Seconds 30
+              [Console]::WriteLine("Cargo build still running after $([int]$timer.Elapsed.TotalSeconds) seconds")
+            }
+          }
+          try {
+            cargo build --locked --release --manifest-path build/Windows/Cargo.toml --target $env:WINDOWS_TARGET
+          } finally {
+            Remove-Job -Job $progress -Force
+          }
+          "elapsed_seconds=$([int]$timer.Elapsed.TotalSeconds)" | Add-Content $env:GITHUB_OUTPUT
 
       - name: Verify executable identity, architecture and checksum
         id: validate
@@ -502,7 +513,7 @@ jobs:
           - Candidate ID: ``${{ needs.resolve-source.outputs.candidate_id }}``
           - Source commit/version: ``${{ needs.resolve-source.outputs.source_sha }}`` / ``${{ needs.resolve-source.outputs.source_version }}``
           - Cargo dependency cache hit: ``${{ steps.dependencies.outputs.cache-hit }}``
-          - Compiled-intermediate exact hit: ``${{ steps.compiled.outputs.cache-hit }}``
+          - Compiled intermediates: ``${{ steps.reuse.outputs.reused == 'true' && 'not needed' || steps.compiled.outputs.cache-hit == 'true' && 'exact hit' || steps.compiled.outputs.cache-hit == 'false' && 'compatible hit' || 'miss' }}``
           - Artifact reused from run: ${{ steps.reuse.outputs.run_id || 'not reused' }}
           - Compilation duration (seconds): ${{ steps.compile.outputs.elapsed_seconds || '0 (retained exact executable)' }}
           - Packaging duration: ``${{ steps.validate.outputs.elapsed_seconds }} seconds``
