@@ -23,8 +23,8 @@ WEB_SUMS = "SHA256SUMS-WEBGUI-BUILD.txt"
 WIN_MANIFEST = "quick-portable-manifest.json"
 WIN_SUMS = "SHA256SUMS.txt"
 WEB_VALIDATIONS = [
-    "container-health-database-smoke",
-    "exact-smoke-tested-image-retained", "python-source-archive",
+    "image-revision-and-version",
+    "python-source-archive",
 ]
 SHA = re.compile(r"[a-f0-9]{40}")
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
