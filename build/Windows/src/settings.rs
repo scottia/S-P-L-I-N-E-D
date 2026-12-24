@@ -1229,7 +1229,7 @@ mod tests {
         save_setup_interface(&selected, None).unwrap();
         assert_eq!(std::fs::read_to_string(path).unwrap(), "display_scale_percent = 110\n");
         assert_eq!(std::fs::read_to_string(old_file).unwrap(), "legacy owner file");
-        assert!(!selected.path("queue_sqlite").exists());
+        assert!(!selected.path("sqlite").join(crate::media_database::DB_NAME).exists());
     }
 
     #[test]
@@ -1241,7 +1241,9 @@ mod tests {
         let local = launcher.path().join("v4_common/_db/sqlite");
         let credentials = launcher.path().join("Provider files");
         let scratch = launcher.path().join("Scratch");
-        let mut config = test_config(launcher.path());
+        // Store music outside the mock launcher so it resolves identically for
+        // the workspace and for a second process opening Local Matches.
+        let mut config = test_config(share.path());
         config.windows_directories.database = display_path(&local);
         config.windows_directories.credentials = display_path(&credentials);
         config.windows_directories.temporary_cache = display_path(&scratch);
@@ -1268,14 +1270,17 @@ mod tests {
         crate::media_database::media_snapshot_for_setup(&loaded).unwrap();
         assert!(local.join("workspace-v4.sqlite").is_file());
         let queue = crate::embed_queue::local_queue_path(&loaded).unwrap();
-        assert_eq!(queue, local.join("embedding-queue-v4.sqlite"));
+        assert_eq!(queue, local.join("workspace-v4.sqlite"));
         let _lock = crate::embed_queue::lock_worker(&queue).unwrap();
         assert!(crate::embed_queue::list(&queue).unwrap().is_empty());
         assert!(queue.is_file());
         let review = crate::review_storage::Storage::new(storage.root()).unwrap().with_workspace().unwrap();
-        let setup = crate::library::Setup::create(&review, launcher.path().join("music")).unwrap();
-        let _db = crate::library::open(&review, &setup).unwrap();
-        assert!(local.join("splined-v4.sqlite").is_file());
+        let setup = crate::library::Setup::load(&review).unwrap();
+        assert_eq!(setup.music, share.path().join("music"));
+        let db = crate::library::open(&review, &setup).unwrap();
+        let db_path: String = db.query_row("SELECT file FROM pragma_database_list WHERE name='main'", [], |r| r.get(0)).unwrap();
+        assert_eq!(Path::new(&db_path), queue);
+        assert_eq!(std::fs::read_dir(&local).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "sqlite")).count(), 1);
         assert!(!storage.path("sqlite").exists());
         assert!(!storage.path("credentials_windows").exists());
         assert!(!storage.path("tmp").exists());

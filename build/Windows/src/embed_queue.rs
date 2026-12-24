@@ -1,11 +1,10 @@
-//! Durable work list for album-wide embedded thumbnails.
-//! The library SQLite database is deliberately not used for long-running jobs.
+//! Durable queue in the Windows catalog. Claims and progress updates commit
+//! independently of media I/O so the worker never holds a writer lock while embedding.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 #[derive(Clone, Debug)]
 pub struct EmbedJob {
@@ -27,8 +26,7 @@ pub struct EmbedJob {
 }
 
 pub fn local_queue_path(config: &crate::config::Config) -> Result<PathBuf, String> {
-    let storage = config.storage().ok_or("The Windows storage root is unavailable.")?;
-    crate::review_storage::checked(&storage.path("queue_sqlite"))
+    crate::review_storage::checked(&crate::media_database::database_path(&config.scan.cache_dir))
 }
 
 pub fn lock_worker(path: &Path) -> Result<fs::File, String> {
@@ -49,7 +47,7 @@ fn verifies_journal_durability_and_worker_exclusion() {
         Some(parent) => tempfile::Builder::new().prefix("splined-pr448-queue-").tempdir_in(parent),
         None => tempfile::tempdir(),
     }.unwrap();
-    let database = crate::storage::Storage::new(temp.path().join("v4_common")).unwrap().path("queue_sqlite");
+    let database = crate::media_database::database_path(temp.path());
     let worker = lock_worker(&database).unwrap();
     assert!(lock_worker(&database).is_err());
     let origin = open(&database).unwrap();
@@ -75,85 +73,7 @@ fn verifies_journal_durability_and_worker_exclusion() {
 }
 
 fn open(path: &Path) -> Result<Connection, String> {
-    let parent = path
-        .parent()
-        .ok_or("The embed queue path has no parent directory.")?;
-    fs::create_dir_all(parent)
-        .map_err(|error| format!("Unable to create local embed queue directory: {error}"))?;
-    let mut connection = Connection::open(path)
-        .map_err(|error| format!("Unable to open local embed queue: {error}"))?;
-    connection
-        .busy_timeout(Duration::from_secs(5))
-        .map_err(|error| format!("Unable to configure embed queue timeout: {error}"))?;
-    let expected = if crate::safe_write::is_remote_path(path) { "delete" } else { "wal" };
-    let effective: String = connection.query_row(
-        &format!("PRAGMA journal_mode={expected}"), [], |row| row.get(0),
-    ).map_err(|error| format!("Unable to select the Embedding Queue journal mode: {error}"))?;
-    if !effective.eq_ignore_ascii_case(expected) {
-        return Err(format!("Embedding Queue requires {expected} journal mode at this location, but SQLite returned {effective}."));
-    }
-    if expected == "delete" {
-        connection.pragma_update(None, "synchronous", "FULL")
-            .map_err(|error| format!("Unable to configure Embedding Queue write durability: {error}"))?;
-    }
-    connection
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS embed_jobs (
-                 id INTEGER PRIMARY KEY,
-                 album_path TEXT NOT NULL,
-                 album_key TEXT NOT NULL DEFAULT '',
-                 release_mbid TEXT NOT NULL DEFAULT '',
-                 applied_inventory TEXT NOT NULL DEFAULT '',
-                 label TEXT NOT NULL,
-                 thumbnail BLOB NOT NULL,
-                 side INTEGER NOT NULL,
-                 cover_width INTEGER NOT NULL DEFAULT 0,
-                 cover_height INTEGER NOT NULL DEFAULT 0,
-                 total INTEGER NOT NULL,
-                 completed INTEGER NOT NULL DEFAULT 0,
-                 state TEXT NOT NULL DEFAULT 'staged',
-                 detail TEXT NOT NULL DEFAULT '',
-                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-             );
-             CREATE INDEX IF NOT EXISTS embed_jobs_state_id ON embed_jobs(state, id);
-             CREATE UNIQUE INDEX IF NOT EXISTS embed_jobs_one_active_album_v2
-             ON embed_jobs(album_path) WHERE state IN ('staged','queued','running','paused');",
-        )
-        .map_err(|error| format!("Unable to initialize local embed queue: {error}"))?;
-    let migrations = [
-        ("cover_width", "INTEGER NOT NULL DEFAULT 0"),
-        ("cover_height", "INTEGER NOT NULL DEFAULT 0"),
-        ("album_key", "TEXT NOT NULL DEFAULT ''"),
-        ("release_mbid", "TEXT NOT NULL DEFAULT ''"),
-        ("applied_inventory", "TEXT NOT NULL DEFAULT ''"),
-    ];
-    let columns = queue_columns(&connection)?;
-    if migrations.iter().any(|(column, _)| !columns.iter().any(|existing| existing == column)) {
-        let schema = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| format!("Unable to lock the Embedding Queue schema: {error}"))?;
-        let columns = queue_columns(&schema)?;
-        for (column, definition) in migrations {
-            if !columns.iter().any(|existing| existing == column) {
-                schema.execute(&format!("ALTER TABLE embed_jobs ADD COLUMN {column} {definition}"), [])
-                    .map_err(|error| format!("Unable to update local embed queue: {error}"))?;
-            }
-        }
-        schema.commit()
-            .map_err(|error| format!("Unable to commit the Embedding Queue schema: {error}"))?;
-    }
-    Ok(connection)
-}
-
-fn queue_columns(connection: &Connection) -> Result<Vec<String>, String> {
-    connection
-        .prepare("PRAGMA table_info(embed_jobs)")
-        .and_then(|mut query| {
-            query
-                .query_map([], |row| row.get::<_, String>(1))?
-                .collect::<rusqlite::Result<_>>()
-        })
-        .map_err(|error| format!("Unable to inspect local embed queue: {error}"))
+    crate::media_database::open_workspace_database(path)
 }
 
 pub fn recover_interrupted(path: &Path) -> Result<(), String> {
@@ -304,35 +224,26 @@ pub fn start_staged(path: &Path) -> Result<usize, String> {
 
 pub fn claim_next(path: &Path) -> Result<Option<EmbedJob>, String> {
     let mut connection = open(path)?;
-    let transaction = connection
-        .transaction()
+    // Idle polling is read-only. After acquiring the writer lock, reselect
+    // the first eligible job so a competing claim cannot be returned twice.
+    let ready: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM embed_jobs WHERE state='queued')", [], |row| row.get(0),
+    ).map_err(|error| format!("Unable to find queued album: {error}"))?;
+    if !ready {
+        return Ok(None);
+    }
+    let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|error| format!("Unable to start embed job claim: {error}"))?;
-    let id: Option<i64> = transaction
-        .query_row(
-            "SELECT id FROM embed_jobs WHERE state='queued' ORDER BY id LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| format!("Unable to find queued album: {error}"))?;
-    let Some(id) = id else { return Ok(None) };
-    transaction
-        .execute(
-            "UPDATE embed_jobs SET state='running', detail='' WHERE id=?1 AND state='queued'",
-            [id],
-        )
-        .map_err(|error| format!("Unable to claim queued album: {error}"))?;
-    let job = transaction
-        .query_row(
-            "SELECT id,album_path,label,thumbnail,side,cover_width,cover_height,total,completed,state,detail,album_key,release_mbid,applied_inventory FROM embed_jobs WHERE id=?1",
-            [id],
-            map_job,
-        )
-        .map_err(|error| format!("Unable to read claimed album: {error}"))?;
-    transaction
-        .commit()
-        .map_err(|error| format!("Unable to commit embed job claim: {error}"))?;
-    Ok(Some(job))
+    let job = transaction.query_row(
+        "UPDATE embed_jobs SET state='running', detail=''
+         WHERE id=(SELECT id FROM embed_jobs WHERE state='queued' ORDER BY id LIMIT 1)
+         RETURNING id,album_path,label,thumbnail,side,cover_width,cover_height,total,completed,
+                   state,detail,album_key,release_mbid,applied_inventory",
+        [], map_job,
+    ).optional().map_err(|error| format!("Unable to claim queued album: {error}"))?;
+    transaction.commit().map_err(|error| format!("Unable to commit embed job claim: {error}"))?;
+    Ok(job)
+
 }
 
 pub fn progress(path: &Path, id: i64, completed: usize, total: usize) -> Result<(), String> {
@@ -432,7 +343,7 @@ mod tests {
     #[test]
     fn queue_is_durable_and_claims_one_album_at_a_time() {
         let temp = tempfile::tempdir().unwrap();
-        let database = temp.path().join("queue.sqlite");
+        let database = crate::media_database::database_path(temp.path());
         let album = temp.path().join("Album");
         let first = enqueue(
             &database,
@@ -523,7 +434,7 @@ mod tests {
     #[test]
     fn remove_completed_keeps_staged_and_failed_jobs() {
         let temp = tempfile::tempdir().unwrap();
-        let database = temp.path().join("queue.sqlite");
+        let database = crate::media_database::database_path(temp.path());
         let done = enqueue(
             &database,
             &temp.path().join("Done"),
@@ -580,25 +491,14 @@ mod tests {
     }
 
     #[test]
-    fn existing_queue_keeps_staged_jobs_and_gains_album_identity_columns() {
+    fn refuses_an_unrelated_queue_database_without_modifying_it() {
         let temp = tempfile::tempdir().unwrap();
-        let database = temp.path().join("queue.sqlite");
-        let connection = Connection::open(&database).unwrap();
-        connection.execute_batch("CREATE TABLE embed_jobs (id INTEGER PRIMARY KEY, album_path TEXT NOT NULL, label TEXT NOT NULL, thumbnail BLOB NOT NULL, side INTEGER NOT NULL, total INTEGER NOT NULL, completed INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'staged', detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);").unwrap();
-        let album = temp.path().join("Album");
-        connection.execute(
-            "INSERT INTO embed_jobs (album_path,label,thumbnail,side,total) VALUES (?1,?2,?3,?4,?5)",
-            params![album.to_string_lossy().as_ref(), "Album", b"thumb".as_slice(), 1200, 1],
+        let database = crate::media_database::database_path(temp.path());
+        Connection::open(&database).unwrap().execute_batch(
+            "CREATE TABLE embed_jobs(id INTEGER PRIMARY KEY, thumbnail BLOB NOT NULL)"
         ).unwrap();
-        drop(connection);
-        start_staged(&database).unwrap();
-        let job = claim_next(&database).unwrap().unwrap();
-        assert_eq!(job.thumbnail, b"thumb");
-        assert!(job.album_key.is_empty() && job.release_mbid.is_empty() && job.applied_inventory.is_empty());
-
-        let release = "11111111-1111-4111-8111-111111111111";
-        bind_legacy_identity(&database, job.id, "album-key", release).unwrap();
-        let bound = list(&database).unwrap().remove(0);
-        assert_eq!((bound.album_key.as_str(), bound.release_mbid.as_str()), ("album-key", release));
+        let before = fs::read(&database).unwrap();
+        assert!(start_staged(&database).is_err());
+        assert_eq!(fs::read(&database).unwrap(), before);
     }
 }

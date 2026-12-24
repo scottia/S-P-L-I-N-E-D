@@ -7,12 +7,7 @@ use sha2::{Digest, Sha256};
 pub const ROOT_ENV: &str = "SPLINED_STORAGE_ROOT";
 
 pub(crate) fn paths() -> &'static HashMap<String, String> {
-    static PATHS: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
-    PATHS.get_or_init(|| {
-        let mut local = crate::review_storage::paths().clone();
-        local.insert("queue_sqlite".into(), "_db/sqlite/embedding-queue-v4.sqlite".into());
-        local
-    })
+    crate::review_storage::paths()
 }
 
 // Resolve descendants too, so the queue, run logs and preview caches follow their parent.
@@ -86,7 +81,6 @@ impl Storage {
         }
         let database = self.path("sqlite");
         crate::review_storage::checked(&crate::media_database::database_path(&database))?;
-        crate::review_storage::checked(&database.join("splined-v4.sqlite"))?;
         Ok(())
     }
 

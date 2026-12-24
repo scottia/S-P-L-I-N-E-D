@@ -97,14 +97,14 @@ fn run() -> library::Result<()> {
     let choices = Rc::new(RefCell::new(Vec::<Choice>::new()));
     let selection = Rc::new(RefCell::new(None::<Review>));
     app.set_location(store.root().display().to_string().into());
-    app.set_status("Choose the music folder to create an independent Windows library.".into());
+    app.set_status("Choose the music folder to create the Windows library.".into());
     app.set_selection("Select a track to preview a local cover.".into());
-    if store.config_file()?.exists() {
+    if store.config_file()?.exists() || store.path("config_windows")?.join("workspace.toml").exists() {
         let cfg = Setup::load(&store)?;
         let db = library::open(&store, &cfg)?;
         app.set_location(cfg.music.display().to_string().into());
         app.set_ready(true);
-        present(&app, &choices, library::choices(&db)?);
+        present(&app, &choices, library::choices(&db, &cfg)?);
         app.set_status("Local library opened. Refresh to pick up file changes.".into());
     }
     app.on_setup({
@@ -148,7 +148,7 @@ fn run() -> library::Result<()> {
                     let cfg = Setup::load(&storage)?;
                     let mut db = library::open(&storage, &cfg)?;
                     let count = library::refresh(&mut db, &cfg)?;
-                    Ok((count, library::choices(&db)?))
+                    Ok((count, library::choices(&db, &cfg)?))
                 };
                 let _ = tx.send(work().map_err(|e| e.to_string()));
             });

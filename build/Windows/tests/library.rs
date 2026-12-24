@@ -15,10 +15,10 @@ fn isolated_setup_and_restart() -> Result<()> {
     assert!(Setup::create(&store, music).is_err());
     drop(open(&store, &cfg)?);
     let restored = Setup::load(&store)?;
-    assert!(choices(&open(&store, &restored)?)?.is_empty());
+    assert!(choices(&open(&store, &restored)?, &restored)?.is_empty());
     cfg.installation = "a".repeat(32);
     assert!(open(&store, &cfg).is_err());
-    let db_path = store.path("sqlite")?.join("splined-v4.sqlite");
+    let db_path = store.path("sqlite")?.join("workspace-v4.sqlite");
     let unrelated = [1u8; 96];
     fs::write(&db_path, unrelated)?;
     assert!(open(&store, &restored).is_err());
@@ -53,7 +53,7 @@ fn standalone_and_projected_comp_reviews() -> Result<()> {
     cfg.side = 64;
     let mut db = open(&store, &cfg)?;
     assert_eq!(refresh(&mut db, &cfg)?, 2);
-    let rows = choices(&db)?;
+    let rows = choices(&db, &cfg)?;
     assert!(rows[0].comp && rows[0].cover.is_empty());
     assert_eq!(rows[1].cover, "Album/cover.png");
     let input = store.path("config_windows")?.join("navidrome.jsonl");
@@ -63,16 +63,33 @@ fn standalone_and_projected_comp_reviews() -> Result<()> {
         rows.push('\n');
     }
     cfg.navidrome = "test:1".into();
+    fs::write(store.config_file()?, toml::to_string(&cfg)?)?;
     fs::write(
         &input,
         format!("{rows}{{\"count\":2,\"scope\":\"test:1\"}}\n"),
     )?;
     refresh(&mut db, &cfg)?;
-    let choice = choices(&db)?[0].clone();
+    let choice = choices(&db, &cfg)?[0].clone();
     assert_eq!(choice.album_key, "nd:test:1:one");
-    fs::write(&input, rows)?;
+    let published = |db: &rusqlite::Connection| {
+        db.query_row(
+            "SELECT active_generation_id FROM catalog_index_state",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+    };
+    let original = published(&db)?;
+    let wrong = rows.replace("Album/a.mp3", "Album/not-indexed.mp3");
+    fs::write(
+        &input,
+        format!("{wrong}{{\"count\":2,\"scope\":\"test:1\"}}\n"),
+    )?;
     assert!(refresh(&mut db, &cfg).is_err());
-    assert_eq!(choices(&db)?[0].cover, "Album/cover.png");
+    assert_eq!(published(&db)?, original);
+    assert_eq!(choices(&db, &cfg)?[0], choice);
+    fs::write(&input, &rows)?;
+    assert!(refresh(&mut db, &cfg).is_err());
+    assert_eq!(choices(&db, &cfg)?[0].cover, "Album/cover.png");
     let review = Review::prepare(&cfg, choice.clone())?;
     image::DynamicImage::new_rgb8(80, 80).save(&cover)?;
     assert!(review.save(&db, &cfg).is_err());
@@ -85,18 +102,169 @@ fn standalone_and_projected_comp_reviews() -> Result<()> {
     )?);
     assert_eq!(fs::read(source)?, track());
     fs::write(cfg.music.join("Compilations/c.mp3"), track())?;
-    db.execute("UPDATE tracks SET cover=''", [])?;
-    db.execute("INSERT INTO tracks SELECT 'Compilations/c.mp3',album_key,album,artist,title,recording,release_id,1,'','c','{}' FROM tracks WHERE path='Compilations/b.mp3'",[])?;
-    db.execute(
-        "INSERT INTO credits VALUES ('Compilations/c.mp3',0,'one')",
-        [],
+    fs::remove_file(cover)?;
+    let third = rows
+        .lines()
+        .nth(1)
+        .unwrap()
+        .replace("b.mp3", "c.mp3")
+        .replace("\"track_id\":\"two\"", "\"track_id\":\"three\"");
+    fs::write(
+        &input,
+        format!("{rows}{third}\n{{\"count\":3,\"scope\":\"test:1\"}}\n"),
     )?;
-    let fallback = choices(&db)?
+    assert_eq!(refresh(&mut db, &cfg)?, 3);
+    let fallback = choices(&db, &cfg)?
         .into_iter()
         .find(|c| c.target.ends_with("c.mp3"))
         .unwrap();
     assert_eq!(Review::prepare(&cfg, fallback.clone())?.image, review.image);
     fs::write(&target, track())?;
     assert!(Review::prepare(&cfg, fallback).is_err());
+    Ok(())
+}
+
+#[test]
+fn existing_workspace_keeps_index_and_shares_queue_across_refresh() -> Result<()> {
+    use splined_core::{embed_queue, media_database};
+    let tmp = tempfile::tempdir()?;
+    let store = Storage::new(tmp.path().join("v4_common"))?;
+    let music = tmp.path().join("Music");
+    let album = music.join("Album");
+    fs::create_dir_all(&album)?;
+    fs::write(album.join("track.mp3"), track())?;
+    let cfg = Setup::create(&store, music)?;
+    let path = media_database::database_path(store.path("sqlite")?);
+    let identity = |db: &rusqlite::Connection| {
+        db.query_row(
+            "SELECT active_generation_id,track_key FROM catalog_index_state CROSS JOIN tracks",
+            [],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+    };
+    let original;
+    {
+        let mut db = open(&store, &cfg)?;
+        assert_eq!(refresh(&mut db, &cfg)?, 1);
+        original = identity(&db)?;
+        // Simulate a populated v4 catalog from a pre-consolidation build.
+        db.execute_batch(
+            "DROP TABLE navidrome_links; DROP TABLE installation; DROP TABLE embed_jobs;",
+        )?;
+    }
+    let id = embed_queue::enqueue(
+        &path,
+        &album,
+        "album",
+        b"fixture",
+        1200,
+        (1800, 1800),
+        1,
+        ("", "", ""),
+    )?;
+    let mut db = open(&store, &cfg)?;
+    assert_eq!(identity(&db)?, original);
+    assert_eq!(choices(&db, &cfg)?.len(), 1);
+    assert_eq!(
+        db.query_row("SELECT id FROM embed_jobs", [], |r| r.get::<_, i64>(0))?,
+        id
+    );
+    assert_eq!(refresh(&mut db, &cfg)?, 1);
+    assert_eq!(embed_queue::list(&path)?[0].id, id);
+    let mut native = splined_core::config::Config::default();
+    native.scan.cache_dir = store.path("sqlite")?.display().to_string();
+    let error = media_database::reset_media_database(&native).unwrap_err();
+    assert!(error.contains("pending embedding jobs"), "{error}");
+    assert_eq!(embed_queue::list(&path)?[0].id, id);
+    assert_eq!(
+        db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?,
+        "ok"
+    );
+    assert_eq!(
+        fs::read_dir(path.parent().unwrap())?
+            .flatten()
+            .filter(|f| f.path().extension().is_some_and(|e| e == "sqlite"))
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn native_index_supplies_local_matches_and_comp_progress_without_another_scan() -> Result<()> {
+    use splined_core::{
+        config::{Config, Mode},
+        media_database,
+    };
+    fn tagged(artist_id: &str) -> Vec<u8> {
+        let mut frames = vec![];
+        for (name, text) in [
+            ("TIT2", "Title"),
+            ("TPE1", "Artist"),
+            (
+                "TXXX",
+                "MusicBrainz Track Id\0aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",
+            ),
+            ("TXXX", &format!("MusicBrainz Artist Id\0{artist_id}")),
+        ] {
+            frames.extend_from_slice(name.as_bytes());
+            frames.extend_from_slice(&[0, 0, 0, text.len() as u8 + 1, 0, 0, 3]);
+            frames.extend_from_slice(text.as_bytes());
+        }
+        let mut bytes = b"ID3\x04\x00\x00\x00\x00".to_vec();
+        bytes.extend_from_slice(&[(frames.len() >> 7) as u8, (frames.len() & 127) as u8]);
+        bytes.extend(frames);
+        bytes.extend_from_slice(&track()[26..]);
+        bytes
+    }
+    let tmp = tempfile::tempdir()?;
+    let store = Storage::new(tmp.path().join("v4_common"))?;
+    let music = tmp.path().join("music");
+    let album = music.join("Album");
+    let comp = music.join("Compilations");
+    fs::create_dir_all(&album)?;
+    fs::create_dir_all(&comp)?;
+    let data = tagged("bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb");
+    fs::write(album.join("source.mp3"), &data)?;
+    fs::write(comp.join("target.mp3"), &data)?;
+    fs::write(
+        comp.join("different.mp3"),
+        tagged("cccccccc-cccc-4ccc-cccc-cccccccccccc"),
+    )?;
+    image::DynamicImage::new_rgb8(64, 64).save(album.join("cover.png"))?;
+    let mut config = Config::default();
+    config.apply_storage(&splined_core::storage::Storage::new(store.root())?);
+    config.library.music_library = music.to_string_lossy().into_owned();
+    config.output.embedded_thumbnail_size = 300;
+    let path = store.path("config_windows")?.join("workspace.toml");
+    fs::create_dir_all(path.parent().unwrap())?;
+    fs::write(&path, toml::to_string(&config)?)?;
+    media_database::media_snapshot(&config, true)?;
+    let setup = Setup::load(&store)?;
+    let db = open(&store, &setup)?;
+    let rows = choices(&db, &setup)?;
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].target.ends_with("different.mp3") && rows[0].cover.is_empty());
+    assert_eq!(rows[1].cover, "Album/cover.png");
+    let review = Review::prepare(&setup, rows[1].clone())?;
+    assert!(review.save(&db, &setup).is_err());
+    assert_eq!(fs::read(comp.join("target.mp3"))?, data);
+    config.mode = Mode::Write;
+    fs::write(path, toml::to_string(&config)?)?;
+    review.save(&db, &Setup::load(&store)?)?;
+    assert_eq!(
+        db.query_row("SELECT outcome FROM compilation_track_artwork", [], |r| {
+            r.get::<_, String>(0)
+        })?,
+        "embedded-replaced"
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT completed_tracks,total_tracks FROM compilation_album_progress",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        )?,
+        (1, 2)
+    );
     Ok(())
 }

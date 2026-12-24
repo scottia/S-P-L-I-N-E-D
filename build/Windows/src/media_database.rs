@@ -1773,7 +1773,15 @@ pub fn reset_media_database(config: &Config) -> Result<DatabaseResetResult, Stri
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error("start database reset transaction"))?;
+    let active: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM embed_jobs WHERE state IN ('staged','queued','running','paused'))",
+        [], |row| row.get(0),
+    ).map_err(db_error("check pending embeds before database reset"))?;
+    if active {
+        return Err("Finish or remove pending embedding jobs before resetting the Windows database.".into());
+    }
     for table in [
+        "embed_jobs",
         "catalog_generation_albums",
         "catalog_index_events",
         "catalog_change_manifest",
@@ -1911,7 +1919,7 @@ pub(crate) struct CatalogPublicationGuard<'a> {
     _transaction: Transaction<'a>,
 }
 
-// Use the same journal choice as the private embedding queue on mapped drives.
+// SQLite uses a rollback journal on mapped drives for every workspace connection.
 fn catalog_journal(path: &Path) -> &'static str {
     if crate::safe_write::is_remote_path(path) { "delete" } else { "wal" }
 }
@@ -2798,6 +2806,17 @@ fn canonical_runtime_path(
     mapper.to_canonical(&local_material_path.to_string_lossy())
 }
 
+pub(crate) fn workspace_mapper(connection: &Connection, config: &Config) -> Result<PathMapper, String> {
+    let signature = read_signature(connection)?;
+    validate_signature(config, signature.as_ref())?;
+    let canonical_root = signature
+        .as_ref()
+        .and_then(|value| value.get("library_root"))
+        .and_then(Value::as_str)
+        .unwrap_or(config.library.music_library.as_str());
+    PathMapper::new(canonical_root, &config.library.music_library)
+}
+
 fn runtime_connection_and_mapper(
     config: &Config,
 ) -> Result<(RuntimeConnection, PathMapper), String> {
@@ -2812,14 +2831,7 @@ fn runtime_connection_and_mapper(
         ));
     }
     let connection = open_database(database_access.path())?;
-    let signature = read_signature(&connection)?;
-    validate_signature(config, signature.as_ref())?;
-    let canonical_root = signature
-        .as_ref()
-        .and_then(|value| value.get("library_root"))
-        .and_then(Value::as_str)
-        .unwrap_or(config.library.music_library.as_str());
-    let mapper = PathMapper::new(canonical_root, &config.library.music_library)?;
+    let mapper = workspace_mapper(&connection, config)?;
     Ok((
         RuntimeConnection {
             connection,
@@ -3827,7 +3839,7 @@ pub fn record_compilation_artwork_application(
         .map_err(db_error("commit compilation artwork transaction"))
 }
 
-fn record_compilation_artwork_in_transaction(
+pub(crate) fn record_compilation_artwork_in_transaction(
     connection: &rusqlite::Transaction<'_>,
     mapper: &PathMapper,
     application: CompilationArtworkApplication<'_>,
@@ -4657,6 +4669,16 @@ pub fn save_artist_art_identity(
 }
 
 fn open_database(path: &Path) -> Result<Connection, String> {
+    let connection = open_workspace_database(path)?;
+    ensure_artist_art_schema(&connection)?;
+    ensure_album_category_schema(&connection)?;
+    repair_cover_only_processed_statuses(&connection)?;
+    Ok(connection)
+}
+
+// Queue polling and local review use the catalog's connection rules without
+// triggering catalog repairs, a scan or a fresh transaction on every poll.
+pub(crate) fn open_workspace_database(path: &Path) -> Result<Connection, String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| {
             format!(
@@ -4679,14 +4701,29 @@ fn open_database(path: &Path) -> Result<Connection, String> {
     let current: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(db_error("read SQLite schema version"))?;
-    if current == 0 && connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%')", [], |r| r.get::<_, bool>(0)
-    ).map_err(db_error("check empty Windows database"))? {
-        return Err("Choose a new Windows v4 database. This file already contains data.".into());
-    }
-    if current != 0 && current != SCHEMA_VERSION {
+    let unified = if current == 0 {
+        if connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%')", [],
+            |row| row.get::<_, bool>(0),
+        ).map_err(db_error("check empty Windows database"))? {
+            return Err("Choose a new Windows v4 database. This file already contains data.".into());
+        }
+        false
+    } else if current != SCHEMA_VERSION {
         return Err(incompatible_schema(current));
-    }
+    } else {
+        let (catalog, unified): (bool, bool) = connection.query_row(
+            "SELECT (SELECT count(*) FROM sqlite_schema WHERE type='table'
+                     AND name IN ('catalog_index_state','tracks','albums','compilation_track_artwork'))=4,
+                    (SELECT count(*) FROM sqlite_schema WHERE type='table'
+                     AND name IN ('installation','embed_jobs','navidrome_links'))=3",
+            [], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).map_err(db_error("verify Windows workspace"))?;
+        if !catalog {
+            return Err("This is not a Windows v4 catalog. Choose its original database folder.".into());
+        }
+        unified
+    };
     connection
         .pragma_update(None, "foreign_keys", "ON")
         .map_err(db_error("enable SQLite foreign keys"))?;
@@ -4710,18 +4747,20 @@ fn open_database(path: &Path) -> Result<Connection, String> {
     connection
         .pragma_update(None, "synchronous", if journal == "delete" { "FULL" } else { "NORMAL" })
         .map_err(db_error("configure SQLite synchronization"))?;
-    if current == 0 {
-        connection
-            .execute_batch(SCHEMA)
-            .map_err(db_error("apply local schema"))?;
-        initialize_catalog_coordinator(&connection)?;
-        connection
-            .pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(db_error("set SQLite schema version"))?;
+    if !unified {
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error("start Windows workspace setup"))?;
+        if current == 0 {
+            tx.execute_batch(SCHEMA).map_err(db_error("apply local schema"))?;
+            initialize_catalog_coordinator(&tx)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(db_error("set SQLite schema version"))?;
+        }
+        // A v4 catalog already on disk keeps its published rows and generation.
+        tx.execute_batch(include_str!("../defaults/workspace.sql"))
+            .map_err(db_error("add Windows workspace tables"))?;
+        tx.commit().map_err(db_error("commit Windows workspace setup"))?;
     }
-    ensure_artist_art_schema(&connection)?;
-    ensure_album_category_schema(&connection)?;
-    repair_cover_only_processed_statuses(&connection)?;
     Ok(connection)
 }
 
@@ -4931,6 +4970,11 @@ fn report_catalog_progress(
         return Ok(true);
     };
     Ok(callback(catalog_index_status(connection)?))
+}
+
+pub(crate) fn refresh_workspace(connection: &mut Connection, config: &Config) -> Result<(), String> {
+    let mapper = workspace_mapper(connection, config)?;
+    rebuild_index(connection, config, &mapper, "local-matches", None)
 }
 
 fn rebuild_index(
@@ -5708,6 +5752,15 @@ fn publish_index_generation(
     prepublication_duration: Duration,
     now: &str,
 ) -> Result<(), String> {
+    if reason == "local-matches" && !connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM catalog_generation_albums WHERE generation_id=?1 AND scan_token=?2)",
+        params![lease.generation_id,lease.scan_token], |row| row.get::<_,bool>(0),
+    ).map_err(db_error("check local match inventory"))? {
+        return Err("No supported tracks. Previous library retained.".into());
+    }
+    // Parse the optional export before taking the catalog write lock.
+    let projection = crate::library::stage_projection(connection, config, mapper)
+        .map_err(|error| format!("Prepare Navidrome relationships: {error}"))?;
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error("start atomic catalog publication"))?;
@@ -5951,6 +6004,8 @@ fn publish_index_generation(
             .map_err(db_error("restore saved category for reindexed Album"))?;
     }
 
+    crate::library::publish_projection(&transaction, projection)
+        .map_err(|error| format!("Publish Navidrome relationships: {error}"))?;
     remove_orphaned_artist_credits(&transaction)?;
     transaction
         .execute(

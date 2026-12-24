@@ -6,7 +6,7 @@ The Windows and WebGUI artwork workspaces use the v3.0.56 client source. Each cl
 
 | Client | Application | Private store |
 | --- | --- | --- |
-| Windows | `build/Windows` | `_db/sqlite/workspace-v4.sqlite`, local queue and `splined-v4.sqlite` for local matches |
+| Windows | `build/Windows` | One Windows database, `_db/sqlite/workspace-v4.sqlite`, for the library index, local matches, COMP and the embedding queue |
 | WebGUI | `build/WEBGui` | PostgreSQL database `splined_v4` for standalone or `splined_dev4` for the existing server |
 
 Each client initializes its own empty store and checks the installation identity on reopen. Both clients can use the same physical `v4_common` folder. Map it on Windows or choose a local root. Mount the corresponding folders in Docker under `/splined/v4_common`. Neither client reads previous SPLINED data or needs the other client. Music folders and their artwork are available for fresh indexing. Refresh discovers changes made in those folders.
@@ -23,7 +23,7 @@ Each client initializes its own empty store and checks the installation identity
 
 Each client saves its own media classification preferences. Portable settings exclude classifications. Keep provider credentials in the client directory and leave existing database, coordination and policy files out of the new installation.
 
-The main workspace indexes each library with the native client. The local-matches view has its own refresh and uses the same [table definitions and matching query](../build/WEBGui/webgui/library.sql) in both clients. In WebGUI, open **Settings → Library changes → Tracks and local matches**. On Windows, run `splined.exe --local-matches`.
+Windows reads the same indexed albums, tracks and artist credits in the main workspace and in `splined.exe --local-matches`. Refreshing either view updates that index. A Navidrome export adds relationships to the indexed tracks. COMP stores verified artwork and progress in the same file. In WebGUI, open **Settings → Library changes → Tracks and local matches**.
 
 ## Try it on a test copy
 
@@ -39,9 +39,13 @@ cargo run --locked --manifest-path build/Windows/Cargo.toml
 
 Choose your music folder and the `v4_common` storage root in Setup. For example, select `N:\downloads\0_backups\splined\v4_common` to use shared artwork. The Windows workspace keeps `workspace.toml` and `ui.toml` in `_config/windows`. The local-matches view reads its own `config.toml` there. Setting `SPLINED_STORAGE_ROOT` fixes only the root for a launch.
 
-New portable setups default to `v4_common\_db\sqlite` beside `splined.exe` even when artwork lives on another drive. Choose **Use launch folder** or **Browse** to set the SQLite folder. The Windows catalog, embedding queue and local-matches database use that folder. You can browse independently for temporary files, credentials, artist images, logs and samples. With an existing configuration in Setup, save your edits before opening the workspace.
+New portable setups default to `v4_common\_db\sqlite` beside `splined.exe` even when artwork lives on another drive. Choose **Use launch folder** or **Browse** to set the SQLite folder. One SQLite file holds the index and queue in that folder. You can browse independently for temporary files, credentials, artist images, logs and samples. With an existing configuration in Setup, save your edits before opening the workspace.
 
-Existing installations keep their saved locations. To change the database, open **Settings → Library → Database Directory**. To change credentials, open **Settings → Connections → Provider Credential Directory**. Choose **Save & Close**, then start SPLINED again. Windows opens the files in the selected folder or creates a fresh index if needed. It leaves previous databases, queue entries and credentials in their original folders. Only one Windows installation should own each SQLite folder. Windows uses a rollback journal on mapped drives. WebGUI needs no mount for SQLite or its backups.
+Existing installations keep their saved locations. To change the database, open **Settings → Library → Database Directory**. To change credentials, open **Settings → Connections → Provider Credential Directory**. Choose **Save & Close**, then start SPLINED again. Changing the folder opens the database there or starts a fresh index. It leaves the old files in place. WebGUI needs no mount for SQLite or its backups.
+
+**Keeping an existing Windows v4 index.** Let indexing finish and close the older build. Keep the same Database Directory. Windows adds the new tables to `workspace-v4.sqlite` on first writable open. There is no need to delete the file or scan the library again. Finish any jobs in the earlier separate queue before switching builds. The new build leaves the separate queue and Local Matches files untouched and does not import their jobs or approvals.
+
+**Mapped drives.** Windows selects a rollback journal (`DELETE`) and full synchronization on mapped drives and UNC shares. Local drives use WAL. One Windows installation owns the file in either location. A mapped drive still depends on reliable network file locking. If connectivity is intermittent, keep the database beside the executable and select the shared artwork folders separately.
 
 ### WebGUI
 

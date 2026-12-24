@@ -1,22 +1,20 @@
 use crate::{
-    embedded_artwork, safe_write,
+    config::{self, Config},
+    embedded_artwork,
+    media_database::{self, PathMapper},
     review_storage::{Storage, checked, sha256_hex},
+    safe_write,
 };
-use lofty::{
-    file::TaggedFileExt,
-    tag::{Accessor, ItemKey},
-};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs,
-    io::{BufRead, BufReader, Cursor, Read},
+    io::{BufRead, BufReader, Cursor},
     path::{Path, PathBuf},
 };
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const DDL: &str = include_str!("../../WEBGui/webgui/library.sql");
-const APP_ID: i32 = 0x53504c34;
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
@@ -27,39 +25,72 @@ pub struct Setup {
     pub side: u32,
     pub navidrome: String,
     #[serde(skip)]
-    projection: PathBuf,
+    workspace: Config,
+    #[serde(skip)]
+    standalone: bool,
+}
+
+fn workspace(store: &Storage, music: &Path) -> Result<(Config, bool)> {
+    let path = checked(&store.path("config_windows")?.join("workspace.toml"))?;
+    if path.try_exists()? {
+        return Ok((
+            config::load_config_at_path(&path, &crate::portable::state_root()?)?,
+            false,
+        ));
+    }
+    // Standalone review has an explicit per-track confirmation. A configured
+    // workspace always uses the owner's saved Live Write setting above.
+    let mut cfg = Config::default();
+    cfg.apply_storage(&crate::storage::Storage::new(store.root())?);
+    cfg.library.music_library = music.to_string_lossy().into_owned();
+    Ok((cfg, true))
 }
 
 impl Setup {
     pub fn load(store: &Storage) -> Result<Self> {
-        let mut config: Self = toml::from_str(&fs::read_to_string(store.config_file()?)?)?;
-        config.projection = store.path("config_windows")?.join("navidrome.jsonl");
-        config.validate(store)?;
-        Ok(config)
+        let path = store.config_file()?;
+        if !path.try_exists()? {
+            let (cfg, _) = workspace(store, Path::new(""))?;
+            return Self::create(store, cfg.library.music_library.into());
+        }
+        let mut setup: Self = toml::from_str(&fs::read_to_string(path)?)?;
+        (setup.workspace, setup.standalone) = workspace(store, &setup.music)?;
+        setup.apply_workspace();
+        setup.validate(store)?;
+        Ok(setup)
+    }
+
+    fn apply_workspace(&mut self) {
+        self.music = PathBuf::from(&self.workspace.library.music_library);
+        let curated = Path::new(&self.workspace.library.curated_compilations_path);
+        if let Ok(relative) = curated.strip_prefix(&self.music) {
+            if !relative.as_os_str().is_empty() {
+                self.comp_folder = relative.to_owned();
+            }
+        }
     }
 
     pub fn create(store: &Storage, music: PathBuf) -> Result<Self> {
-        if !music.is_dir() {
-            return Err("Select a music folder".into());
-        }
-        store.setup()?;
-        if store.config_file()?.exists() || database_file(store)?.exists() {
+        if store.config_file()?.try_exists()? {
             return Err("An installation already exists. Open its original configuration.".into());
         }
-        let installation = Connection::open_in_memory()?.query_row(
-            "SELECT lower(hex(randomblob(16)))",
-            [],
-            |r| r.get(0),
-        )?;
-        let config = Setup {
+        let (workspace, standalone) = workspace(store, &music)?;
+        let installation = format!("{:032x}", rand::random::<u128>());
+        let mut config = Setup {
             installation,
             music,
             comp_folder: PathBuf::from("Compilations"),
-            side: 1200,
+            side: workspace.output.embedded_thumbnail_size,
             navidrome: String::new(),
-            projection: store.path("config_windows")?.join("navidrome.jsonl"),
+            standalone,
+            workspace,
         };
+        config.apply_workspace();
+        if !config.music.is_dir() {
+            return Err("Select a music folder".into());
+        }
         config.validate(store)?;
+        fs::create_dir_all(store.path("config_windows")?)?;
         safe_write::replace_text_file(
             &store.config_file()?,
             &toml::to_string(&config)?,
@@ -92,35 +123,17 @@ impl Setup {
     }
 }
 
-fn database_file(store: &Storage) -> Result<PathBuf> {
-    Ok(checked(&store.path("sqlite")?.join("splined-v4.sqlite"))?)
-}
-
 pub fn open(store: &Storage, config: &Setup) -> Result<Connection> {
     config.validate(store)?;
-    let path = database_file(store)?;
-    let fresh = !path.try_exists()?;
-    if fresh {
-        fs::File::create_new(&path)?;
-    } else {
-        let mut header = [0; 72];
-        fs::File::open(&path)?.read_exact(&mut header)?;
-        if header[68..] != APP_ID.to_be_bytes() {
-            return Err("Refusing an unrelated database".into());
-        }
-    }
-    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    db.pragma_update(None, "foreign_keys", true)?;
-    if fresh {
-        let tx = db.transaction()?;
-        tx.execute_batch(DDL)?;
-        tx.pragma_update(None, "application_id", APP_ID)?;
-        tx.execute(
-            "INSERT INTO installation VALUES (1,?1,'windows')",
-            [&config.installation],
-        )?;
-        tx.commit()?;
-    }
+    let path = checked(&media_database::database_path(
+        &config.workspace.scan.cache_dir,
+    ))?;
+    let db = media_database::open_workspace_database(&path)?;
+    media_database::workspace_mapper(&db, &config.workspace)?;
+    db.execute(
+        "INSERT OR IGNORE INTO installation VALUES (1,?1,'windows')",
+        [&config.installation],
+    )?;
     let owner: String = db.query_row(
         "SELECT owner_id FROM installation WHERE singleton=1 AND client='windows'",
         [],
@@ -134,7 +147,7 @@ pub fn open(store: &Storage, config: &Setup) -> Result<Connection> {
 
 fn excluded(path: &Path) -> bool {
     path.components().any(|c| {
-        ["v4_common", "v4_common", ".."]
+        ["v4_common", "v2_common", ".."]
             .iter()
             .any(|n| c.as_os_str().eq_ignore_ascii_case(n))
     })
@@ -149,28 +162,6 @@ fn media_path(cfg: &Setup, rel: &Path) -> Result<PathBuf> {
         return Err("Invalid library path".into());
     }
     Ok(checked(&cfg.music.join(rel))?)
-}
-
-fn collect(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
-    for e in fs::read_dir(dir)? {
-        let p = e?.path();
-        if excluded(&p)
-            || p.file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with('.'))
-        {
-            continue;
-        }
-        checked(&p)?;
-        if p.is_dir() {
-            collect(&p, files)?
-        } else if p
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("mp3") || e.eq_ignore_ascii_case("flac"))
-        {
-            files.push(p)
-        }
-    }
-    Ok(())
 }
 
 fn mbid(value: &str) -> String {
@@ -204,9 +195,6 @@ struct Track {
     path: String,
     album_id: String,
     track_id: String,
-    artist: String,
-    title: String,
-    album: String,
     recording: String,
     release_id: String,
     compilation: bool,
@@ -214,83 +202,27 @@ struct Track {
     participants: serde_json::Value,
 }
 
-fn local_track(path: &Path, config: &Setup) -> Result<Track> {
-    let tagged = lofty::read_from_path(path)?;
-    let tag = tagged
-        .primary_tag()
-        .or_else(|| tagged.first_tag())
-        .ok_or("Track has no readable tags")?;
-    let folder = path.parent().ok_or("Missing folder")?;
-    Ok(Track {
-        path: relative(path, config)?,
-        album_id: format!("folder:{}", relative(folder, config)?),
-        track_id: String::new(),
-        artist: tag.artist().unwrap_or_default().into_owned(),
-        title: tag.title().unwrap_or_default().into_owned(),
-        album: tag.album().unwrap_or_default().into_owned(),
-        compilation: !config.comp_folder.as_os_str().is_empty()
-            && folder.starts_with(config.music.join(&config.comp_folder)),
-        recording: mbid(
-            tag.get_string(ItemKey::MusicBrainzRecordingId)
-                .unwrap_or_default(),
-        ),
-        release_id: mbid(
-            tag.get_string(ItemKey::MusicBrainzReleaseId)
-                .unwrap_or_default(),
-        ),
-        credits: tag
-            .get_strings(ItemKey::MusicBrainzArtistId)
-            .map(mbid)
-            .filter(|a| !a.is_empty())
-            .collect(),
-        participants: serde_json::json!({}),
-    })
+fn artist_ids(ids: &str) -> Vec<String> {
+    crate::compilation::extract_mbids(&ids.replace(['\0', '\x1f'], ","))
+        .into_iter()
+        .filter(|id| !mbid(id).is_empty())
+        .collect()
 }
 
-fn insert(db: &Connection, config: &Setup, t: Track) -> Result<()> {
-    if t.path.contains([':', '\\'])
-        || !t.path.to_ascii_lowercase().ends_with(".mp3")
-            && !t.path.to_ascii_lowercase().ends_with(".flac")
-    {
-        return Err("Unsupported media path".into());
-    }
-    let path = media_path(config, Path::new(&t.path))?;
-    if !path.is_file() {
-        return Err(format!("Missing track: {}", t.path).into());
-    }
-    let folder = path.parent().ok_or("Missing folder")?;
-    let cover = ["cover.jpg", "cover.jpeg", "cover.png", "cover.webp"]
-        .iter()
-        .map(|c| folder.join(c))
-        .find(|p| p.is_file());
-    let art = match cover {
-        Some(p) => relative(&checked(&p)?, config)?,
-        None => String::new(),
-    };
-    let comp = t.compilation
-        || (!config.comp_folder.as_os_str().is_empty()
-            && folder.starts_with(config.music.join(&config.comp_folder)));
-    db.prepare_cached("INSERT INTO tracks VALUES (?,?,?,?,?,?,?,?,?,?,?)")?
-        .execute(params![
-            t.path,
-            t.album_id,
-            t.album,
-            t.artist,
-            t.title,
-            mbid(&t.recording),
-            mbid(&t.release_id),
-            comp,
-            art,
-            t.track_id,
-            t.participants.to_string()
-        ])?;
-    let mut stmt = db.prepare_cached("INSERT INTO credits VALUES (?,?,?)")?;
-    for (i, id) in t.credits.iter().enumerate() {
-        if !id.trim().is_empty() {
-            stmt.execute(params![t.path, i as i64, id])?;
-        }
-    }
-    Ok(())
+fn file_identity(path: &Path) -> Result<(String, String, String)> {
+    // Use the indexer's tag reader, including MP3 UFID and multi-artist IDs.
+    let evidence = crate::scan_tags::read_catalog_track_evidence(path)?;
+    Ok((
+        mbid(evidence.musicbrainz_track_id.as_deref().unwrap_or_default()),
+        mbid(evidence.musicbrainz_album_id.as_deref().unwrap_or_default()),
+        artist_ids(
+            evidence
+                .musicbrainz_artist_id
+                .as_deref()
+                .unwrap_or_default(),
+        )
+        .join(","),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -299,49 +231,111 @@ struct End {
     count: usize,
 }
 
-pub fn refresh(db: &mut Connection, config: &Setup) -> Result<usize> {
-    checked(&config.music)?;
+// The export supplies relationships only. Stage it on the indexer's connection,
+// then resolve paths to native track keys inside the atomic catalog publication.
+pub(crate) fn stage_projection(
+    db: &mut Connection,
+    cfg: &Config,
+    mapper: &PathMapper,
+) -> Result<Option<usize>> {
+    let Some(storage) = cfg.storage() else {
+        return Ok(None);
+    };
+    let dir = storage.path("config_windows");
+    let file = checked(&dir.join("config.toml"))?;
+    if !file.try_exists()? {
+        return Ok(None);
+    }
+    let setup: Setup = toml::from_str(&fs::read_to_string(file)?)?;
+    if setup.navidrome.is_empty() {
+        return Ok(None);
+    }
+    if setup.music != Path::new(mapper.local_root()) {
+        return Err("Navidrome export belongs to a different music folder".into());
+    }
+    let input = BufReader::new(fs::File::open(checked(&dir.join("navidrome.jsonl"))?)?);
     let tx = db.transaction()?;
-    tx.execute("DELETE FROM tracks", [])?;
+    tx.execute_batch(
+        "DROP TABLE IF EXISTS temp.pending_navidrome;
+         CREATE TEMP TABLE pending_navidrome (
+            path TEXT PRIMARY KEY COLLATE NOCASE, source_track TEXT UNIQUE, source_album TEXT,
+            recording TEXT, release_id TEXT, compilation INTEGER, credits TEXT, participants TEXT
+         );",
+    )?;
+    let mut add = tx.prepare("INSERT INTO temp.pending_navidrome VALUES (?,?,?,?,?,?,?,?)")?;
+    let mut lines = input.lines().peekable();
     let mut count = 0;
-    if config.navidrome.is_empty() {
-        let mut files = Vec::new();
-        collect(&config.music, &mut files)?;
-        for path in files {
-            insert(&tx, config, local_track(&path, config)?)?;
-            count += 1;
+    let mut validated = false;
+    while let Some(line) = lines.next() {
+        let line = line?;
+        if lines.peek().is_none() {
+            let end: End = serde_json::from_str(&line)?;
+            validated = end.scope == setup.navidrome && end.count == count && count > 0;
+            break;
         }
-    } else {
-        let input = BufReader::new(fs::File::open(checked(&config.projection)?)?);
-        let mut lines = input.lines().peekable();
-        let mut validated = false;
-        while let Some(line) = lines.next() {
-            let line = line?;
-            if lines.peek().is_none() {
-                let end: End = serde_json::from_str(&line)?;
-                validated = end.scope == config.navidrome && end.count == count;
-            } else {
-                let mut t: Track = serde_json::from_str(&line)?;
-                if t.album_id.is_empty() || t.track_id.is_empty() {
-                    return Err("Missing Navidrome identity".into());
-                }
-                t.album_id = format!("nd:{}:{}", config.navidrome, t.album_id);
-                insert(&tx, config, t)?;
-                count += 1;
-            }
+        let t: Track = serde_json::from_str(&line)?;
+        let rel = Path::new(&t.path);
+        if t.album_id.trim().is_empty()
+            || t.track_id.trim().is_empty()
+            || t.path.contains([':', '\\'])
+            || excluded(rel)
+            || rel
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+            || !rel
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("mp3") || e.eq_ignore_ascii_case("flac"))
+        {
+            return Err("Invalid Navidrome track identity or path".into());
         }
-        if !validated {
-            return Err("Incomplete or unrelated Navidrome import".into());
-        }
+        let path = mapper.to_canonical(&setup.music.join(rel).to_string_lossy())?;
+        add.execute(params![
+            path,
+            t.track_id,
+            format!("nd:{}:{}", setup.navidrome, t.album_id),
+            mbid(&t.recording),
+            mbid(&t.release_id),
+            t.compilation,
+            serde_json::to_string(&t.credits)?,
+            t.participants.to_string()
+        ])?;
+        count += 1;
     }
-    if count == 0 {
-        return Err("No supported tracks. Previous library retained.".into());
+    if !validated {
+        return Err("Incomplete or unrelated Navidrome import".into());
     }
+    drop(add);
     tx.commit()?;
-    Ok(count)
+    Ok(Some(count))
 }
 
-#[derive(Clone, Debug)]
+pub(crate) fn publish_projection(
+    tx: &rusqlite::Transaction<'_>,
+    expected: Option<usize>,
+) -> Result<()> {
+    tx.execute("DELETE FROM navidrome_links", [])?;
+    if let Some(count) = expected {
+        let inserted = tx.execute(
+            "INSERT INTO navidrome_links(track_key,source_track,source_album,recording,release_id,compilation,credits,participants)
+             SELECT t.track_key,p.source_track,p.source_album,p.recording,p.release_id,p.compilation,p.credits,p.participants
+             FROM temp.pending_navidrome p JOIN tracks t ON t.path=p.path COLLATE NOCASE", [])?;
+        if inserted != count {
+            return Err("Navidrome paths do not match the Windows music index".into());
+        }
+        tx.execute_batch("DROP TABLE temp.pending_navidrome")?;
+    }
+    Ok(())
+}
+
+pub fn refresh(db: &mut Connection, config: &Setup) -> Result<usize> {
+    checked(&config.music)?;
+    media_database::refresh_workspace(db, &config.workspace)?;
+    Ok(db.query_row("SELECT count(*) FROM tracks", [], |row| {
+        row.get::<_, i64>(0)
+    })? as usize)
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Choice {
     pub target: String,
     pub album_key: String,
@@ -352,35 +346,192 @@ pub struct Choice {
     pub release: String,
     pub comp: bool,
     pub picture_digest: String,
+    target_album: PathBuf,
+    artists: String,
 }
 
-pub fn choices(db: &Connection) -> Result<Vec<Choice>> {
-    let mut stmt = db.prepare(
-        "SELECT t.path, coalesce(c.album_key,''), coalesce(c.album,''),
-           coalesce(c.cover,''), t.artist,t.title,t.album,t.recording,t.release_id,t.compilation,coalesce(c.picture_digest,'')
-           FROM tracks t LEFT JOIN local_covers c ON t.path=c.target
-           ORDER BY t.compilation DESC,t.path,c.album_key,c.cover",
-    )?;
-    Ok(stmt
-        .query_map([], |r| {
-            Ok(Choice {
-                target: r.get(0)?,
-                album_key: r.get(1)?,
-                album: r.get(2)?,
-                cover: r.get(3)?,
+struct Indexed {
+    row: Choice,
+    credits: Vec<String>,
+    source: String,
+    digest: String,
+}
+
+impl Indexed {
+    fn shares_credit(&self, other: &Self) -> bool {
+        self.credits
+            .iter()
+            .any(|id| !id.trim().is_empty() && other.credits.contains(id))
+    }
+}
+
+pub fn choices(db: &Connection, cfg: &Setup) -> Result<Vec<Choice>> {
+    matches_for(db, cfg, None)
+}
+
+fn matches_for(db: &Connection, cfg: &Setup, selected: Option<&Choice>) -> Result<Vec<Choice>> {
+    let mapper = media_database::workspace_mapper(db, &cfg.workspace)?;
+    let local = |s: String| -> Result<String> { relative(Path::new(&mapper.to_local(&s)?), cfg) };
+    let mut sql = String::from(
+        "SELECT t.path, a.path, coalesce(n.source_album, a.album_key), a.album_name, a.cover_path,
+                t.artist_name,t.title, coalesce(nullif(n.recording,''), t.musicbrainz_recordingid,''),
+                coalesce(nullif(n.release_id,''), a.musicbrainz_albumid,''), a.compilation OR coalesce(n.compilation,0),
+                coalesce(t.musicbrainz_artistid,''), n.credits, coalesce(o.category,''),
+                coalesce(v.source_locator,''),coalesce(v.artwork_sha256,'')
+         FROM tracks t JOIN albums a USING(album_key)
+         LEFT JOIN navidrome_links n ON n.track_key=t.track_key AND ?1<>'' AND substr(n.source_album,1,length(?1))=?1
+         LEFT JOIN album_category_overrides o USING(album_key)
+         LEFT JOIN compilation_track_artwork v ON v.track_path=t.path AND v.source_kind='local-match'
+            AND v.recording_mbid=coalesce(nullif(n.recording,''),t.musicbrainz_recordingid)
+         WHERE (?1='' OR n.track_key IS NOT NULL)");
+    let scope = if cfg.navidrome.is_empty() {
+        String::new()
+    } else {
+        format!("nd:{}:", cfg.navidrome)
+    };
+    let mut args = vec![rusqlite::types::Value::Text(scope)];
+    if let Some(c) = selected {
+        // Recheck the selected recording before writing, without materializing the library.
+        if c.comp {
+            sql.push_str(" AND coalesce(nullif(n.recording,''), t.musicbrainz_recordingid)=?2 COLLATE NOCASE");
+            args.push(c.recording.clone().into());
+        } else {
+            sql.push_str(" AND t.path=?2 COLLATE NOCASE");
+            args.push(
+                mapper
+                    .to_canonical(&media_path(cfg, Path::new(&c.target))?.to_string_lossy())?
+                    .into(),
+            );
+        }
+    }
+    let mut stmt = db.prepare(&sql)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(args))?;
+    let mut tracks = Vec::new();
+    let mut by_recording: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut covers = HashMap::new();
+    while let Some(r) = rows.next()? {
+        let target = local(r.get(0)?)?;
+        let target_album = PathBuf::from(mapper.to_local(&r.get::<_, String>(1)?)?);
+        let album_key: String = r.get(2)?;
+        let album: String = r.get(3)?;
+        let recording = mbid(&r.get::<_, String>(7)?);
+        let artists = artist_ids(&r.get::<_, String>(10)?);
+        let credits = match r.get::<_, Option<String>>(11)? {
+            Some(ids) => serde_json::from_str(&ids)?,
+            None => artists.clone(),
+        };
+        let comp = match r.get::<_, String>(12)?.as_str() {
+            "artist" => false,
+            "misc-curated" | "various-artists" | "soundtracks" => true,
+            _ => {
+                r.get::<_, bool>(9)?
+                    || (!cfg.comp_folder.as_os_str().is_empty()
+                        && Path::new(&target).starts_with(&cfg.comp_folder))
+            }
+        };
+        let cover = if comp {
+            String::new()
+        } else if let Some(path) = r.get::<_, Option<String>>(4)?.filter(|p| !p.is_empty()) {
+            local(path)?
+        } else {
+            // Albums without a release ID may have no catalog cover selection.
+            let folder = Path::new(&target).parent().ok_or("Missing album folder")?;
+            covers
+                .entry(folder.to_owned())
+                .or_insert_with(|| {
+                    ["cover.jpg", "cover.jpeg", "cover.png", "cover.webp"]
+                        .iter()
+                        .map(|name| folder.join(name))
+                        .find(|p| cfg.music.join(p).is_file())
+                        .map(|p| p.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_default()
+                })
+                .clone()
+        };
+        if !recording.is_empty() {
+            by_recording
+                .entry(recording.clone())
+                .or_default()
+                .push(tracks.len());
+        }
+        tracks.push(Indexed {
+            row: Choice {
+                target,
+                album_key,
                 caption: format!(
                     "{} · {} · {}",
-                    r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?
+                    r.get::<_, String>(6)?,
+                    album
                 ),
-                recording: r.get(7)?,
-                release: r.get(8)?,
-                comp: r.get(9)?,
-                picture_digest: r.get(10)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?)
+                album,
+                cover,
+                recording,
+                release: mbid(&r.get::<_, String>(8)?),
+                comp,
+                picture_digest: String::new(),
+                target_album,
+                artists: artists.join(","),
+            },
+            credits,
+            source: r.get(13)?,
+            digest: r.get(14)?,
+        });
+    }
+    let mut result = Vec::new();
+    for dest in &tracks {
+        let t = &dest.row;
+        if selected.is_some_and(|s| s.target != t.target) {
+            continue;
+        }
+        if !t.comp {
+            result.push(t.clone());
+            continue;
+        }
+        let start = result.len();
+        let group = by_recording
+            .get(&t.recording)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        for src in group
+            .iter()
+            .map(|&i| &tracks[i])
+            .filter(|s| !s.row.comp && dest.shares_credit(s))
+        {
+            let mut choice = t.clone();
+            choice.album_key.clone_from(&src.row.album_key);
+            choice.album.clone_from(&src.row.album);
+            if !src.row.cover.is_empty() {
+                choice.cover.clone_from(&src.row.cover);
+                result.push(choice);
+            } else {
+                for verified in group.iter().map(|&i| &tracks[i]).filter(|v| {
+                    v.row.comp
+                        && v.row.target != t.target
+                        && !v.digest.is_empty()
+                        && v.source == src.row.album_key
+                        && dest.shares_credit(v)
+                }) {
+                    choice.cover.clone_from(&verified.row.target);
+                    choice.picture_digest.clone_from(&verified.digest);
+                    result.push(choice.clone());
+                }
+            }
+        }
+        if result.len() == start {
+            let mut unmatched = t.clone();
+            unmatched.album_key.clear();
+            unmatched.album.clear();
+            result.push(unmatched);
+        }
+    }
+    result.sort_by(|a, b| {
+        b.comp.cmp(&a.comp).then_with(|| {
+            (&a.target, &a.album_key, &a.cover).cmp(&(&b.target, &b.album_key, &b.cover))
+        })
+    });
+    result.dedup();
+    Ok(result)
 }
 
 pub struct Review {
@@ -394,13 +545,11 @@ impl Review {
     pub fn prepare(cfg: &Setup, choice: Choice) -> Result<Self> {
         let track = media_path(cfg, Path::new(&choice.target))?;
         let cover = media_path(cfg, Path::new(&choice.cover))?;
-        let metadata = local_track(&track, cfg)?;
-        if (cfg.navidrome.is_empty() || !metadata.recording.is_empty())
+        let (recording, release, _) = file_identity(&track)?;
+        if (cfg.navidrome.is_empty() || !recording.is_empty())
             && !choice.recording.is_empty()
-            && metadata.recording != choice.recording
-            || (!choice.release.is_empty()
-                && !metadata.release_id.is_empty()
-                && metadata.release_id != choice.release)
+            && recording != choice.recording
+            || (!choice.release.is_empty() && !release.is_empty() && release != choice.release)
         {
             return Err("Track identity changed. Refresh before continuing.".into());
         }
@@ -436,14 +585,14 @@ impl Review {
 
     pub fn save(&self, db: &Connection, cfg: &Setup) -> Result<()> {
         let c = &self.choice;
+        if !cfg.standalone && cfg.workspace.mode == config::Mode::Read {
+            return Err("Enable Live Write before embedding artwork.".into());
+        }
         let current = Review::prepare(cfg, c.clone())?;
-        let eligible: bool = db.query_row(
-            "SELECT EXISTS (SELECT 1 FROM local_covers c JOIN tracks t ON t.path=c.target
-             WHERE target=? AND c.album_key=? AND c.cover=? AND t.recording=? AND t.release_id=? AND c.picture_digest=?)",
-            params![c.target, c.album_key, c.cover, c.recording, c.release,c.picture_digest],
-            |r| r.get(0),
-        )?;
-        if !eligible
+        let mapper = media_database::workspace_mapper(db, &cfg.workspace)?;
+        let tx =
+            rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
+        if !matches_for(&tx, cfg, Some(c))?.contains(c)
             || current.track_hash != self.track_hash
             || current.cover_hash != self.cover_hash
             || self.image != current.image
@@ -452,30 +601,54 @@ impl Review {
         }
         let target = media_path(cfg, Path::new(&c.target))?;
         let digest = sha256_hex(&self.image);
-        if !embedded_artwork::embedded_front_matches(&target, &self.image)? {
+        let existing = embedded_artwork::embedded_front_matches(&target, &self.image)?;
+        if c.comp {
+            let (recording, _, artists) = file_identity(&target)?;
+            let confirmed = !recording.is_empty()
+                && recording == c.recording
+                && !artists.is_empty()
+                && artists == c.artists;
+            let outcome = if !confirmed {
+                "embedded-unresolved"
+            } else if existing {
+                "embedded-existing"
+            } else {
+                "embedded-replaced"
+            };
+            media_database::record_compilation_artwork_in_transaction(
+                &tx,
+                &mapper,
+                media_database::CompilationArtworkApplication {
+                    album_path: &c.target_album,
+                    track_path: &target,
+                    recording_mbid: &c.recording,
+                    artist_mbids_key: &artists,
+                    source_kind: "local-match",
+                    source_locator: &c.album_key,
+                    release_mbid: None,
+                    artwork: &self.image,
+                    outcome,
+                    total_tracks: 1,
+                    completed_tracks: usize::from(confirmed),
+                },
+            )?;
+        }
+        let finish = || -> std::result::Result<(), String> {
+            if embedded_artwork::embedded_front_sha256s(&target)? != [digest] {
+                return Err("Readback mismatch".into());
+            }
+            tx.commit().map_err(|err| err.to_string())
+        };
+        if existing {
+            finish()?;
+        } else {
             embedded_artwork::replace_embedded_front_with_finalizer(
                 &target,
                 &self.image,
                 &mut |_, _| {},
-                || {
-                    if embedded_artwork::embedded_front_sha256s(&target)? != [digest.clone()] {
-                        return Err("Readback mismatch".into());
-                    }
-                    Ok(())
-                },
+                finish,
             )?;
         }
-        db.execute(
-            "INSERT OR REPLACE INTO verified_art VALUES (?,?,?,?,?,?)",
-            params![
-                c.target,
-                c.recording,
-                c.album_key,
-                self.cover_hash,
-                digest,
-                cfg.side
-            ],
-        )?;
         Ok(())
     }
 }

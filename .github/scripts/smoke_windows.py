@@ -17,7 +17,7 @@ def smoke(exe):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "v4_common"
         cfg = root / "_config/windows/config.toml"
-        db = root / "_db/sqlite/splined-v4.sqlite"
+        db = root / "_db/sqlite/workspace-v4.sqlite"
         music = Path(tmp) / "music"
         music.mkdir()
         cfg.parent.mkdir(parents=True)
@@ -60,9 +60,14 @@ def smoke(exe):
                             con = sqlite3.connect(db.as_uri()+"?mode=ro", uri=True)
                             try:
                                 row = con.execute("SELECT owner_id,client FROM installation").fetchone()
+                                tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                             finally:
                                 con.close()
                             if row == (identity, "windows"):
+                                if not {"albums", "tracks", "compilation_track_artwork", "navidrome_links", "embed_jobs"} <= tables:
+                                    raise RuntimeError("Incomplete Windows workspace")
+                                if list(db.parent.glob("*.sqlite")) != [db]:
+                                    raise RuntimeError("Unexpected additional Windows database")
                                 return
                         except sqlite3.OperationalError:
                             continue
