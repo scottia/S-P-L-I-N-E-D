@@ -63,7 +63,7 @@ Open [the local WebGUI](http://127.0.0.1:9757) and select **Create Admin**. Ente
 
 ## Test the v4 packages
 
-[Validate SPLINED v4](../.github/workflows/validate-v4.yml) runs automatically on pull requests into `v4` and pushes to `v4`. It verifies the proposed merge for PRs, checks the policy and storage contract, and tests both clients with disposable data. Validation has no artifact uploads.
+[Validate SPLINED v4](../.github/workflows/validate-v4.yml) runs automatically on pull requests into `v4` and pushes to `v4`. It verifies the proposed merge for PRs, checks the policy and storage contract, and tests WebGUI with disposable PostgreSQL data and the candidate container image. Run Windows tests locally. Use Workflow 21 for a Windows build. Automatic validation uploads no artifacts.
 
 [Workflow 20](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/50987190968) builds v3 release candidates from `dev` or a PR targeting `dev`. [Workflow 21](https://github.com/scottia/S-P-L-I-N-E-D/actions/workflows/21-quick-portable-windows.yml) builds v4 release candidates from the independent `v4` branch or a verified PR targeting `v4`. Keep the two workflow filenames separate. Route development workflow changes through `dev`. Neither workflow merges branches or publishes releases. Workflows 01 and 02 remain separate for official releases on `main`.
 
