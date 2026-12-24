@@ -64,8 +64,8 @@ jobs:
       version: ${{ steps.select.outputs.version }}
       pr: ${{ steps.select.outputs.pr }}
     steps:
-      # This file also works as the manual entry on main. Build inputs and
-      # packaging helpers come from the verified v4 commit, never from main.
+      # The dispatch branch supplies only the workflow definition.
+      # Always take both clients and packaging helpers from verified v4 source.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: v4
@@ -91,7 +91,8 @@ jobs:
           env = os.environ
           options = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())["inputs"]
           require(env["GITHUB_EVENT_NAME"] == "workflow_dispatch", "Manual runs only")
-          require(env["GITHUB_REF"] in ("refs/heads/main", "refs/heads/v4"), "Run Workflow 21 from main or v4")
+          require(env["GITHUB_REF"] in ("refs/heads/dev", "refs/heads/v4", "refs/heads/main"),
+                  "Select dev, v4 or the registered default branch for Workflow 21")
           require((options["quick_portable"] == "true") != (options["report_only"] == "true"),
                   "Select exactly one of TEST BUILD and BUILD ONLY, REPORT")
           require(options["target_windows"] == "true" or options["target_webgui"] == "true",
