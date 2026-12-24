@@ -87,6 +87,7 @@ jobs:
       CANDIDATE_ID: ${{ needs.scope.outputs.candidate }}
       PR_NUMBER: ${{ needs.scope.outputs.pr }}
       CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -95,10 +96,18 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: v4-cargo-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('build/Windows/Cargo.lock') }}
-      - name: Test and build locked AMD64 executable
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            build/Windows/target/debug/.fingerprint
+            build/Windows/target/debug/build
+            build/Windows/target/debug/deps
+            !build/Windows/target/debug/.fingerprint/splined-windows-*
+            !build/Windows/target/debug/build/splined-windows-*
+            !build/Windows/target/debug/deps/*splined*
+            !build/Windows/target/debug/deps/library-*
+          key: v4-validation-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('build/Windows/Cargo.lock', 'build/Windows/Cargo.toml') }}
+      - name: Test locked Windows sources
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -107,10 +116,15 @@ jobs:
           $env:RUSTUP_TOOLCHAIN = $env:RUST_TOOLCHAIN
           # Scan controller tests share a process-wide cancellation flag. Each
           # test still runs its own worker threads and verifies the same races.
-          cargo test --locked --release --manifest-path build/Windows/Cargo.toml -- --test-threads=1
-          cargo build --locked --release --manifest-path build/Windows/Cargo.toml
+          cargo test --locked --manifest-path build/Windows/Cargo.toml -- --test-threads=1
+      - name: Smoke test the AMD64 executable built for integration tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          # Cargo builds the normal executable alongside tests/library.rs.
+          # It is never restored from cache. Workflow 21 owns release builds.
           New-Item -ItemType Directory -Path quick-portable | Out-Null
-          Copy-Item build/Windows/target/release/splined.exe quick-portable/
+          Copy-Item build/Windows/target/debug/splined.exe quick-portable/
           python .github/scripts/smoke_windows.py
 
   image:
