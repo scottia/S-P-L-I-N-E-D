@@ -1338,6 +1338,46 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   }
   /* Keep navigation, review and write actions in separate grid cells. */
   & :is(#taskOverview,#artistList) { overflow-anchor:none; }
+  & #albumReviewList { display:none; }
+  & #albumEvidence { color:var(--green); font-size:13px; font-weight:600; }
+  & #previewLine #saveState[data-status="Ready to save"] { color:var(--green); }
+  & #taskEditor #taskCommit #saveAlbum {
+    min-height:44px; border-radius:24px; background:var(--green); color:#081818;
+    font-size:14px; font-weight:700;
+  }
+  @container (min-width:960px) {
+    & #albumReviewList:not([hidden]) {
+      display:flex; flex-direction:column; width:clamp(245px,24%,360px); position:absolute; inset:0 auto 0 0;
+      border-right:1px solid var(--hair); background:var(--studio); color:var(--ink);
+    }
+    & #albumReviewList:not([hidden]) ~ #taskEditor {
+      margin-inline-start:clamp(245px,24%,360px);
+    }
+    &[data-split=true] #albumReviewList:not([hidden]) ~ #taskEditor {
+      grid-template-columns:minmax(0,1fr) min(var(--tablet-review),55%);
+    }
+    & #albumReviewList header { display:grid; gap:7px; padding:16px; border-bottom:1px solid var(--hair); }
+    & #albumReviewList header strong { font-size:19px; overflow-wrap:anywhere; }
+    & #albumReviewList header span { color:var(--sub); font-size:13px; }
+    & #albumReviewProgress { width:100%; height:6px; accent-color:var(--green); }
+    & #albumReviewRows { overflow-y:auto; overscroll-behavior:contain; padding:8px; scrollbar-width:thin; }
+    & #albumReviewRows button {
+      width:100%; display:grid; grid-template-columns:48px minmax(0,1fr); gap:4px 10px; padding:10px;
+      align-items:center; text-align:left; color:var(--ink); background:transparent; border-radius:10px;
+      border:1px solid transparent; min-height:68px;
+    }
+    & #albumReviewRows button:disabled { opacity:1; }
+    & #albumReviewRows button strong { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:14px; }
+    & #albumReviewRows button small { font-size:12px; color:var(--sub); }
+    & #albumReviewRows button.complete small { color:var(--green); }
+    & #albumReviewRows button:is(:enabled:hover,[aria-current=true]) { background:var(--soft); opacity:1; }
+    & #albumReviewRows button[aria-current=true] { border-color:var(--accent); color:var(--accent); }
+    & #albumReviewRows .album-review-cover { grid-row:1/3; width:48px; height:48px; border-radius:6px; object-fit:cover; }
+  }
+  @container (max-width:740px) {
+    & #taskIdentity:has(#albumEvidence:not([hidden])) { flex-wrap:wrap; gap:3px 10px; }
+    & #albumEvidence { order:1; width:100%; font-size:12px; }
+  }
   & #taskReport {
     display:grid; height:100%; min-width:0; min-height:0; overflow:hidden;
     grid-template:"head head" auto "feedback feedback" auto "list work" minmax(0,1fr)

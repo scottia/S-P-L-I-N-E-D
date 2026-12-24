@@ -1281,6 +1281,43 @@ async function activateCompTrackWork(target) {
     }
   }
 }
+async function saveExistingAlbum() {
+  if (state.writePending || state.queuedDecisionPending || !artEditor.canSaveAlbum()) return;
+  const album = state.album, request = state.selectionRequest;
+  const scan = albumScanReview(activeArtworkDecision(), album.id);
+  const current = () => state.selectionRequest === request && state.album?.id === album.id;
+  state.writePending = true;
+  renderReview();
+  try {
+    const result = await post("/api/album/save-existing-artwork", {
+      album_id: album.id, sha256: album.embedded_meta.save_existing_sha256,
+    });
+    publishAlbumStatus(result);
+    if (!current()) return;
+    state.mediaSelected.delete(album.id);
+    syncSelectedArtistStatus();
+    renderLibrary(); renderHero(); renderReview();
+    const message = `Saved ${album.name} · ${result.embedded} of ${result.tracks} verified · Files unchanged`;
+    setProcessingOutcome("Album saved", message, "done");
+    if (scan) {
+      // Advance only the prompt that was visible when the user pressed Save.
+      const pending = albumScanReview(activeArtworkDecision(), album.id);
+      if (pending?.jobId === scan.jobId && pending.nonce === scan.nonce && pending.context?.album_id === album.id) {
+        state.queuedDecision = pending;
+        state.reviewJobId = pending.jobId;
+        await submitQueuedDecision("__batch_return__", {savedAlbum: message});
+      }
+      return;
+    }
+    setStatus(message, "ready");
+  } finally {
+    state.writePending = false;
+    renderReview(); renderCandidateLaunchControl();
+    displayProfiles.sync();
+  }
+  if (current()) displayProfiles.written("album", request);
+}
+
 async function stageAlbumOnce() {
   if (state.writePending || state.queuedDecisionPending) return;
   state.writePending = true;
@@ -1540,7 +1577,7 @@ async function focusQueuedAlbum(decision) {
   if (fallback && promptTrackKey && tracks.some(track => track.key === promptTrackKey))
     await selectFallbackTrack(promptTrackKey, false, false);
 }
-async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum = ""} = {}) {
+async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum = "", savedAlbum = ""} = {}) {
   if (state.queuedDecisionPending) return;
   const decision = state.queuedDecision;
   if (!decision) throw new Error("This queued decision is no longer current");
@@ -1588,7 +1625,9 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
     const musicBrainz = decision.kind === "musicbrainz-results";
     const track = [decision.context?.track_artist, decision.context?.track_title].filter(Boolean).join(" — ");
     clearQueuedDecision();
-    if (stagedAlbum) {
+    if (savedAlbum) {
+      setStatus(savedAlbum, "ready");
+    } else if (stagedAlbum) {
       setStatus(`Album staged · ${stagedAlbum} · continuing Artist batch`, "busy");
     } else if (decision.jobKind === "scan" && value === "k") {
       setStatus(`Album skipped · ${decision.context.album} · continuing Artist batch`, "busy");

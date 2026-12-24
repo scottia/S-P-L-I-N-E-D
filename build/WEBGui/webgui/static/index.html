@@ -166,6 +166,14 @@
           </div>
         </section>
       </section>
+      <aside id="albumReviewList" aria-label="Album review" hidden>
+        <header>
+          <strong id="albumReviewArtist"></strong>
+          <span id="albumReviewCount"></span>
+          <progress id="albumReviewProgress" aria-label="Albums complete"></progress>
+        </header>
+        <div id="albumReviewRows"></div>
+      </aside>
       <section id="taskEditor" aria-labelledby="taskTitle">
         <header id="taskIdentity">
           <img id="editorThumb" alt="">
@@ -180,6 +188,7 @@
             <span id="trackPosition"></span>
             <button id="nextTrack" data-processing-control aria-label="Next track">›</button>
           </nav>
+          <div id="albumEvidence" role="status" hidden></div>
           <div id="albumSteps"><button id="previousAlbum" aria-label="Previous Album">‹</button><span></span><button id="nextAlbum" aria-label="Next Album">›</button></div>
         </header>
         <div id="liveArtwork">
@@ -215,6 +224,7 @@
           <button id="findTrackArt" data-processing-control hidden>Find artwork</button>
           <strong id="writeScope"></strong>
           <button id="revertArt">Revert Art</button>
+          <button id="saveAlbum" data-processing-control hidden title="Verify the current front covers and mark this album processed without writing files">Save Album</button>
           <button id="previewFiles">Preview Files</button>
         </footer>
       </section>

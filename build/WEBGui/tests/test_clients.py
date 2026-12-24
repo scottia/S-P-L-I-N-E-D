@@ -354,6 +354,83 @@ class Postgres(unittest.TestCase):
             catalog.set_album_category("nd:house:1:Sampler", "")
             self.assertEqual(albums("albums"), both)
 
+    def test_save_album_accepts_existing_front_covers_without_embedding(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        store = connected_categories(root)
+        folder = root / "music/Collections/Sampler"
+        cover = folder / "cover.jpg"
+        Image.new("RGB", (1800, 1804), "orange").save(cover)
+        first, second = folder / "track.mp3", folder / "second.mp3"
+        second.write_bytes(first.read_bytes())
+        source = root / "navidrome.db"
+        with sqlite3.connect(source) as db:
+            db.execute("""INSERT INTO media_file
+                SELECT 'Sampler2', 'Collections/Sampler/second.mp3', album_id, album, artist, 'Song 2',
+                       compilation, participants, mbz_recording_id, mbz_album_id, 2, disc_number,
+                       library_id, missing, artist_id, album_artist_id FROM media_file WHERE id='Sampler1'""")
+            db.execute("UPDATE library SET total_songs=5")
+        db.close()
+        export(source, "house", 1, store.config_file.parent, artists={
+            "Owner": dict(name="Collection", roles=["albumartist"]),
+            "A": dict(name="Signal & Noise", roles=["artist"]),
+            "Guest": dict(name="Guest", roles=["artist"]),
+        })
+        disposable_postgres(self, store)
+        app = create_app(store, token=TOKEN, start_worker=False)
+        with TestClient(app) as client:
+            enroll(client)
+            client.headers["X-Splined"] = "review"
+            catalog = app.state.context.require().catalog
+            catalog.various_artist_path = root / "music/Collections"
+            self.assertEqual(client.post("/refresh").json(), {"tracks": 5})
+            album_id = "nd:house:1:Sampler"
+            url = "/api/album/save-existing-artwork"
+            side = catalog.comp_thumbnail_side
+
+            def detail():
+                return client.get("/api/album", params={"id": album_id}).json()
+
+            def front(path, size, color="orange"):
+                image = BytesIO()
+                Image.new("RGB", (size, size), color).save(image, format="JPEG")
+                tags = ID3(path)
+                tags.setall("APIC", [APIC(mime="image/jpeg", type=3, data=image.getvalue())])
+                tags.save(path)
+
+            def snapshot():
+                return {f.name: (f.stat().st_mtime_ns, f.read_bytes()) for f in folder.iterdir()}
+
+            front(first, side)
+            self.assertFalse(detail()["embedded_meta"]["save_existing_sha256"])
+            front(second, side // 2)
+            self.assertFalse(detail()["embedded_meta"]["save_existing_sha256"])
+            front(second, side)
+            album = detail()
+            self.assertEqual(album["library_group"], "various-artists")
+            target = {"album_id": album_id, "sha256": album["embedded_meta"]["save_existing_sha256"]}
+            self.assertTrue(target["sha256"])
+            front(second, side, "red")
+            self.assertEqual(client.post(url, json=target).status_code, 400)
+            front(second, side)
+            self.assertEqual(client.post(url, json=dict(target, album_id="nd:house:1:Compilations")).status_code, 400)
+            self.assertNotEqual(detail()["status"], "processed")
+            before = snapshot()
+            result = client.post(url, json=target)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json()["embedded"], 2)
+            self.assertEqual(snapshot(), before)
+            self.assertFalse(client.get("/api/jobs").json())
+            self.assertEqual(client.post("/refresh").json(), {"tracks": 5})
+            saved = detail()
+            self.assertEqual((saved["status"], saved["embedded_validation"], saved["embedded"]),
+                             ("processed", "verified", 2))
+            overview = client.get("/api/artist/overview?id=A").json()["artist"]["albums"]
+            visible = next(item for item in overview if item["id"] == album_id)
+            self.assertEqual((visible["embedded_validation"], visible["embedded"]), ("verified", 2))
+            self.assertTrue(visible["static_cover_found"])
+
     def test_comp_report_reads_back_verified_artwork(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

@@ -41,6 +41,7 @@ from webgui.catalog import (
     Catalog,
     AUDIO_EXTENSIONS,
     inside,
+    embedded_album_artwork_summary,
     embedded_track_artwork_bytes,
 )
 from webgui.runtime import Runtime
@@ -2205,6 +2206,53 @@ class Services:
                     newest_mtime_ns, str(row["path"]),
                 ),
             )
+
+    @serialized
+    def save_existing_album_artwork(self, album_id: str, signature: str):
+        """Accept the reviewed local album without staging or writing any media."""
+        self.catalog.reload_categories()
+        row = self.album_row(album_id)
+        if self.catalog.is_fallback_album(row):
+            raise ValueError("Use the COMP report to save individual compilation tracks")
+        cover = self.catalog.album_cover_path(row, static_only=True)
+        if not cover:
+            raise ValueError("A readable local album cover is required")
+        files = self.album_files(row)
+        total = len(files)
+        if not total or total != row["track_count"]:
+            raise ValueError("The album file count changed. Refresh the library and review the album again.")
+        side = int(self.catalog.comp_thumbnail_side)
+        summary = embedded_album_artwork_summary(
+            files, side, album_id=album_id, cover=cover, verify_pixels=True,
+        )
+        if summary["outside_preference"]:
+            raise ValueError(f"Every track needs readable {side} × {side} front artwork. Review this album again.")
+        if not signature or summary["save_existing_sha256"] != signature:
+            raise ValueError("The album artwork changed. Reopen the album to review the current artwork.")
+        with Image.open(cover) as picture:
+            width, height = picture.size
+        now = tags.utc_now()
+        with closing(self.runtime.database.connect()) as db, db:
+            # Check membership after the physical read, including same-count
+            # replacements and a Navidrome refresh during review.
+            current = db.execute("SELECT * FROM albums WHERE album_key=? FOR UPDATE", (album_id,)).fetchone()
+            indexed = db.execute("SELECT path FROM tracks WHERE album_key=?", (album_id,)).fetchall()
+            if (not current or any(current[k] != row[k] for k in ("path", "artist_key", "track_count"))
+                    or len(indexed) != total or {Path(t["path"]) for t in indexed} != set(files)):
+                raise ValueError("The indexed tracks changed. Refresh the library and review the album again.")
+            db.execute(
+                "UPDATE albums SET status='processed',processed_at=?,updated_at=?,bypassed=0,timeout_until=NULL,"
+                "selected_source='webgui-existing',cover_found=1,cover_path=?,cover_width=?,cover_height=?,"
+                "embedded_tracks=?,embedded_validation_status='verified',embedded_validated_at=now() "
+                "WHERE album_key=?",
+                (now, now, str(cover), width, height, total, album_id),
+            )
+            media.update_artist_aggregate(db, current["artist_key"])
+        self.catalog.remember_album_classification(current, total)
+        self.catalog.invalidate_artist_projection()
+        self.audit("save-existing-album-artwork", album_id, {"tracks": total, "side": side})
+        return {"id": album_id, "status": "processed", "tracks": total, "embedded": total,
+                "embedded_validation": "verified", "static_cover_found": True, "cover_found": True}
 
     @serialized
     def validate_album_embedding(self, album_id: str) -> dict[str, object]:

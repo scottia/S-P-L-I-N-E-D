@@ -531,7 +531,8 @@ def embedded_track_image(path: Path, *, cache: Path | None = None) -> bytes | No
 
 
 def embedded_album_artwork_summary(
-    paths: list[Path], preferred_side: int
+    paths: list[Path], preferred_side: int, *,
+    album_id: str = "", cover: Path | None = None, verify_pixels: bool = False,
 ) -> dict[str, object]:
     """Return the same bounded Selected Artwork facts shown by Windows.
 
@@ -540,6 +541,9 @@ def embedded_album_artwork_summary(
     footer reports the aggregate embedded bytes for the selected Album only.
     """
     infos: list[tuple[int, int, int] | None] = []
+    # Bind Save Album to the local cover and each reviewed front picture.
+    # The full-size cover and its embedded thumbnails can be different sizes.
+    pictures = []
     for path in paths:
         artwork = embedded_track_artwork_bytes(path)
         if not artwork:
@@ -549,8 +553,12 @@ def embedded_album_artwork_summary(
             with Image.open(BytesIO(artwork)) as opened:
                 opened.verify()
             with Image.open(BytesIO(artwork)) as opened:
+                if verify_pixels:
+                    opened.load()
                 infos.append((int(opened.width), int(opened.height), len(artwork)))
-        except (OSError, ValueError):
+            if cover:
+                pictures.append((str(path), hashlib.sha256(artwork).hexdigest()))
+        except (OSError, ValueError, SyntaxError):
             infos.append(None)
 
     readable = [info for info in infos if info is not None]
@@ -581,7 +589,18 @@ def embedded_album_artwork_summary(
         info is None or info[0] != preferred_side or info[1] != preferred_side
         for info in infos
     )
+    signature = ""
+    if album_id and cover and pictures and not outside_preference:
+        with cover.open("rb") as stream:
+            cover_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+            if verify_pixels:
+                stream.seek(0)
+                with Image.open(stream) as full:
+                    full.load()
+        evidence = [album_id, str(cover), cover_hash, sorted(pictures)]
+        signature = hashlib.sha256(json.dumps(evidence).encode()).hexdigest()
     return {
+        "save_existing_sha256": signature,
         "track_count": len(infos),
         "embedded_count": len(readable),
         "resolution": resolution,
@@ -4629,7 +4648,8 @@ class Catalog:
             "static_cover": self.image(static_cover),
             "cover_meta": image_metadata(cover) if cover else None,
             "embedded_meta": embedded_album_artwork_summary(
-                embedded_paths, self.comp_thumbnail_side
+                embedded_paths, self.comp_thumbnail_side, album_id=album_id,
+                cover=static_cover if not fallback and len(embedded_paths) == row["track_count"] else None,
             ),
             "candidates": candidates, "track_titles": track_titles,
         }

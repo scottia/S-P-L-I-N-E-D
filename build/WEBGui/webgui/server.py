@@ -1352,6 +1352,16 @@ def create_app(storage=None, *, token=None, start_worker=True):
         )
         return result
 
+    @app.post("/api/album/save-existing-artwork")
+    def save_existing_album_artwork(payload: dict):
+        album_id = payload.get("album_id")
+        signature = payload.get("sha256")
+        if not isinstance(album_id, str) or not album_id or not isinstance(signature, str) or len(signature) != 64:
+            raise ValueError("Select an album with existing artwork")
+        if context.jobs and context.jobs.find_live_album_job(album_id):
+            raise ValueError("This album is already queued for embedding. Review Staging first.")
+        return context.require().save_existing_album_artwork(album_id, signature)
+
     @app.get("/api/album/embedded-status")
     def album_embedded_status(id: str):
         return context.require().validate_album_embedding(id)
