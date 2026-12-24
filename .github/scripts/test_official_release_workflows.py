@@ -1,6 +1,7 @@
-"""Structural contracts for the three official single-run release workflows."""
+"""Keep manual development candidates separate from the three official releases."""
 
 from pathlib import Path
+import re
 import unittest
 
 
@@ -9,6 +10,8 @@ WORKFLOW_ROOT = ROOT / ".github" / "workflows"
 ALL = WORKFLOW_ROOT / "01-build-all-release.yml"
 WINDOWS = WORKFLOW_ROOT / "02-build-windows-release.yml"
 WEBGUI = WORKFLOW_ROOT / "03-build-webgui-release.yml"
+V3_RC = WORKFLOW_ROOT / "20-quick-portable-windows.yml"
+V4_RC = WORKFLOW_ROOT / "21-quick-portable-windows.yml"
 
 
 def source(path: Path) -> str:
@@ -22,8 +25,8 @@ class OfficialReleaseWorkflowTests(unittest.TestCase):
         cls.windows = source(WINDOWS)
         cls.webgui = source(WEBGUI)
 
-    def test_only_three_official_numbered_release_entries_exist(self) -> None:
-        expected = {
+    def test_numbered_workflows_are_three_releases_and_two_candidates(self) -> None:
+        official = {
             "01-build-all-release.yml",
             "02-build-windows-release.yml",
             "03-build-webgui-release.yml",
@@ -31,9 +34,24 @@ class OfficialReleaseWorkflowTests(unittest.TestCase):
         actual = {
             path.name
             for path in WORKFLOW_ROOT.glob("*.yml")
-            if path.name[:2] in {"01", "02", "03", "10", "21", "22", "23", "24"}
+            if path.name[:2] in {"01", "02", "03", "10", "20", "21", "22", "23", "24"}
         }
-        self.assertEqual(actual, expected)
+        self.assertEqual(actual, official | {V3_RC.name, V4_RC.name})
+
+    def test_candidates_are_manual_and_release_ineligible(self) -> None:
+        for path, branch, flag in (
+            (V3_RC, 'SOURCE_REF="origin/dev"', "release_eligible = $false"),
+            (V4_RC, 'git("rev-parse", "origin/v4")', "release_eligible=False"),
+        ):
+            with self.subTest(workflow=path.name):
+                workflow = source(path)
+                triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+                self.assertEqual(re.findall(r"(?m)^  ([\w-]+):", triggers), ["workflow_dispatch"])
+                self.assertIn(branch, workflow)
+                self.assertIn(flag, workflow)
+                self.assertNotRegex(workflow, r"(?m)^\s*[\w-]+:\s*write(?:-all)?\b")
+                self.assertNotIn("gh release create", workflow)
+                self.assertNotIn("docker push", workflow)
 
     def test_public_names_and_manual_dispatch_are_exact(self) -> None:
         for path, workflow, name in (
