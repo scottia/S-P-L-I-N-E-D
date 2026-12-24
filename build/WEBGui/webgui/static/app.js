@@ -3699,6 +3699,9 @@ function activeLaunchJobs() {
 }
 function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
   const artist = artistArtworkActive();
+  $("refreshArtist").hidden = !artist || !state.artist?.navidrome_connected;
+  $("editArtist").hidden = !artist || !state.artist;
+  $("editArtist").disabled = $("refreshArtist").disabled = !!state.artistArtSearch || !!state.refreshingArtist;
   const adaptive = typeof displayProfiles !== "undefined" && displayProfiles.adaptive();
   // The header may finish searching while the Album control stays on Skip.
   if (adaptive) displayProfiles.syncStop();
@@ -3708,7 +3711,7 @@ function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
     const label = searching ? "Searching Art" : adaptive ? "Find Images" : "LAUNCH";
     if (button.textContent !== label) button.textContent = label;
     button.title = searching ? (artist ? "Stop Artist Art search" : "Stop Album artwork search") : "";
-    button.disabled = false;
+    button.disabled = artist && !!state.refreshingArtist;
     return;
   }
   const advancingAlbum = state.queuedDecisionPending && state.jobs.some(job =>

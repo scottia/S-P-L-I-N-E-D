@@ -405,6 +405,7 @@ def create_app(storage=None, *, token=None, start_worker=True):
             yield
         finally:
             imports.stop.set()
+            imports.wake.set()
             if worker:
                 worker.join(timeout=5)
         if context.jobs:
@@ -1194,6 +1195,7 @@ def create_app(storage=None, *, token=None, start_worker=True):
         return {
             **indexer.status(services.runtime.database),
             "album_category_revision": services.catalog.album_category_revision(),
+            "navidrome_revision": getattr(services.catalog.navidrome_directory, "updated", ""),
         }
 
     @app.get("/api/artist")
@@ -1423,6 +1425,28 @@ def create_app(storage=None, *, token=None, start_worker=True):
         with Image.open(BytesIO(source)) as opened:
             media_type = Image.MIME.get(opened.format, "image/png")
         return Response(source, media_type=media_type)
+
+    @app.get("/api/navidrome/schedule")
+    def navidrome_schedule():
+        context.require()
+        return imports.schedule()
+
+    @app.post("/api/navidrome/schedule")
+    def save_navidrome_schedule(payload: dict):
+        context.require()
+        return imports.schedule(payload["minutes"])
+
+    @app.post("/api/artist/navidrome")
+    def refresh_artist_from_navidrome(payload: dict):
+        return context.require().catalog.refresh_navidrome_artist(str(payload["id"]))
+
+    @app.get("/api/artist/query")
+    def artist_query(id: str):
+        return context.require().catalog.artist_query(id)
+
+    @app.post("/api/artist/query")
+    def save_artist_query(payload: dict):
+        return context.require().catalog.artist_query(str(payload["id"]), payload)
 
     @app.post("/api/search/artist")
     def search_artist(payload: dict):

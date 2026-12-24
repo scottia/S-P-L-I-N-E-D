@@ -1657,7 +1657,8 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #taskChoices #candidateGrid .candidate-card .candidate-image-button { border-radius:8px; }
   &[data-phone=true] #taskReport #taskEditor #choicesTitle { height:38px; min-height:38px; }
   & .workspace #candidateActions #searchButton { order:-1; }
-  & #taskChoices #candidateActions button:is(#searchButton,#uploadArtwork) { color:var(--accent); }
+  & #taskChoices #candidateActions button:is(#searchButton,#uploadArtwork,#refreshArtist,#editArtist) { color:var(--accent); }
+  & #taskChoices #candidateActions :is(#refreshArtist,#editArtist)[hidden] { display:none; }
   & #taskChoices #artInfo { font-size:14px; padding:12px 0; }
   & #taskChoices #artInfo summary { color:var(--accent); cursor:pointer; padding:10px 0; }
   & #taskEditor #taskChoices #artInfo :is(#artMetadata,#reviewExtra) {

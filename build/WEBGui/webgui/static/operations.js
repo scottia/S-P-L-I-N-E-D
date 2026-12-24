@@ -2216,8 +2216,16 @@ async function pollIndexStatus() {
   let failed = false;
   const task = (async () => {
     try {
+      const previous = state.indexStatus?.navidrome_revision;
       state.indexStatus = await api("/api/library/index-status");
-        if (!activeIndexJob()) renderIndexProgress();
+      if (!activeIndexJob()) renderIndexProgress();
+      const revision = state.indexStatus.navidrome_revision;
+      if (previous && revision && previous !== revision && !activeIndexJob()) {
+        // Reuse the existing status check. Update the list without reopening
+        // the current editor or discarding a user's pending artwork choice.
+        const query = state.libraryMode === "artists" ? $("artistSearch").value : $("albumSearch").value;
+        await loadLibrary(query, {announce: false});
+      }
     } catch (error) {
       failed = true;
       auditEvent("index-status", "library", {
@@ -3446,17 +3454,47 @@ async function renderConnectionSettings(host, initialProvider, credentialsPath) 
       panel.append(node("p", configured ? "connection-saved" : "settings-subcopy", configured ? "Saved" : "Not configured"));
       const actions = node("div", "connection-actions");
       actionButton("Reload", () => load(provider), actions);
-      const testResult = connectionTestResult(provider, actions);
+      const schedule = node("div");
+      const showSchedule = async ok => {
+        clear(schedule);
+        if (!ok || provider !== "navidrome" || !configured) return;
+        const saved = await api("/api/navidrome/schedule");
+        if (!saved.available || current !== generation) return;
+        const label = node("label", "setting-field");
+        const choice = node("select");
+        for (const [minutes, title] of [[0, "Off"], [30, "Every 30 minutes"], [60, "Hourly"],
+            [360, "Every 6 hours"], [1440, "Daily"]]) {
+          const option = node("option", "", title);
+          option.value = String(minutes);
+          choice.append(option);
+        }
+        choice.value = String(saved.minutes);
+        choice.addEventListener("change", () => runAction(async () => {
+          choice.disabled = true;
+          try {
+            const result = await post("/api/navidrome/schedule", {minutes: Number(choice.value)});
+            saved.minutes = result.minutes;
+            setStatus(result.minutes ? "Navidrome scan scheduled" : "Navidrome scan schedule off");
+          } finally {
+            choice.value = String(saved.minutes);
+            choice.disabled = false;
+          }
+        }));
+        label.append(node("span", "", "Navidrome scan schedule"), choice);
+        schedule.replaceChildren(label);
+      };
+      const testResult = connectionTestResult(provider, actions, showSchedule);
       actionButton("Save Connection", async () => { await post("/api/credentials/" + provider, Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value]))); if (current === generation) await load(provider); setStatus(provider + " credentials saved"); }, actions);
       panel.append(actions);
-      panel.append(testResult);
+      panel.append(testResult, schedule);
+      void showSchedule(true).catch(() => clear(schedule));
     } catch (error) {
       if (current === generation) { clear(panel); panel.append(node("p", "operation-error", error.message)); }
     }
   }
   select.addEventListener("change", () => load(select.value)); await load(initialProvider);
 }
-function connectionTestResult(provider, actions) {
+function connectionTestResult(provider, actions, onTest = null) {
   const result = node("p", "connection-test-result");
   result.setAttribute("role", "status");
   function show(message, tone) {
@@ -3468,7 +3506,9 @@ function connectionTestResult(provider, actions) {
     try {
       const value = await post("/api/credentials/" + provider + "/test");
       show(value.message, value.ok ? "ready" : "error");
+      if (onTest) await onTest(value.ok);
     } catch (error) {
+      if (onTest) await onTest(false);
       show(error.message, "error");
     }
   }, actions);
@@ -4488,6 +4528,85 @@ function chooseArtworkUpload({replaceCompTrack = false} = {}) {
   }));
   input.click();
 }
+async function refreshArtistFromNavidrome() {
+  const id = state.artist?.id, selection = state.selectionRequest;
+  if (!artistArtworkActive() || !id || state.refreshingArtist || state.artistArtSearch) return;
+  state.refreshingArtist = id;
+  renderCandidateLaunchControl();
+  setStatus("Refreshing " + state.artist.name + " from Navidrome…", "busy");
+  try {
+    const result = await post("/api/artist/navidrome", {id});
+    if (state.artist?.id !== id || state.selectionRequest !== selection || !artistArtworkActive()) return;
+    ++state.artistMetadataRequest;
+    state.artist.name = result.name;
+    state.artist.mbid = result.mbid;
+    const listed = state.artists.find(row => row.id === id);
+    if (listed) listed.name = result.name;
+    if (result.biography) state.artistMetadata = {...state.artistMetadata, biography: result.biography, source: "Navidrome"};
+    if (result.candidates.length) {
+      state.candidates = [...result.candidates, ...state.candidates.filter(item => item.source !== "Navidrome")];
+      state.quickCandidateSource = null;
+      resetCandidateFilters();
+      updateSourceCounts("artist", state.candidates);
+    }
+    renderArtistSelection(); renderHero(); renderSources(); renderCandidates();
+    setStatus(result.name + " refreshed from Navidrome" + (result.candidates.length ? " · portrait available" : ""));
+  } finally {
+    state.refreshingArtist = null;
+    renderCandidateLaunchControl();
+  }
+}
+
+async function editArtistQuery() {
+  const id = state.artist?.id, selection = state.selectionRequest;
+  const current = () => artistArtworkActive() && state.artist?.id === id && selection === state.selectionRequest;
+  if (!id || !current()) return;
+  const info = await api("/api/artist/query?id=" + encodeURIComponent(id));
+  if (!current()) return;
+  const body = dialog("Edit Artist");
+  const panel = node("div", "artist-query");
+  body.append(panel);
+  panel.append(node("h3", "", info.name));
+  const bio = info.biography || state.artistMetadata?.biography;
+  if (bio) panel.append(node("p", "artist-query-bio", bio));
+  panel.append(node("p", "settings-subcopy", "These fields are for artist searches in SPLINED. Your library and file tags stay unchanged."));
+  const name = field(panel, "Artist search name", info.search_name);
+  name.maxLength = 300;
+  const mbid = field(panel, "MusicBrainz Artist ID", info.search_mbid);
+  mbid.placeholder = "Paste an artist ID or MusicBrainz artist link";
+  const link = node("a", "artist-query-link", "Open MusicBrainz artist");
+  link.target = "_blank"; link.rel = "noopener noreferrer";
+  const updateLink = () => {
+    const value = mbid.value.trim();
+    const match = value.match(/^(?:https?:\/\/(?:www\.)?musicbrainz\.org\/artist\/)?([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})\/?(?:[?#].*)?$/i);
+    if (match && value.includes("/")) mbid.value = match[1];
+    mbid.setCustomValidity(value && !match ? "Use a MusicBrainz artist ID or artist link." : "");
+    link.textContent = match ? "Open MusicBrainz artist ↗" : "Find artist on MusicBrainz ↗";
+    link.href = "https://musicbrainz.org/" + (match ? "artist/" + match[1] : "search?type=artist&query=" + encodeURIComponent(name.value.trim()));
+  };
+  name.addEventListener("input", updateLink);
+  mbid.addEventListener("input", updateLink);
+  updateLink(); panel.append(link);
+  const actions = node("div", "artist-query-actions"); panel.append(actions);
+  actionButton("Use library values", () => {
+    name.value = info.name; mbid.value = info.mbid; updateLink();
+  }, actions);
+  const save = async search => {
+    if (!current() || !mbid.reportValidity()) return;
+    if (!name.value.trim()) { name.focus(); return; }
+    const reset = name.value.trim() === info.name && mbid.value.trim() === info.mbid;
+    const result = await post("/api/artist/query", {id, reset, search_name: name.value, search_mbid: mbid.value});
+    if (!current() || !panel.isConnected) return;
+    $("workspaceDialog").close();
+    setStatus("Artist search saved for " + result.name);
+    if (search) await activateCandidateWork();
+  };
+  actionButton("Save", () => save(false), actions);
+  actionButton("Save & Find Images", () => save(true), actions);
+}
+
+$("refreshArtist").addEventListener("click", () => runAction(refreshArtistFromNavidrome));
+$("editArtist").addEventListener("click", () => runAction(editArtistQuery));
 $("uploadArtwork").addEventListener("click", chooseArtworkUpload);
 $("adminSetupForm").addEventListener("submit", event => {
   event.preventDefault();

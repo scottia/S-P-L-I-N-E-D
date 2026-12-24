@@ -4,11 +4,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from hashlib import sha256
 import json
+import logging
 import threading
 
 from . import database, library
+from .navidrome_api import Navidrome
 from .setup import settings
-from .storage import local_path
 
 
 class Directory:
@@ -16,7 +17,8 @@ class Directory:
         self.scope = cfg["navidrome"]
         self.music = Path(cfg["music"])
         self.artists = metadata["artists"]
-        self.fingerprint = sha256(json.dumps([metadata["sha256"],cfg["comp_folder"]]).encode()).hexdigest()
+        self.fingerprint = metadata.get("fingerprint") or sha256(
+            json.dumps([metadata["sha256"], cfg["comp_folder"]]).encode()).hexdigest()
         self.appearances = defaultdict(lambda: defaultdict(list))
         self.owned = defaultdict(set)
         self.albums = {}
@@ -147,12 +149,14 @@ class Directory:
             for t in tracks:
                 counts[t.album_key] += 1
             with cur.copy("""COPY nd_artists(artist_key,artist_name,musicbrainz_artistid,primary_path,
-                    album_count,created_at,updated_at,last_seen_at,splined_version) FROM STDIN""") as copy:
+                    album_count,created_at,updated_at,last_seen_at,splined_version,
+                    navidrome_sort_name,navidrome_roles,navidrome_cover) FROM STDIN""") as copy:
                 for key in self.owned.keys() | self.appearances.keys() | self.primary:
                     item = self.artists[key]
                     artist, _ = self.identity(key)
                     copy.write_row((key, item["name"], artist["musicbrainz_artistid"], artist["primary_path"],
-                                    artist["album_count"], now, now, now, "4.0.0"))
+                                    artist["album_count"], now, now, now, "4.0.0",
+                                    item.get("sortName", ""), item["roles"], item.get("coverArt", "")))
             with cur.copy("""COPY nd_albums(album_key,artist_key,album_name,musicbrainz_albumid,
                     musicbrainz_releasegroupid,release_year,compilation,path,representative_file,
                     tag_signature,track_count,cover_found,cover_path,created_at,updated_at,
@@ -172,7 +176,7 @@ class Directory:
                                     t.artist, t.recording, data.get("mbz_artist_id") or "",
                                     data.get("size") or 0, 0, now, "4.0.0"))
             for table, key, fields in (
-                ("artists", "artist_key", "artist_name musicbrainz_artistid primary_path album_count"),
+                ("artists", "artist_key", "artist_name musicbrainz_artistid primary_path album_count navidrome_sort_name navidrome_roles navidrome_cover"),
                 ("albums", "album_key", "artist_key album_name musicbrainz_albumid musicbrainz_releasegroupid release_year compilation path representative_file tag_signature track_count cover_found cover_path"),
                 ("tracks", "track_key", "album_key path title artist_name musicbrainz_recordingid musicbrainz_artistid file_size"),
             ):
@@ -190,16 +194,91 @@ class Directory:
         self.updated = now
 
 
+def saved_directory(db, cfg):
+    """Reopen the last committed directory, even while Navidrome is offline."""
+    if not db.execute("SELECT to_regclass('public.navidrome_import') AS id").fetchone()["id"]:
+        return None
+    saved = db.execute("SELECT * FROM public.navidrome_import").fetchone()
+    if not saved or saved["scope"] != cfg["navidrome"] or saved["music"] != str(Path(cfg["music"])):
+        return None
+    artists = {row["artist_key"]: dict(name=row["artist_name"], musicBrainzId=row["musicbrainz_artistid"],
+                sortName=row["navidrome_sort_name"], roles=row["navidrome_roles"], coverArt=row["navidrome_cover"])
+               for row in db.execute("""SELECT artist_key,artist_name,musicbrainz_artistid,navidrome_sort_name,
+                    navidrome_roles,navidrome_cover FROM splined_workspace.artists""")}
+    tracks = []
+    for row in db.execute("SELECT * FROM public.tracks ORDER BY source_track"):
+        credits = [c["id"] for c in json.loads(row["participants"])["roles"]["artist"]]
+        tracks.append(library.Track(**row, credits=credits))
+    if not tracks:
+        return None
+    directory = Directory(cfg, {"artists": artists, "fingerprint": saved["fingerprint"]}, tracks)
+    directory.updated = saved["refreshed"].isoformat()
+    return directory, len(tracks)
+
+
+SCAN_MINUTES = (0, 30, 60, 360, 1440)
+
+
 class Imports:
     def __init__(self, storage, context):
         self.storage = storage
         self.context = context
         self.lock = threading.Lock()
         self.stop = threading.Event()
-        self.stamp = None
+        self.wake = threading.Event()
         self.message = ""
 
-    def refresh(self, *, manual=False):
+    def _install(self, catalog, directory, count):
+        catalog.appearance_cache.clear()
+        catalog.metadata_cache.clear()
+        catalog.portrait_cache.clear()
+        catalog.navidrome_directory = directory
+        self.message = f"Navidrome · {count} tracks · {directory.updated}"
+
+    def restore(self):
+        with self.lock:
+            cfg = settings(self.storage)
+            catalog = self.context.require().catalog
+            if catalog.music != Path(cfg["music"]):
+                raise ValueError("The Navidrome mapping must match the WebGUI music folder")
+            with database.connect(self.storage) as db:
+                database.assert_owner(db, cfg["installation"])
+                previous = saved_directory(db, cfg)
+            if previous:
+                self._install(catalog, *previous)
+                return True
+            return False
+
+    def schedule(self, minutes=None):
+        if not self.context.navidrome_connected:
+            return {"available": False}
+        if minutes is not None and (type(minutes) is not int or minutes not in SCAN_MINUTES):
+            raise ValueError("Choose a Navidrome scan schedule")
+        cfg = settings(self.storage)
+        try:
+            Navidrome(self.context.require().catalog, cfg).check()
+        except (ValueError, PermissionError):
+            if minutes is not None:
+                raise
+            return {"available": False}
+        with database.connect(self.storage) as db:
+            database.assert_owner(db, cfg["installation"])
+            if minutes is None:
+                row = db.execute("SELECT minutes FROM splined_workspace.navidrome_schedule").fetchone()
+                return {"available": True, "minutes": row["minutes"]}
+            db.execute("""UPDATE splined_workspace.navidrome_schedule SET minutes=%s,
+                next_scan=CASE WHEN %s=0 THEN NULL ELSE now() END""", (minutes, minutes))
+        self.wake.set()
+        return {"available": True, "minutes": minutes}
+
+    def claim_scan(self):
+        with database.connect(self.storage) as db:
+            database.assert_owner(db, settings(self.storage)["installation"])
+            return bool(db.execute("""UPDATE splined_workspace.navidrome_schedule
+                SET next_scan=now()+make_interval(mins => minutes)
+                WHERE minutes>0 AND next_scan<=now() RETURNING minutes""").fetchone())
+
+    def refresh(self, *, manual=False, scan=False):
         with self.lock:
             cfg = settings(self.storage)
             connected = cfg.get("navidrome_api", False)
@@ -208,22 +287,21 @@ class Imports:
             if not connected:
                 if not manual:
                     return
-                metadata = {}
+                directory = None
+                tracks = library.index(self.storage, cfg)
             else:
-                file = local_path(self.storage.config_file.with_name("navidrome.jsonl"))
-                stat = file.stat()
-                stamp = (stat.st_mtime_ns, stat.st_size, cfg["navidrome"], cfg["comp_folder"])
-                if not manual and self.stamp == stamp and self.context.require().catalog.navidrome_directory:
-                    return
-                metadata = {}
-            if connected and self.context.require().catalog.music != Path(cfg["music"]):
-                raise ValueError("The Navidrome mapping must match the WebGUI music folder")
-            tracks = library.index(self.storage, cfg, projection=metadata if connected else None)
-            if connected and (file.stat().st_mtime_ns, file.stat().st_size) != stamp[:2]:
-                raise ValueError("Navidrome export changed while reading")
-            directory = Directory(cfg, metadata, tracks) if connected else None
-            if not manual and not directory:
-                return
+                catalog = self.context.require().catalog
+                if catalog.music != Path(cfg["music"]):
+                    raise ValueError("The Navidrome mapping must match the WebGUI music folder")
+                if self.storage.root.is_relative_to(catalog.music) or catalog.music.is_relative_to(self.storage.root):
+                    raise ValueError("Keep music and setup directories separate")
+                api = Navidrome(catalog, cfg)
+                if scan:
+                    api.scan(self.stop)
+                metadata, tracks = api.read(self.stop)
+                directory = Directory(cfg, metadata, tracks)
+                if self.stop.is_set() or catalog is not self.context.require().catalog:
+                    raise ValueError("Workspace changed during import")
             with database.connect(self.storage) as db:
                 database.assert_owner(db, cfg["installation"])
                 if directory:
@@ -231,19 +309,21 @@ class Imports:
                 else:
                     database.refresh(db, tracks)
             if directory:
-                catalog = self.context.require().catalog
-                catalog.appearance_cache.clear()
-                catalog.metadata_cache.clear()
-                catalog.portrait_cache.clear()
-                catalog.navidrome_directory = directory
-                self.stamp = stamp
-                self.message = f"Navidrome · {len(tracks)} tracks · {directory.updated}"
+                self._install(catalog, directory, len(tracks))
             return len(tracks)
 
     def run(self):
+        try:
+            self.restore()
+        except Exception as exc:
+            self.message = f"Navidrome directory unavailable ({type(exc).__name__})"
         while not self.stop.is_set():
+            self.wake.clear()
             try:
-                self.refresh()
+                due = self.claim_scan()
+                if due or self.context.require().catalog.navidrome_directory is None:
+                    self.refresh(scan=due)
             except Exception as exc:
                 self.message = f"Navidrome import deferred ({type(exc).__name__}). Previous data retained."
-            self.stop.wait(60)
+                logging.getLogger(__name__).warning(self.message)
+            self.wake.wait(60)

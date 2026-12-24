@@ -2529,19 +2529,19 @@ class Catalog:
         except (OSError, ValueError, TypeError):
             return {}
 
+    def _navidrome_cover_response(self, credential, cover_id, size):
+        base = str(credential["server_url"]).strip().rstrip("/")
+        params = {**self._navidrome_auth_query(credential), "id": str(cover_id).strip()}
+        if size:
+            params["size"] = str(size)
+        return requests.get(base + "/rest/getCoverArt.view", params=params, timeout=10, allow_redirects=False)
+
     def _cache_shared_navidrome_thumbnail(self, credential, remote_artist, size):
         path = self._shared_navidrome_path(credential, remote_artist, size)
         if path is None:
             return None
         def download():
-            base = str(credential["server_url"]).strip().rstrip("/")
-            params = {**self._navidrome_auth_query(credential), "id": str(remote_artist["coverArt"]).strip()}
-            if size:
-                params["size"] = str(size)
-            return requests.get(
-                base + "/rest/getCoverArt.view", params=params,
-                timeout=10, allow_redirects=False,
-            )
+            return self._navidrome_cover_response(credential, remote_artist["coverArt"], size)
         return self._publish_navidrome_thumbnail(path, download)
 
     def _cache_navidrome_image_url(self, url, size):
@@ -5645,9 +5645,10 @@ class Catalog:
             result.pop("reason", None)
         if (allow_navidrome or not credential_path.is_file()) and not str(result.get("biography") or "").strip():
             try:
+                query = self.artist_query(artist_id)
                 profile = discover_artist_profile(
-                    str(artist["name"]),
-                    str(artist["mbid"]),
+                    query["search_name"],
+                    query["search_mbid"],
                     self.credentials,
                 )
             except (OSError, ValueError, KeyError, TypeError, requests.RequestException):
@@ -5709,19 +5710,98 @@ class Catalog:
             similar=entries, genres=result.get("genres", []), top_songs=top_songs,
         )
 
+    def artist_query(self, artist_id, changes=None):
+        """User search terms never replace the library identity used for artwork writes."""
+        with closing(self.connect()) as db, db:
+            artist, _ = self._artist_identity_rows(db, artist_id, require_eligible=True)
+            key = artist["artist_key"]
+            name = artist["artist_name"]
+            mbid = valid_mbid(artist["musicbrainz_artistid"]) or ""
+            if not mbid and key.startswith("mbid:"):
+                mbid = valid_mbid(key[5:]) or ""
+            profile = db.execute(
+                "SELECT biography,musicbrainz_artistid FROM artist_profiles WHERE artist_key=?", (key,)
+            ).fetchone()
+            if not mbid and profile:
+                mbid = valid_mbid(profile["musicbrainz_artistid"]) or ""
+            if changes is not None:
+                if changes.get("reset") is True:
+                    db.execute("DELETE FROM artist_search_queries WHERE artist_key=?", (key,))
+                else:
+                    term, value = changes.get("search_name"), changes.get("search_mbid")
+                    if (not isinstance(term, str) or not term.strip() or len(term) > 300 or
+                            not term.isprintable() or not isinstance(value, str)):
+                        raise ValueError("Enter a valid artist name and optional MusicBrainz Artist ID")
+                    value = value.strip()
+                    if value and not valid_mbid(value):
+                        raise ValueError("Enter a MusicBrainz artist ID or artist link")
+                    db.execute("""INSERT INTO artist_search_queries(artist_key,search_name,search_mbid)
+                        VALUES(?,?,?) ON CONFLICT(artist_key) DO UPDATE SET
+                        search_name=excluded.search_name, search_mbid=excluded.search_mbid""",
+                        (key, term.strip() if term.strip() != name else None,
+                         value.lower() if value.lower() != mbid else None))
+            query = db.execute("SELECT search_name,search_mbid FROM artist_search_queries WHERE artist_key=?",
+                               (key,)).fetchone()
+        return dict(name=name, mbid=mbid, biography=profile["biography"] if profile else "",
+                    search_name=query["search_name"] if query and query["search_name"] else name,
+                    search_mbid=query["search_mbid"] if query and query["search_mbid"] is not None else mbid)
+
+    def refresh_navidrome_artist(self, artist_id):
+        directory = self.navidrome_directory
+        if directory is None or artist_id not in directory.artists:
+            raise ValueError("Select a connected Navidrome artist")
+        credential = self._read_thumbnail_credential()
+        try:
+            remote = self._navidrome_call(credential, "getArtist", {"id": artist_id})["artist"]
+            if remote.get("id") != artist_id or not str(remote.get("name") or "").strip():
+                raise ValueError()
+        except (requests.RequestException, KeyError, TypeError, AttributeError, ValueError):
+            raise ValueError("Could not refresh this artist from Navidrome. Check Connections.") from None
+        try:
+            info = self._navidrome_call(credential, "getArtistInfo2",
+                {"id": artist_id, "count": "0", "includeNotPresent": "false"}).get("artistInfo2") or {}
+        except (requests.RequestException, ValueError):
+            info = {}
+        biography = " ".join(unescape(re.sub(r"<[^>]+>", " ", str(info.get("biography") or ""))).split())
+        old = directory.artists[artist_id]
+        mbid = (valid_mbid(remote.get("musicBrainzId")) or valid_mbid(info.get("musicBrainzId"))
+                or valid_mbid(old.get("musicBrainzId")) or "")
+        item = dict(old, name=remote["name"], musicBrainzId=mbid,
+                    sortName=remote.get("sortName", old.get("sortName", "")),
+                    coverArt=remote.get("coverArt", old.get("coverArt", "")))
+        # Fetch fresh pixels only as a selectable candidate. Keep the current
+        # portrait, banner and any in-progress adjustments in place.
+        candidates = []
+        if item["coverArt"]:
+            try:
+                response = self._navidrome_cover_response(credential, item["coverArt"], 0)
+                if response.status_code == 200 and 0 < len(response.content) <= 8 * 1024 * 1024:
+                    candidates = self._artist_candidates([ArtistImage.read("Navidrome portrait", response.content)])
+            except (OSError, ValueError, Image.DecompressionBombError, requests.RequestException):
+                pass
+        with closing(self.connect()) as db, db:
+            db.execute("SELECT pg_advisory_xact_lock(741520205)")
+            if self.navidrome_directory is not directory:
+                raise ValueError("The library changed. Refresh this artist again.")
+            db.execute("""UPDATE artists SET artist_name=?,musicbrainz_artistid=?,navidrome_sort_name=?,
+                          navidrome_cover=? WHERE artist_key=?""",
+                       (item["name"], mbid, item["sortName"], item["coverArt"], artist_id))
+            if biography:
+                self._save_artist_profile(artist_id, dict(lookup_name=item["name"], biography=biography,
+                    musicbrainz_id=mbid, source="Navidrome"), connection=db)
+        directory.artists[artist_id] = item
+        with self.lock:
+            self.metadata_cache.pop(artist_id, None)
+            self.portrait_cache.pop(artist_id, None)
+        return dict(name=item["name"], mbid=mbid, biography=biography, candidates=candidates)
+
     def search_artist(self, artist_id: str) -> dict[str, object]:
         settings = self.artist_art_settings
-        artist = self.artist(artist_id, require_eligible=True)
+        query = self.artist_query(artist_id)
         with closing(self._connect_artist_catalog()) as db:
             artist_row, _aliases = self._artist_identity_rows(db, artist_id, require_eligible=True)
-        artist_mbid = str(artist["mbid"]).strip()
-        if not artist_mbid:
-            # Imported Artists can retain their MBID-backed key with a blank metadata field.
-            prefix, _, value = str(artist_row["artist_key"]).partition(":")
-            if prefix == "mbid":
-                artist_mbid = valid_mbid(value) or ""
         found, warnings = discover_artist_images(
-            str(artist["name"]), artist_mbid, self.credentials, enabled=self.artist_sources,
+            query["search_name"], query["search_mbid"], self.credentials, enabled=self.artist_sources,
         )
         if "navidrome" in self.artist_sources:
             try:
@@ -5729,7 +5809,7 @@ class Catalog:
                     artist_row, ARTIST_SEARCH_NAVIDROME_VARIANT,
                 )
                 if navidrome is None:
-                    remote = self._navidrome_artist(artist_row["artist_key"], artist["name"])
+                    remote = self._navidrome_artist(artist_row["artist_key"], query["search_name"])
                     credential_path = self.credentials / "navidrome.json"
                     if remote is not None and credential_path.is_file():
                         credential = json.loads(credential_path.read_text(encoding="utf-8"))
@@ -5747,6 +5827,12 @@ class Catalog:
         ranked = order_artist_images(
             found, rank=bool(settings["rank_native_resolution"]), group=bool(settings["group_duplicates"]),
         )
+        return {
+            "candidates": self._artist_candidates(ranked), "warnings": warnings,
+            "page_sizes": {"artist": settings["portrait_limit"], "banner": settings["banner_limit"]},
+        }
+
+    def _artist_candidates(self, ranked):
         candidates = []
         for art in ranked:
             image = self.image(art.data)
@@ -5759,7 +5845,4 @@ class Catalog:
                 "bytes": len(data), "digest": sha256(data).hexdigest(),
                 "image": image, "other_sources": sorted(art.providers - {art.source}),
             })
-        return {
-            "candidates": candidates, "warnings": warnings,
-            "page_sizes": {"artist": settings["portrait_limit"], "banner": settings["banner_limit"]},
-        }
+        return candidates

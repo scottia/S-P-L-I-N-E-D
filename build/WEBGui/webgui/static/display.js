@@ -670,7 +670,7 @@ const displayProfiles = (() => {
     $("candidateDock").prepend($("candidateResultControls"));
     $("candidateGrid").before($("selectedArt"));
     place($("sourceArea"), "reviewChoice", "singleAlbumOverviewFacts");
-    place($("candidateActions"), "musicbrainzButton", "uploadArtwork");
+    place($("candidateActions"), "musicbrainzButton", "uploadArtwork", "refreshArtist", "editArtist");
     place($("packageOptions"), "currentRadio", "unknownArtist", "themedPackaging");
     $("currentRadio").textContent = "Current Package";
     $("unknownArtist").textContent = "Unknown Artist";

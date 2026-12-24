@@ -822,3 +822,14 @@ button[aria-disabled=true],button[aria-busy=true]:not(#searchButton,.fallback-la
   .app-header .brand-type img{width:100%}
 }
 @media(prefers-reduced-motion:reduce){.activity-status[data-working=true]:not(.index-progress) .status-progress{animation:none}}
+#workspaceDialog[open]:has(.artist-query) { width:min(640px,96vw); min-width:0; }
+.artist-query { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; width:100%; overflow-wrap:anywhere; }
+.artist-query h3,.artist-query p { margin:0; }
+.artist-query .artist-query-bio { max-height:18vh; overflow:auto; line-height:1.5; }
+.artist-query .setting-field { display:grid; grid-template-columns:1fr; gap:6px; }
+.artist-query .setting-field input { width:100%; min-width:0; min-height:42px; }
+.artist-query-link { color:var(--accent,var(--cyan)); justify-self:start; }
+.artist-query-actions { display:flex; flex-wrap:wrap; gap:8px; justify-content:end; }
+.artist-query-actions button { min-height:42px; }
+.artist-query-actions button:last-child { background:var(--accent,var(--cyan)); color:var(--bg,#16191b); font-weight:700; }
+.artist-query-actions button:first-child { margin-right:auto; }

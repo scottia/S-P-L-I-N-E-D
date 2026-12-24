@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 from mutagen.id3 import APIC, ID3, TPE1, TIT2, TXXX, UFID
@@ -84,38 +84,57 @@ def projection(storage, *, connected=False):
     return export(original, "house", 1, storage.config_file.parent, artists=artists)
 
 
-def connected_categories(root):
+def navidrome_api(test, store, *, categories=False):
+    """Generated library with real relative paths and a separate album owner."""
+    rows = []
+    for key, path, title in [
+        ("Record", "Record", "Same title"),
+        ("Compilations", "Collections/Charts" if categories else "Compilations", "Chart Hits"),
+        ("Sampler", "Collections/Sampler", "Mixed Hits"),
+        ("Film", "Scores/Film", "Cinema Hits"),
+    ][:4 if categories else 2]:
+        rows.append(dict(id=key+"1", libraryId=1, path=path+"/track.mp3", title="Song",
+            albumId=key, album=title, artist="Artist", artistId="A", albumArtistId="Owner",
+            mbzRecordingID=RECORDING, compilation=key in ("Sampler", "Film"),
+            participants={"artist":[{"id":"A"},{"id":"Guest"}],"albumartist":[{"id":"Owner"}]}))
+    artists = [dict(id="A",name="Signal & Noise" if categories else "A",sortName="Noise, Signal",roles=["artist"]),
+               dict(id="Owner",name="Collection",roles=["albumartist"]),
+               dict(id="Guest",name="Guest",roles=["artist"])]
+
+    def call(credential, method, params):
+        if method == "search3":
+            test.assertEqual(params["musicFolderId"], 1)
+            return {"searchResult3":{"artist":artists[params["artistOffset"]:]}}
+        return {"ping":{"type":"navidrome"}, "getScanStatus":{"scanStatus":{"scanning":False, "count":len(rows)}},
+                "startScan":{"scanStatus":{"scanning":False}},
+                "getMusicFolders":{"musicFolders":{"musicFolder":[{"id":1,"name":"Library"}]}}}[method]
+
+    test.enterContext(patch("webgui.catalog.Catalog._read_thumbnail_credential",
+        return_value=dict(server_url="https://fixture.invalid", username="test", password="fixture")))
+    test.enterContext(patch("webgui.catalog.Catalog._navidrome_call", side_effect=call))
+    session = test.enterContext(patch("webgui.navidrome_api.Session")).return_value.__enter__.return_value
+    session.post.return_value = Mock(status_code=200, json=lambda: {"token":"fixture"})
+    def page(url, *, params, **kwargs):
+        test.assertEqual(params["library_id"], 1)
+        start = params["_start"]
+        return Mock(status_code=200, headers={"X-Total-Count":str(len(rows))}, json=lambda: rows[start:start+2])
+    session.get.side_effect = page
+    cfg = store.config_file
+    cfg.write_text(cfg.read_text().replace('navidrome = ""', 'navidrome = "house:1"\nnavidrome_api = true'))
+    return rows
+
+
+def connected_categories(test, root):
     """A soundtrack, a V/A release, and a nested curated folder share credits."""
     music = root / "music"
     fixture(music)
     store = setup(root / "v4_common", music, "Collections/Charts", 64)
-    projection(store, connected=True)
     (music / "Collections").mkdir()
     (music / "Compilations").rename(music / "Collections/Charts")
     for folder in ("Collections/Sampler", "Scores/Film"):
         (music / folder).mkdir(parents=True)
         (music / folder / "track.mp3").write_bytes((music / "Record/track.mp3").read_bytes())
-    source = root / "navidrome.db"
-    with sqlite3.connect(source) as db:
-        db.execute("UPDATE media_file SET path='Collections/Charts/track.mp3',album='Chart Hits' "
-                   "WHERE album_id='Compilations'")
-        for key, folder, title in [("Sampler","Collections/Sampler","Mixed Hits"),
-                                   ("Film","Scores/Film","Cinema Hits")]:
-            db.execute("""INSERT INTO media_file
-                SELECT ?, ?, ?, ?, artist, title, 1, participants, mbz_recording_id,
-                       mbz_album_id, track_number, disc_number, library_id, missing, artist_id,
-                       album_artist_id FROM media_file WHERE album_id='Compilations'""",
-                       (key+"1", folder+"/track.mp3", key, title))
-        db.execute("UPDATE library SET total_songs=4")
-    db.close()
-    export(source, "house", 1, store.config_file.parent, artists={
-        "Owner": dict(name="Collection", roles=["albumartist"]),
-        "A": dict(name="Signal & Noise", roles=["artist"], sortName="Noise, Signal"),
-        "Guest": dict(name="Guest", roles=["artist"]),
-    })
-    cfg = store.config_file
-    cfg.write_text(cfg.read_text().replace('navidrome = ""', 'navidrome = "house:1"\nnavidrome_api = true'))
-    return store
+    return store, navidrome_api(test, store, categories=True)
 
 
 class Installation(unittest.TestCase):
@@ -177,6 +196,13 @@ class Installation(unittest.TestCase):
         items[-1] = items[0]
         with self.assertRaises(ValueError):
             inventory(call, 1, page_size=2)
+
+    def test_offline_export_with_inventory(self):
+        self.assertEqual(projection(self.store, connected=True), 2)
+        metadata = {}
+        cfg = dict(settings(self.store), navidrome="house:1")
+        self.assertEqual(len(library.index(self.store, cfg, projection=metadata)), 2)
+        self.assertEqual(set(metadata["artists"]), {"A", "Guest", "Owner"})
 
     def test_projection(self):
         cfg = settings(self.store)
@@ -302,7 +328,7 @@ class Postgres(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        store = connected_categories(root)
+        store, _ = connected_categories(self, root)
         disposable_postgres(self, store)
         app = create_app(store, token=TOKEN, start_worker=False)
         with TestClient(app) as client:
@@ -358,25 +384,13 @@ class Postgres(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        store = connected_categories(root)
+        store, rows = connected_categories(self, root)
         folder = root / "music/Collections/Sampler"
         cover = folder / "cover.jpg"
         Image.new("RGB", (1800, 1804), "orange").save(cover)
         first, second = folder / "track.mp3", folder / "second.mp3"
         second.write_bytes(first.read_bytes())
-        source = root / "navidrome.db"
-        with sqlite3.connect(source) as db:
-            db.execute("""INSERT INTO media_file
-                SELECT 'Sampler2', 'Collections/Sampler/second.mp3', album_id, album, artist, 'Song 2',
-                       compilation, participants, mbz_recording_id, mbz_album_id, 2, disc_number,
-                       library_id, missing, artist_id, album_artist_id FROM media_file WHERE id='Sampler1'""")
-            db.execute("UPDATE library SET total_songs=5")
-        db.close()
-        export(source, "house", 1, store.config_file.parent, artists={
-            "Owner": dict(name="Collection", roles=["albumartist"]),
-            "A": dict(name="Signal & Noise", roles=["artist"]),
-            "Guest": dict(name="Guest", roles=["artist"]),
-        })
+        rows.append(dict(rows[2], id="Sampler2", path="Collections/Sampler/second.mp3", title="Song 2"))
         disposable_postgres(self, store)
         app = create_app(store, token=TOKEN, start_worker=False)
         with TestClient(app) as client:
@@ -435,7 +449,7 @@ class Postgres(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        store = connected_categories(root)
+        store, _ = connected_categories(self, root)
         disposable_postgres(self, store)
         app = create_app(store, token=TOKEN, start_worker=False)
         with TestClient(app) as client:
@@ -496,6 +510,70 @@ class Postgres(unittest.TestCase):
                 db.execute("UPDATE compilation_track_artwork SET outcome='embedded-unresolved' WHERE track_path=?", (str(path),))
             self.assertEqual(status()["status"], "blue")
 
+    def test_scheduled_scan_and_artist_queries(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        store, rows = connected_categories(self, root)
+        disposable_postgres(self, store)
+        app = create_app(store, token=TOKEN, start_worker=False)
+        with TestClient(app) as client:
+            enroll(client)
+            imports = app.state.context.navidrome_imports
+            catalog = app.state.context.require().catalog
+            self.assertEqual(imports.refresh(manual=True), 4)
+            schedule = "/api/navidrome/schedule"
+            self.assertEqual(client.get(schedule).json(), {"minutes": 0, "available": True})
+            self.assertFalse(imports.claim_scan())
+            self.assertTrue(client.post(schedule, json={"minutes": -1}).is_error)
+            with patch.object(catalog, "_navidrome_call", side_effect=ValueError("offline")):
+                self.assertFalse(client.get(schedule).json()["available"])
+                self.assertTrue(client.post(schedule, json={"minutes": 60}).is_error)
+            self.assertEqual(client.post(schedule, json={"minutes": 60}).json()["minutes"], 60)
+            self.assertTrue(imports.claim_scan())
+            self.assertFalse(imports.claim_scan())
+            rows[0]["title"] = "New tag"
+            imports.refresh(scan=True)
+            self.assertIn("startScan", [call.args[1] for call in catalog._navidrome_call.call_args_list])
+            self.assertEqual(catalog.navidrome_directory.albums["nd:house:1:Record"][1].title, "New tag")
+            self.assertFalse(store.config_file.with_name("navidrome.jsonl").exists())
+            path = root / "music/Record/track.mp3"
+            before = path.read_bytes()
+            art = (path.parent / "cover.png").read_bytes()
+            detail = dict(id="A", name="Signal & Noise", musicBrainzId=ARTIST, coverArt="ar-A")
+            with patch.object(catalog, "_navidrome_call", side_effect=[
+                    {"artist": detail}, {"artistInfo2":{"biography":"<p>From Navidrome</p>"}}]) as calls, \
+                    patch.object(catalog, "_navidrome_cover_response", return_value=Mock(status_code=200, content=art)), \
+                    patch("webgui.catalog.discover_artist_images", side_effect=AssertionError("external search")), \
+                    patch("webgui.catalog.discover_artist_profile", side_effect=AssertionError("external profile")):
+                result = client.post("/api/artist/navidrome", json={"id": "A"})
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(len(result.json()["candidates"]), 1)
+                self.assertEqual([(c.args[1],c.args[2]["id"]) for c in calls.call_args_list],
+                                 [("getArtist","A"), ("getArtistInfo2","A")])
+            query = "/api/artist/query"
+            saved = client.get(query, params={"id":"A"}).json()
+            self.assertEqual(saved["biography"], "From Navidrome")
+            self.assertEqual(saved["mbid"], ARTIST)
+            custom = {"id":"A","search_name":"Different query","search_mbid":RECORDING}
+            self.assertTrue(client.post(query, json=dict(custom, search_mbid="bad")).is_error)
+            self.assertEqual(client.post(query, json=custom).json()["search_name"], "Different query")
+            rows[1]["title"] = "New track"
+            imports.refresh(scan=True)
+            catalog.navidrome_directory = None
+            with patch.object(catalog, "_navidrome_call", side_effect=AssertionError("unexpected network")):
+                self.assertTrue(imports.restore())
+                with patch("webgui.catalog.discover_artist_images", return_value=([], [])) as discover:
+                    self.assertEqual(client.post("/api/search/artist", json={"id":"A"}).status_code, 200)
+                    self.assertEqual(discover.call_args.args[:2], ("Different query", RECORDING))
+            self.assertEqual(catalog.navidrome_directory.artists["A"]["name"], "Signal & Noise")
+            self.assertEqual(client.post(query, json={"id":"A","reset":True}).json()["search_name"], "Signal & Noise")
+            self.assertEqual(client.get(schedule).json()["minutes"], 60)
+            self.assertEqual(client.post(schedule, json={"minutes":0}).json()["minutes"], 0)
+            self.assertFalse(imports.claim_scan())
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual((path.parent / "cover.png").read_bytes(), art)
+
     def test_connected_directory(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -504,9 +582,7 @@ class Postgres(unittest.TestCase):
         fixture(music)
         store = setup(root/"v4_common", music, "Compilations", 64)
         disposable_postgres(self, store)
-        projection(store, connected=True)
-        cfg = store.config_file
-        cfg.write_text(cfg.read_text().replace('navidrome = ""', 'navidrome = "house:1"\nnavidrome_api = true'))
+        rows = navidrome_api(self, store)
         app = create_app(store, token=TOKEN, start_worker=False)
         with TestClient(app) as client:
             enroll(client)
@@ -522,7 +598,7 @@ class Postgres(unittest.TestCase):
                 self.assertEqual(client.get("/tracks").json()[0]["album_key"], "nd:house:1:Record")
             from types import SimpleNamespace
             target = music / "Compilations/track.mp3"
-            found = app.state.context.require()._comp_local_artwork_rows(cfg, {},
+            found = app.state.context.require()._comp_local_artwork_rows(store.config_file, {},
                 SimpleNamespace(path=target, recording_mbid=RECORDING),
                 current_album_path=target.parent, include_artist_albums=True)
             self.assertEqual(found[0].get("kind"), "artist-album-cover")
@@ -532,7 +608,8 @@ class Postgres(unittest.TestCase):
             self.assertEqual(client.get("/api/artists?include_total=true").json()["artist_total"],1)
             self.assertEqual(len(catalog.artist_thumbnails()),1)
             self.assertEqual(app.state.context.require().refresh_index()["artists"], 1)
-            cfg.with_name("navidrome.jsonl").write_text("{}\n")
+            self.assertFalse(store.config_file.with_name("navidrome.jsonl").exists())
+            rows[0]["libraryId"] = 2
             self.assertTrue(client.post("/refresh").is_error)
             self.assertEqual(catalog.artist_list("")[1], 1)
             self.assertEqual(client.get("/tracks").json()[0]["album_key"], "nd:house:1:Record")

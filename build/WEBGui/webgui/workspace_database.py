@@ -243,6 +243,7 @@ class Database:
             "catalog_generations",
             "artist_album_appearances",
             "album_categories",
+            "artist_search_queries",
             "artist_profiles",
             "compilation_track_artwork",
             "compilation_album_progress",
