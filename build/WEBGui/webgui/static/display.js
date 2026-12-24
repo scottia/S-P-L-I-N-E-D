@@ -218,7 +218,7 @@ const displayProfiles = (() => {
     "compReportVisible", "compPreviewMode", "compPendingOnly", "compCollapsed",
     "fallbackReportExpanded", "fallbackHelpExpanded", "artistInfoExpanded",
     "overviewSongsAndGenresVisible", "editorMode", "workspace", "mediaSelected",
-    "artistBatchDefaultId", "fallbackTrackSelection", "mediaExcludedStates",
+    "artistBatchDefaultId", "fallbackTrackSelection", "mediaExcludedStates", "artistLetter",
   ];
   const editFields = [
     "candidates", "selectedCover", "selectedPortrait", "selectedBanner", "reviewCleared",
@@ -534,6 +534,65 @@ const displayProfiles = (() => {
   const hasSide = () => !phone() && (current.width >= (current.id === "ipad11" ? 805 : 890))
     && (task === "artist" || home || (["ipad13", "desktop"].includes(current.id) && current.width >= 1220 && horizontal()));
   const brand = query(".app-header .brand");
+  function setupArtistLetters() {
+    const title = $("libraryListTitle"), dialog = $("artistLetters"), grid = $("letterGrid");
+    let ignoreRelease = false;
+    const open = () => {
+      if (title.disabled || dialog.open) return;
+      const available = new Set();
+      for (const artist of state.artists) {
+        const letter = artistInitial(artist.name);
+        if (!available.has(letter) && libraryArtistMatches(artist, "")) available.add(letter);
+      }
+      for (const button of grid.children) {
+        button.disabled = !!button.value && !available.has(button.value);
+        button.setAttribute("aria-pressed", String(button.value === state.artistLetter));
+      }
+      const anchor = title.getBoundingClientRect();
+      dialog.showModal();
+      dialog.style.left = Math.max(8, Math.min(anchor.left, innerWidth - dialog.offsetWidth - 8)) + "px";
+      dialog.style.top = Math.max(8, Math.min(anchor.bottom, innerHeight - dialog.offsetHeight - 8)) + "px";
+      (grid.querySelector('[aria-pressed="true"]:enabled') || grid.lastElementChild).focus({preventScroll:true});
+    };
+    for (const letter of [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ#", ""]) {
+      const button = node("button", "", letter || "All");
+      button.type = "button";
+      button.value = letter;
+      if (letter === "#") button.setAttribute("aria-label", "Numbers and other initials");
+      button.onclick = () => {
+        state.artistLetter = letter;
+        dialog.close();
+        renderLibrary();
+        sync();
+      };
+      grid.append(button);
+    }
+    dialog.querySelector("header button").onclick = () => dialog.close();
+    // A long press can send its release click to the newly opened dialog.
+    // Accept a fresh tap or keyboard activation, never the opening gesture.
+    dialog.addEventListener("pointerdown", () => { ignoreRelease = false; });
+    dialog.addEventListener("click", event => {
+      if (ignoreRelease && event.detail) { event.preventDefault(); event.stopImmediatePropagation(); }
+      else if (event.target === dialog) dialog.close();
+    }, true);
+    title.onclick = () => { ignoreRelease = false; open(); };
+    // Leave ordinary taps, scrolling and the Artist / Album switch intact.
+    for (const button of [$("artistsTab"), $("searchKind")]) {
+      let timer, held = false;
+      button.addEventListener("pointerdown", event => {
+        held = false;
+        if (title.disabled || !event.isPrimary || event.button !== 0) return;
+        timer = setTimeout(() => { held = true; ignoreRelease = true; open(); }, 500);
+      });
+      for (const type of ["pointerup", "pointercancel", "pointerleave"])
+        button.addEventListener(type, () => clearTimeout(timer));
+      button.addEventListener("contextmenu", event => { if (!title.disabled) event.preventDefault(); });
+      button.addEventListener("click", event => {
+        if (held && event.detail) { event.preventDefault(); event.stopImmediatePropagation(); }
+        held = false;
+      }, true);
+    }
+  }
   function mount() {
     mounted = true;
     shell.append($("taskLayout").content.cloneNode(true));
@@ -553,6 +612,7 @@ const displayProfiles = (() => {
     $("listSearch").prepend(query("#listSearch svg"));
     $("listSearch").append($("searchKind"));
     place($("libraryHead"), query(".library-tabs"));
+    setupArtistLetters();
     $("libraryHead").append($("recents"));
     $("libraryBody").append($("libraryActions"));
     place($("libraryActions"), "settingsButton", "themeButton", "aboutButton", "helpButton");
@@ -574,6 +634,7 @@ const displayProfiles = (() => {
       sync();
     };
     $("searchKind").onclick = () => {
+      if (state.artistLetter) { state.artistLetter = ""; renderLibrary(); }
       const oldSearch = $(albumScope ? "albumSearch" : "artistSearch");
       if (oldSearch.value) {
         oldSearch.value = "";
@@ -767,7 +828,8 @@ const displayProfiles = (() => {
     $("searchKind").hidden = !artists;
     $("searchKind").disabled = false;
     setText($("searchKind"), byAlbum ? "Album ▾" : "Artist ▾");
-    setText($("libraryListTitle"), artists ? "Artists" : state.libraryMode === "fallback" ? "Fallback" : "V/A OST");
+    $("libraryListTitle").disabled = byAlbum;
+    $("libraryListTitle").title = byAlbum ? "" : "Filter artists by first letter";
     $("sortList").hidden = !artists;
     $("albumChildren").hidden = !artists || !state.artist || !!$("albumSearch").value;
     setText($("sortList"), ["Sort  ⇅", "Name  ⇅", "Albums  ⇅"][artistListSort]);
@@ -782,7 +844,7 @@ const displayProfiles = (() => {
     const available = [...recent.values()].reverse().filter(a => albums.some(item => item.id === a.id) ||
       !state.mediaExcludedStates.size && !state.artistQuery && !$("albumSearch").value);
     const tiles = available.length ? available : albums.slice(0,5).map(a => ({...a, artist_name: state.artist?.name}));
-    $("recents").hidden = !artists || !tiles.length || !!state.artistQuery || !!$("albumSearch").value;
+    $("recents").hidden = !artists || !tiles.length || !!state.artistQuery || !!state.artistLetter || !!$("albumSearch").value;
     setText(query("#recents h2"), available.length ? "Recently viewed" : "Albums");
     albumTiles(query("#recents .album-rail"), tiles, true);
     $("overviewRecent").hidden = phone() || !available.length;
@@ -875,7 +937,7 @@ const displayProfiles = (() => {
     const action = stopAction();
     button.disabled = stopping || state.launchStopping;
     button.hidden = !action && !button.disabled;
-    const searching = !!action && !button.disabled && (state.artistArtSearch || findingAlbumArt()
+    const searching = !!action && !button.disabled && (state.artistArtSearch || findingAlbumArt() || compReviewSearching()
       || (activeArtworkDecision()?.search && currentAlbumSearch())
       || state.jobs.some(job => ownsBatch(job) && job.state === "running" &&
         (job.progress?.scan_preview || /^Searching artwork sources/i.test(job.progress?.message || ""))));
@@ -1121,7 +1183,8 @@ const displayProfiles = (() => {
   }).observe($("workspaceDialog"), {attributes: true, attributeFilter: ["open"]});
   window.addEventListener("popstate", () => {
     if (!mounted) return;
-    if ($("filterSheet").open) sheet("");
+    if ($("artistLetters").open) $("artistLetters").close();
+    else if ($("filterSheet").open) sheet("");
     else if ($("workspaceDialog").open) $("closeDialog").click();
     else back();
     if (history.length || queueOpen || activeArtworkDecision() || $("workspaceDialog").open)

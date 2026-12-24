@@ -83,6 +83,7 @@ function processingBlocked(job = processingQueueJob()) {
 }
 
 function processingControlBlocked(control, blocked) {
+  if (control.id === "reportLaunch" && compReviewSearching()) return false;
   if (control.id === "searchButton" && (artistArtworkActive() || findingAlbumArt())) return false;
   if (["writeButton", "upscaleButton"].includes(control.id) && artistArtworkSelection()) return false;
   if (control.textContent === "STOP PROCESS") return false;
@@ -193,6 +194,7 @@ async function runProcessingCommand(message, action) {
 document.addEventListener("click", event => {
   const control = event.target.closest?.("button");
   if (control && control.textContent !== "STOP PROCESS" && !(control.id === "searchButton" && (state.artistArtSearch || findingAlbumArt()))
+      && !(control.id === "reportLaunch" && compReviewSearching())
       && (control.getAttribute("aria-busy") === "true"
     || (control.matches(processingControls) && processingControlBlocked(control, processingBlocked())))) {
     event.preventDefault();
@@ -1077,7 +1079,7 @@ function fallbackCompLaunchTargets(trackKey = "") {
   return compBulkLaunchTargets(state.fallbackTracks)
     .filter(track => !state.fallbackTrackSelection || state.fallbackTrackSelection.has(track.key));
 }
-function artistCompLaunchGroups(target = null) {
+function artistCompLaunchGroups(target = null, pending = null) {
   if (target?.albumId && target?.trackKey) {
     const group = state.compGroups.find(item => item.id === target.albumId);
     const selected = group?.tracks.find(track => track.key === target.trackKey);
@@ -1085,26 +1087,25 @@ function artistCompLaunchGroups(target = null) {
       return [{id: group.id, keys: [selected.key]}];
     return [];
   }
-  const allTracks = state.compGroups.flatMap(group => group.tracks || []);
-  const selected = new Set(compBulkLaunchTargets(allTracks));
+  const selected = new Set(pending ?? compBulkLaunchTargets(state.compGroups.flatMap(group => group.tracks || [])));
   return state.compGroups.map(group => ({
     id: group.id,
     keys: (group.tracks || []).filter(track => selected.has(track)).map(track => track.key),
   })).filter(group => group.keys.length);
 }
-async function launchFallback(signal = null, trackKey = "") {
+async function launchFallback(signal = null, trackKey = "", pending = null) {
   if (!state.album) { setStatus("Select a COMP Album to review"); return; }
   if (state.server?.mode === "read") { setStatus("COMP review requires Write mode"); return; }
-  const targets = fallbackCompLaunchTargets(trackKey);
+  const targets = pending ?? fallbackCompLaunchTargets(trackKey);
   if (!targets.length) { setStatus("No unfinished tracks are ready to review"); return; }
   state.fallbackPreviewMode = false;
   await enqueueComp(state.album.id, targets.map(track => track.key), "", signal);
 };
-async function launchArtistComp(signal = null, target = null) {
+async function launchArtistComp(signal = null, target = null, pending = null) {
   if (!state.artist || !state.compReportVisible) throw new Error("Open this Artist's COMP Report before launching work");
   if (state.server?.mode === "read") { setStatus("COMP review requires Write mode"); return; }
   const artistId = state.artist.id;
-  const groups = artistCompLaunchGroups(target);
+  const groups = artistCompLaunchGroups(target, pending);
   if (!groups.length) { setStatus("No unfinished tracks are ready to review"); return; }
   state.compPreviewMode = false;
   const trackCount = groups.reduce((total, group) => total + group.keys.length, 0);
@@ -1204,7 +1205,7 @@ async function stopCandidateWork(related = null) {
   setProcessingOutcome("Stopped", "Album or COMP processing stopped");
   setStatus("Processing stopped");
 }
-async function activateCandidateWork() {
+async function activateCandidateWork(launch = launchCandidateWork) {
   if (artistArtworkActive()) {
     if (state.artistArtSearch) {
       ++state.searchRequest;
@@ -1245,7 +1246,7 @@ async function activateCandidateWork() {
   renderCandidateLaunchControl(decision);
   try {
     if (compContextActive()) renderCompWorkspace();
-    await launchCandidateWork(controller.signal);
+    await launch(controller.signal);
   } catch (error) {
     if (error?.name !== "AbortError") throw error;
   } finally {
@@ -3932,7 +3933,7 @@ async function openSettings(resetDefault = false) {
     }
     display?.addButton(nav);
     const helpLink = node("a", "settings-help-link", "Settings HELP");
-    helpLink.href = "https://github.com/scottia/S-P-L-I-N-E-D/blob/main/docs/config-v5-reference.md"; helpLink.target = "_blank"; helpLink.rel = "noopener"; nav.append(helpLink);
+    nav.append(externalLink(helpLink, "https://github.com/scottia/S-P-L-I-N-E-D/blob/main/docs/config-v5-reference.md"));
     const advancedButton = node("button", "settings-advanced" + (advanced ? " active" : ""), advanced ? "Advanced ON · All Sections" : "Advanced OFF · All Sections");
     advancedButton.type = "button"; advancedButton.addEventListener("click", () => { applySettingsInputs(draft, bindings, false); advanced = !advanced; renderSection(active, true); }); nav.append(advancedButton);
     if (state.server?.auth_required) {
@@ -4198,7 +4199,7 @@ async function editCredentials(provider) {
   if (provider==='musicbrainz') actionButton('Authorize MusicBrainz',async()=>{
     const flow=await post('/api/credentials/musicbrainz/authorize');
     const area=dialog('Authorize MusicBrainz');
-    const link=node('a','guide-link','Open MusicBrainz authorization');link.href=flow.url;link.target='_blank';link.rel='noopener';area.append(link);
+    area.append(externalLink(node("a", "guide-link", "Open MusicBrainz authorization"), flow.url));
     area.append(node('p','','Approve in MusicBrainz, then paste its authorization code below.'));
     const code=field(area,'Authorization code');
     actionButton('Complete authorization',async()=>{await post('/api/credentials/musicbrainz/complete',{code:code.value,state:flow.state});setStatus('MusicBrainz authorization saved');await editCredentials(provider);});
@@ -4575,14 +4576,13 @@ async function editArtistQuery() {
   const mbid = field(panel, "MusicBrainz Artist ID", info.search_mbid);
   mbid.placeholder = "Paste an artist ID or MusicBrainz artist link";
   const link = node("a", "artist-query-link", "Open MusicBrainz artist");
-  link.target = "_blank"; link.rel = "noopener noreferrer";
   const updateLink = () => {
     const value = mbid.value.trim();
     const match = value.match(/^(?:https?:\/\/(?:www\.)?musicbrainz\.org\/artist\/)?([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})\/?(?:[?#].*)?$/i);
     if (match && value.includes("/")) mbid.value = match[1];
     mbid.setCustomValidity(value && !match ? "Use a MusicBrainz artist ID or artist link." : "");
     link.textContent = match ? "Open MusicBrainz artist ↗" : "Find artist on MusicBrainz ↗";
-    link.href = "https://musicbrainz.org/" + (match ? "artist/" + match[1] : "search?type=artist&query=" + encodeURIComponent(name.value.trim()));
+    externalLink(link, "https://musicbrainz.org/" + (match ? "artist/" + match[1] : "search?type=artist&query=" + encodeURIComponent(name.value.trim())));
   };
   name.addEventListener("input", updateLink);
   mbid.addEventListener("input", updateLink);

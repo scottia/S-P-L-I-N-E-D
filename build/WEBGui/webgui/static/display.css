@@ -440,13 +440,15 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   }
   &[data-theme=light] .workspace .display-nav #navRight #displayStop { color:#ae2334; }
   & .workspace .display-nav #navRight #displayStop.searching-art,
+  & .workspace #taskReport #reportActions #reportLaunch.searching-art,
   & .workspace #taskEditor #taskChoices #candidateActions #searchButton.searching-art {
     color:#ffad58; border-radius:12px; font-weight:700; padding-inline:12px;
     @media (prefers-reduced-motion:no-preference) { animation:searching-art 1.4s ease-in-out infinite; }
   }
   &[data-theme=light] .workspace .display-nav #navRight #displayStop.searching-art,
+  &[data-theme=light] .workspace #taskReport #reportActions #reportLaunch.searching-art,
   &[data-theme=light] .workspace #taskEditor #taskChoices #candidateActions #searchButton.searching-art { color:#984400; }
-  & .workspace :is(.display-nav #navRight #displayStop,#taskEditor #taskChoices #candidateActions #searchButton.searching-art) {
+  & .workspace :is(.display-nav #navRight #displayStop,#taskReport #reportActions #reportLaunch.searching-art,#taskEditor #taskChoices #candidateActions #searchButton.searching-art) {
     background:color-mix(in srgb,currentColor 13%,var(--studio));
     border:1px solid color-mix(in srgb,currentColor 56%,transparent);
   }
@@ -512,7 +514,24 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   }
   & #artistCount { color:var(--sub); font-size:13px; }
   & .workspace #sortList { margin-left:auto; }
-  & #libraryListTitle { font-size:21px; letter-spacing:-.035em; }
+  & .workspace #libraryBody .library-list-header #libraryListTitle {
+    font-size:19px; font-weight:700; letter-spacing:-.035em; color:var(--ink); white-space:nowrap;
+    &:disabled { cursor:default; opacity:1; }
+    &:enabled::after { content:" ▾"; font-size:12px; color:var(--accent); }
+  }
+  & :is(#artistsTab,#searchKind) { -webkit-touch-callout:none; user-select:none; }
+  & .workspace #artistLetters {
+    position:fixed; margin:0; inset:auto; width:min(360px,100vw - 16px); max-height:calc(100dvh - 16px);
+    background:var(--surface); color:var(--ink); padding:12px; border:1px solid var(--hair); border-radius:18px;
+    box-shadow:0 12px 38px #0006;
+    &::backdrop { background:#0005; }
+    & header { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; }
+    & header button { background:transparent; font-size:22px; }
+    & #letterGrid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:4px; }
+    & button { border:0; border-radius:9px; color:var(--ink); background:var(--soft); min-height:44px; min-width:0; padding:0; font-weight:650; }
+    & button[aria-pressed=true] { background:var(--accent); color:#10161a; }
+    & button:disabled { opacity:.35; cursor:default; }
+  }
   & .workspace #artistList {
     --artist-row-height:69px;
     max-height:none;
@@ -715,7 +734,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #navLeft #displayQueue { margin-left:6px; }
   & #bannerBiography { cursor:pointer; }
   & #taskOverview #artistActions #similarArtists {
-    display:flex; align-items:center; justify-content:flex-start; gap:8px; padding:0; margin:0;
+    display:flex; align-items:center; justify-content:flex-start; gap:8px; padding:5px 4px; margin:-5px -4px;
     flex:1; min-width:0; overflow:auto; scrollbar-width:none;
   }
   & #artistActions #similarArtists .similar-card {
@@ -725,15 +744,24 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #artistActions #similarArtists .similar-avatar { border-radius:50%; width:44px; height:44px; object-fit:cover; }
   /* Keep grayscale inside each inactive circle, without nested filter
      layers moving independently of the scrolling strip in WebKit. */
-  & #artistActions #similarArtists .similar-card:disabled {
-    border-radius:50%; background:#555; isolation:isolate; opacity:.64;
+  & #artistActions #similarArtists .similar-card.outside-library {
+    border-radius:50%; background:#555; isolation:isolate;
   }
-  & #artistActions #similarArtists .similar-card:disabled .similar-avatar {
-    filter:none; mix-blend-mode:luminosity;
+  & #artistActions #similarArtists .similar-card.outside-library .similar-avatar {
+    filter:none; mix-blend-mode:luminosity; opacity:.64;
   }
   & #artistActions #similarArtists .similar-status { position:absolute; inset:auto 1px 1px auto; background:var(--green);
     width:11px; height:11px; border:2px solid var(--studio); border-radius:50%; font-size:0; }
   & #artistActions :is(.similar-name,.similar-unavailable), & #artistActions #similarArtists:not(:has(button)) { display:none; }
+  & #artistActions #similarArtists .similar-card[aria-expanded=true] {
+    contain:none; overflow:visible; z-index:2;
+    & .similar-avatar { transform:scale(1.18); }
+    & .similar-name {
+      display:block; position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:1;
+      width:max-content; box-sizing:border-box; background:#15161a; color:#fff; border:1px solid #fff;
+      padding:4px 9px; border-radius:99px; font:600 13px/1.15 var(--face); text-shadow:none;
+    }
+  }
   & #taskOverview .hero-lower { order:-1; padding:0 var(--pad); }
   & #taskOverview #hero .hero-lower {
     position:relative; isolation:isolate;

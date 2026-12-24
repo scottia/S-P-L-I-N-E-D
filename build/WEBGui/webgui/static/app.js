@@ -95,7 +95,7 @@ const state = {
   sourceOrder: [],
   sourcePolicies: {}, artistSourceEnabled: [],
   sourceCounts: {artist: {}, cover: {}},
-  libraryLoading: false, libraryReady: false, artistMetadataRequest: 0, artistQuery: "",
+  libraryLoading: false, libraryReady: false, artistMetadataRequest: 0, artistQuery: "", artistLetter: "",
   artistProjectionRetry: 0,
   activeActionId: "", artistInfoExpanded: false, overviewSongsAndGenresVisible: true,
   statusRevision: 0, statusType: "ready",
@@ -267,6 +267,27 @@ function node(tag, className = "", text) {
   if (className) element.className = className;
   if (text !== undefined) element.textContent = text;
   return element;
+}
+function openExternalPage(url) {
+  // A Home Screen WebGUI on iOS normally opens HTTPS in its embedded viewer.
+  // Request Safari only there. Keep real HTTPS hrefs available for copying.
+  const safari = navigator.standalone === true && url.startsWith("https://");
+  window.open(safari ? "x-safari-" + url : url, "_blank", "noopener,noreferrer");
+}
+function externalLink(link, url) {
+  link.target = "_blank";
+  link.rel = "external noopener noreferrer";
+  if (!/^https?:\/\//i.test(url)) {
+    link.removeAttribute("href");
+    return link;
+  }
+  link.href = url;
+  if (navigator.standalone === true) link.onclick = event => {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    openExternalPage(link.href);
+  };
+  return link;
 }
 function imageSource(src) {
   const dynamic = typeof src === "string" && src.startsWith("/api/image/");
@@ -712,7 +733,7 @@ function selectLibraryMedia(mode) {
   const albums = state.libraryMode === "artists"
     ? artist ? artist.albums : state.albumLibraryMatches
     : state.albumsIndex.filter(album => !state.libraryCategory || album.library_group === state.libraryCategory);
-  if (filtered && artist && (!mediaMatches(artist, "artist")
+  if (filtered && artist && (!libraryArtistMatches(artist)
       || $("artistSearch").value.trim() && !state.artists.some(row => row.id === artist.id))) return 0;
   for (const album of albums) {
     const selectable = artistAlbumReprocessable(album) || artist && artistAlbumBatchEligible(album);
@@ -904,7 +925,8 @@ function editableArtworkSource() {
 
 function renderLibrary() {
   const toggle = document.activeElement?.closest(".fallback-album-toggle");
-  renderWithScrollMemory(["artistList"], state.libraryLoading ? "" : state.libraryMode, renderLibraryContents);
+  const context = state.libraryMode === "artists" && state.artistLetter ? "artists:" + state.artistLetter : state.libraryMode;
+  renderWithScrollMemory(["artistList"], state.libraryLoading ? "" : context, renderLibraryContents);
   if (toggle && !toggle.isConnected) focusFallbackAlbumToggle(toggle.dataset.albumId);
 }
 
@@ -1095,14 +1117,26 @@ function renderArtistRows(list, artists, portraits) {
   list.append(fragment);
 }
 
+function artistInitial(name) {
+  const first = name.normalize("NFKD").replace(/^[^\p{L}\p{N}]+/u, "").charAt(0).toUpperCase();
+  return /^[A-Z]$/.test(first) ? first : "#";
+}
+
+// The published artist list already includes text search. Both the picker
+// and its results use the same live Media Filter, including restored locks.
+function libraryArtistMatches(artist, letter = state.artistLetter) {
+  return (!letter || artistInitial(artist.name) === letter) &&
+    (!state.mediaExcludedStates.size || mediaMatches(artist, "artist"));
+}
+
 function renderLibraryContents() {
   $("artistsTab").classList.toggle("active", state.libraryMode === "artists");
   $("albumsTab").classList.toggle("active", state.libraryMode === "albums");
   $("fallbackTab").classList.toggle("active", state.libraryMode === "fallback");
   const isArtistView = state.libraryMode === "artists";
   const albumQuery = isArtistView ? $("albumSearch").value.trim() : "";
-  const inventoryLabel = state.libraryMode === "fallback" ? "Fallback Albums Count:"
-    : state.libraryMode === "albums" ? "V/A OST Albums Count:" : "Artists Albums Count:";
+  const inventoryLabel = state.libraryMode === "fallback" ? "Fallback"
+    : state.libraryMode === "albums" ? "V/A OST" : state.artistLetter ? "Artists · " + state.artistLetter : "Artists";
   const inventoryCount = isArtistView ? (state.artistTotal ?? "…") : state.albumsIndex.length;
   $("libraryListTitle").textContent = inventoryLabel;
   $("artistCount").hidden = false;
@@ -1145,11 +1179,12 @@ function renderLibraryContents() {
     }
     // The catalog matches the complete local alias vocabulary. Keep its last
     // published results visible while a new typed query is pending.
-    const visibleArtists = state.mediaExcludedStates.size
-      ? state.artists.filter(artist => mediaMatches(artist, "artist"))
-      : state.artists.slice();
+    const visibleArtists = state.artists.filter(artist => libraryArtistMatches(artist));
+    if (state.artistLetter || state.mediaExcludedStates.size) {
+      $("artistCount").textContent = String(visibleArtists.length);
+    }
     if (!visibleArtists.length) {
-      list.append(node("p", "empty-copy", state.artists.length
+      list.append(node("p", "empty-copy", state.artistLetter ? "No artists in this section." : state.artists.length
         ? "No Artists match the Media Filter." : "No Artists match this search."));
     } else renderArtistRows(list, visibleArtists, portraits);
   } else {
@@ -1307,7 +1342,7 @@ function refreshLibraryArtistRow(artistId, {statusOnly = false} = {}) {
   const row = libraryArtistRow(artistId);
   // An artist outside the viewport may still be in the filtered list.
   const included = !!row || !!artistWindow?.artists.includes(artist);
-  if (statusOnly && included !== mediaMatches(artist, "artist")) {
+  if (statusOnly && included !== libraryArtistMatches(artist)) {
     renderLibrary();
     return true;
   }
@@ -1373,7 +1408,10 @@ function mediaFilterProjection(settings = activeMediaClassification()) {
     }
     for (const track of tracks.values()) count(compFileListName(track, settings).key);
   } else if (byArtist && !byAlbum) {
-    for (const item of state.artists) count(artistDisplayNameRule(item, settings).key);
+    for (const item of state.artists) {
+      if (!state.artistLetter || artistInitial(item.name) === state.artistLetter)
+        count(artistDisplayNameRule(item, settings).key);
+    }
   } else {
     for (const album of albums) count(albumFileListName(album, null, settings).key);
   }
@@ -2241,27 +2279,78 @@ function albumGridArtwork(grid) {
   }
   return new Map([...recentOverviewArtwork, ...current]);
 }
+let namedSimilarArtist = null;
+let similarNameTimer;
+function hideSimilarName() {
+  clearTimeout(similarNameTimer);
+  namedSimilarArtist?.setAttribute("aria-expanded", "false");
+  namedSimilarArtist = null;
+}
+function showSimilarName(card, localId) {
+  if (namedSimilarArtist === card && localId) {
+    hideSimilarName();
+    void chooseArtist(localId);
+    return;
+  }
+  hideSimilarName();
+  namedSimilarArtist = card;
+  card.setAttribute("aria-expanded", "true");
+  // Keep the entire name inside the horizontally scrolling strip at either edge.
+  const strip = card.parentElement.getBoundingClientRect();
+  const label = card.querySelector(".similar-name");
+  label.style.maxWidth = strip.width + "px";
+  label.style.marginLeft = "0";
+  const box = label.getBoundingClientRect();
+  label.style.marginLeft = (Math.max(0, strip.left - box.left) - Math.max(0, box.right - strip.right)) + "px";
+  similarNameTimer = setTimeout(hideSimilarName, 3500);
+}
+document.addEventListener("pointerdown", event => {
+  if (namedSimilarArtist && !namedSimilarArtist.contains(event.target)) hideSimilarName();
+}, true);
+document.addEventListener("keydown", event => { if (event.key === "Escape") hideSimilarName(); });
+$("similarArtists").addEventListener("scroll", hideSimilarName, {passive: true});
+
 function renderSimilarArtists(artist, metadata) {
   const row = $("similarArtists");
   const artistId = artist?.id || "";
   if (row.dataset.similarOwner !== artistId) {
+    hideSimilarName();
     clear(row);
     row.dataset.similarOwner = artistId;
     row.scrollLeft = 0;
   }
   const recommendations = artist && Array.isArray(metadata?.similar) ? metadata.similar : [];
-  let count = 0;
+  const nameKey = name => String(name || "").normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+  const byIdentity = new Map();
+  const entries = [];
   for (const recommendation of recommendations) {
     const item = typeof recommendation === "string" ? {name: recommendation} : recommendation;
     const name = String(item?.name || "").trim();
-    if (!name) continue;
+    if (!name || nameKey(name) === nameKey(artist.name)) continue;
     const local = state.artists.find(entry => item.local_id ? entry.id === item.local_id
       : (item.identity && (entry.identity === item.identity || entry.identity_aliases?.includes(item.identity)))
         || entry.name.toLocaleLowerCase() === name.toLocaleLowerCase());
     const localId = item.local_id || local?.id;
+    if (localId === artistId) continue;
+    const keys = ["name:" + nameKey(name)];
+    if (localId) keys.push("local:" + localId);
+    if (item.identity) keys.push("identity:" + item.identity);
+    if (item.provider_id && !["-1", "0"].includes(String(item.provider_id))) keys.push("provider:" + item.provider_id);
+    let entry = keys.map(key => byIdentity.get(key)).find(Boolean);
+    if (!entry) {
+      entry = {name, local, localId, images: []};
+      entries.push(entry);
+    } else {
+      if (localId && !entry.localId) Object.assign(entry, {localId, local, name});
+    }
+    entry.images.push(item.image, item.image_fallback);
+    for (const key of keys) byIdentity.set(key, entry);
+  }
+  let count = 0;
+  for (const {name, local, localId, images} of entries) {
     // A freshly written portrait has a versioned URL. Prefer it over the
     // generic thumbnail URL in a previously loaded recommendation.
-    const sources = [...new Set([local?.portrait, item.image, item.image_fallback].filter(Boolean).map(imageSource))];
+    const sources = [...new Set([local?.portrait, ...images].filter(Boolean).map(imageSource))];
     const key = JSON.stringify([name, localId, sources]);
     const previous = row.children[count++];
     // Retry failed images on fresh metadata, not on every UI repaint.
@@ -2270,14 +2359,15 @@ function renderSimilarArtists(artist, metadata) {
     const card = node("button", "similar-card");
     card.similarKey = key;
     card.type = "button";
-    card.disabled = !localId;
-    card.title = localId ? "Open " + name : name + " is not in the indexed library";
-    card.setAttribute("aria-label", card.title);
+    card.classList.toggle("outside-library", !localId);
+    card.setAttribute("aria-expanded", "false");
+    card.setAttribute("aria-label", localId ? name + " · Show name, then tap again to open" : name + " · Outside library");
+    card.addEventListener("click", () => showSimilarName(card, localId));
+    card.addEventListener("blur", hideSimilarName);
     const initial = node("span", "similar-avatar", name.slice(0, 1).toUpperCase());
     card.append(initial, node("span", "similar-name", name));
     if (localId) {
       card.append(node("span", "similar-status", "●"));
-      card.addEventListener("click", () => chooseArtist(localId));
     }
     if (previous) previous.replaceWith(card);
     else row.append(card);
@@ -2299,6 +2389,7 @@ function renderSimilarArtists(artist, metadata) {
     }
   }
   while (row.childElementCount > count) row.lastElementChild.remove();
+  if (namedSimilarArtist && !row.contains(namedSimilarArtist)) hideSimilarName();
   if (artist && !metadata)
     row.append(node("p", "similar-unavailable loading", "Loading genuine Similar Artists…"));
   if (artist && metadata && !count)
@@ -2352,7 +2443,7 @@ function renderHeroContents() {
   const artistMbid = String(artist?.mbid || "").trim();
   const artistMbidLink = $("artistInfoMbid");
   artistMbidLink.textContent = artistMbid || "Not indexed";
-  if (artistMbid) artistMbidLink.href = "https://musicbrainz.org/artist/" + encodeURIComponent(artistMbid);
+  if (artistMbid) externalLink(artistMbidLink, "https://musicbrainz.org/artist/" + encodeURIComponent(artistMbid));
   else artistMbidLink.removeAttribute("href");
   $("artistInfoGenres").textContent = artistGenres.slice(0, 6).join(" · ") || "Not available";
   $("artistInfoRoles").textContent = artist?.roles?.join(", ") || "Primary Artist";
@@ -2565,7 +2656,7 @@ function renderFallbackOverview() {
   $("topSongs").textContent = "";
 }
 
-async function probeFallbackStatuses() {
+async function probeFallbackStatuses({onOpen = false} = {}) {
   const request = ++state.fallbackStatusRequest, albumId = state.album?.id;
   const targets = state.fallbackTracks;
   if (!albumId || state.editorMode !== "fallback") return;
@@ -2592,6 +2683,7 @@ async function probeFallbackStatuses() {
   const failures = targets.filter(track => track.checkError).length;
   const validated = targets.filter(compTrackVerified).length;
   setStatus(`COMP report ready · ${state.fallbackTracks.length} tracks · ${validated} verified${failures ? ` · ${failures} retry needed` : ""}`, failures ? "error" : "ready");
+  if (onOpen) startPendingCompReview();
 }
 
 async function saveCompArtwork(targets, artistId) {
@@ -2628,6 +2720,26 @@ async function saveCompArtwork(targets, artistId) {
 function renderArtistCompReport() {
   if (state.editorMode === "artist" && state.compReportVisible) renderCompWorkspace();
   else $("fallbackReport").hidden = true;
+}
+
+function compReviewSearching() {
+  if (!compContextActive() || state.launchStopping || state.queuedDecision) return false;
+  const jobs = activeLaunchJobs().filter(job => job.kind === "comp");
+  return state.launchActive || (jobs.length > 0 && !jobs.some(job => job.state === "waiting"));
+}
+
+function startPendingCompReview() {
+  if (state.server?.mode !== "write" || compReviewLocked() || processingBlocked() ||
+      state.queuedDecision || state.compTrack || state.fallbackTrack || $("workspaceDialog").open) return;
+  const {tracks, remaining} = compReportProgress(compReportGroups());
+  if (!remaining || tracks.some(track => track.checking)) return;
+  const artist = state.compReportVisible;
+  const pending = (artist ? compBulkLaunchTargets(tracks) : fallbackCompLaunchTargets()).filter(track =>
+    track.status === "blue" && !track.completed && !track.skipped && !track.saveError && !track.save_existing_sha256);
+  if (!pending.length) return;
+  // Keep Save COMP and thumbnail repair separate from automatic discovery.
+  runAction(() => activateCandidateWork(signal => artist
+    ? launchArtistComp(signal, null, pending) : launchFallback(signal, "", pending)));
 }
 
 function compTrackVerified(track) {
@@ -2818,9 +2930,14 @@ function renderCompWorkspace() {
     () => runAction(() => runProcessingCommand("Repairing COMP thumbnails…", artist ? repairArtistComp : repairFallback)));
   action("reportSave", `Save COMP (${targets.length})`, writable && !busy && !checking && targets.length,
     () => saveCompArtwork(targets, artistId));
-  action("reportLaunch", "Review remaining", writable && !busy && !checking && pending.length,
-    () => runAction(activateCandidateWork));
-  $("reportLaunch").title = `Review ${pending.length} unfinished tracks in sequence`;
+  const searching = compReviewSearching();
+  const launch = $("reportLaunch");
+  action("reportLaunch", searching ? "Searching Art" : "Launch Review",
+    searching || (writable && !busy && !checking && remaining && pending.length),
+    () => runAction(searching ? stopCandidateWork : activateCandidateWork));
+  launch.classList.toggle("searching-art", searching);
+  launch.disabled = busy && !searching;
+  launch.title = searching ? "Stop COMP artwork search" : `Review ${pending.length} unfinished tracks in sequence`;
   const failure = t => t?.saveError || t?.checkError || t?.repairError;
   const issue = failure(selected?.track) ? selected.track : tracks.find(failure);
   const failed = issue ? compTrackTitle(issue) + " · " + failure(issue) : "";
@@ -2925,7 +3042,7 @@ async function openArtistCompReport(albumId = "") {
       viewport.scrollTop = albumId && target ? target.offsetTop : 0;
     }));
     setStatus(`COMP report loaded · ${state.compGroups.length} albums · checking thumbnails`, "busy");
-    probeArtistCompStatuses();
+    probeArtistCompStatuses({onOpen: true});
   } catch (error) {
     if (request === state.compReportRequest) { state.compReportLoading = false; setStatus(error.message, "error"); renderHero(); }
   } finally {
@@ -2933,7 +3050,7 @@ async function openArtistCompReport(albumId = "") {
   }
 }
 
-async function probeArtistCompStatuses({overview = false} = {}) {
+async function probeArtistCompStatuses({overview = false, onOpen = false} = {}) {
   const groups = state.compGroups, artistId = state.artist?.id;
   const selection = state.selectionRequest, report = state.compReportRequest;
   const entry = artistCompReportCache;
@@ -2981,6 +3098,7 @@ async function probeArtistCompStatuses({overview = false} = {}) {
   const failures = tracks.filter(track => track.checkError).length;
   const validated = tracks.filter(compTrackVerified).length;
   setStatus(`COMP report ready · ${groups.length} albums · ${validated} verified${failures ? ` · ${failures} retry needed` : ""}`, failures ? "error" : "ready");
+  if (onOpen) startPendingCompReview();
 }
 
 async function selectArtistCompTrack(albumId, key, autoLaunch = true) {
@@ -3272,9 +3390,9 @@ function renderMusicBrainzWorkspace() {
   if (comp) copy.append(node("strong", "", decision.context?.local_first ? "Library matches" : "Artwork sources"));
   else copy.append(node("span", "musicbrainz-kicker", "MusicBrainz"), node("h2", "", `${directAlbum ? "ALBUM" : "TRACK"}  ${trackArtist} — ${trackTitle}`));
   const artistId = String(identity.focused_artist_mbid || authority.artist_mbids || "").split(/[;,]/)[0].trim();
-  const info = node("a", "musicbrainz-info-link", "MB INFO"); info.target = "_blank"; info.rel = "noopener";
-  info.href = artistId ? "https://musicbrainz.org/artist/" + encodeURIComponent(artistId)
-    : "https://musicbrainz.org/search?query=" + encodeURIComponent(trackArtist) + "&type=artist&method=indexed";
+  const info = externalLink(node("a", "musicbrainz-info-link", "MB INFO"),
+    artistId ? "https://musicbrainz.org/artist/" + encodeURIComponent(artistId)
+    : "https://musicbrainz.org/search?query=" + encodeURIComponent(trackArtist) + "&type=artist&method=indexed");
   heading.append(copy, info); host.append(heading);
   const statusClass = identity.status === "valid" ? " valid" : identity.status === "failed" ? " failed" : " warning";
   const identityBand = node("div", "musicbrainz-identity" + statusClass);
@@ -3440,7 +3558,7 @@ function renderMusicBrainzWorkspace() {
           candidates.addEventListener("click", () => runAction(() => submitQueuedDecision(resultIndex + 1)));
           rowActions.append(candidates);
           if (option.musicbrainz_url) {
-            const open = node("a", "", "Open MB Page"); open.href = option.musicbrainz_url; open.target = "_blank"; open.rel = "noopener"; rowActions.append(open);
+            rowActions.append(externalLink(node("a", "", "Open MB Page"), option.musicbrainz_url));
           }
           const rowBack = node("button", "", "Back to Candidates"); rowBack.type = "button"; rowBack.disabled = decision.context?.can_back === false;
           rowBack.addEventListener("click", () => runAction(() => submitQueuedDecision("__manual_candidates__")));
@@ -3491,7 +3609,7 @@ function renderMusicBrainzWorkspace() {
     actions.append(download);
   }
   if (!comp && selectedOption?.musicbrainz_url) {
-    const open = node("a", "", "Open MB Page"); open.href = selectedOption.musicbrainz_url; open.target = "_blank"; open.rel = "noopener"; actions.append(open);
+    actions.append(externalLink(node("a", "", "Open MB Page"), selectedOption.musicbrainz_url));
   }
   const useExisting = decision.selectedExisting !== null && decision.selectedExisting !== undefined;
   if (comp) {
@@ -3675,9 +3793,9 @@ function renderQueuedCompTools() {
     artist_id: artist.value, recording_id: recording.value, edited: "all"}))));
   details.append(recording, artist, apply); controls.append(details);
   const artistId = String(authority.artist_mbids || "").split(/[;,]/)[0].trim();
-  const info = node("a", "comp-mb-info", "MB INFO"); info.target = "_blank"; info.rel = "noopener";
-  info.href = artistId ? "https://musicbrainz.org/artist/" + encodeURIComponent(artistId)
-    : "https://musicbrainz.org/search?query=" + encodeURIComponent(authority.artist || decision.context?.track_artist || "") + "&type=artist&method=indexed";
+  const info = externalLink(node("a", "comp-mb-info", "MB INFO"),
+    artistId ? "https://musicbrainz.org/artist/" + encodeURIComponent(artistId)
+    : "https://musicbrainz.org/search?query=" + encodeURIComponent(authority.artist || decision.context?.track_artist || "") + "&type=artist&method=indexed");
   controls.append(info);
   if (decision.kind === "musicbrainz-results") {
     const artists = [...new Set((decision.options || []).map(option => option.recording_artist || option.artist || "").filter(Boolean))];
@@ -4423,6 +4541,7 @@ function coalescedLibraryApi(path) {
 }
 function scheduleLibrarySearch(kind, query) {
   const value = String(query || "");
+  state.artistLetter = "";
   // Invalidate the previous read immediately. Keep the published File-List
   // intact until a response for the new text is ready, even during debounce.
   if (kind === "artist") {
@@ -4802,7 +4921,7 @@ async function loadSelectedAlbum(id, toggleFallback, request) {
     auditEvent("selection-change", fallback ? "comp-album" : "album", {scope: {artist_id: state.artist?.id || album.artist_id, album_id: album.id}, details: {library_mode: state.libraryMode}});
     setStatus(fallback ? `COMP ready · ${tracks.length} tracks · ${tracks.filter(item => !item.completed).length} pending · validating recorded thumbnails`
       : "Loaded " + album.artist_name + " · " + album.name + " · " + album.tracks + " tracks");
-    if (fallback) probeFallbackStatuses();
+    if (fallback) probeFallbackStatuses({onOpen: !toggleFallback});
   } catch (error) { if (request === state.selectionRequest) setStatus(error.message, "error"); }
 }
 async function selectFallbackTrack(key, previewOnly, autoLaunch = true) {
@@ -5143,6 +5262,7 @@ async function changeLibraryMode(mode) {
   await cancelActiveCompWork();
   if (state.libraryMode === mode) return;
   ++state.selectionRequest; ++state.searchRequest; ++state.artistMetadataRequest;
+  state.artistLetter = "";
   window.clearTimeout(albumSearchTimer);
   state.libraryAlbumQueries[state.libraryMode] = $("albumSearch").value;
   $("albumSearch").value = state.libraryAlbumQueries[mode];
@@ -5214,7 +5334,7 @@ $("musicbrainzArtistButton").addEventListener("click", () => {
   const url = validMusicBrainzId(mbid)
     ? "https://musicbrainz.org/artist/" + encodeURIComponent(mbid)
     : "https://musicbrainz.org/search?query=" + encodeURIComponent(name) + "&type=artist&method=indexed";
-  window.open(url, "_blank", "noopener");
+  openExternalPage(url);
 });
 $("writeButton").addEventListener("click", () => runAction(() => artistArtworkSelection()
   ? writeArtworkOnce()
@@ -5372,18 +5492,17 @@ $("aboutButton").addEventListener("click", () => runAction(async () => {
     node("p", "about-updates", "WebGUI deployments update with the installed SPLINED service. Windows Store-installed clients use Microsoft Store updates."),
   );
   const checkUpdates = node("a", "guide-link about-update-check", "Check for Updates");
-  checkUpdates.href = "https://github.com/scottia/S-P-L-I-N-E-D/releases/latest";
-  checkUpdates.target = "_blank"; checkUpdates.rel = "noopener";
+  externalLink(checkUpdates, "https://github.com/scottia/S-P-L-I-N-E-D/releases/latest");
   card.append(checkUpdates, node("p", "about-update-state", "Ready"));
   const links = node("div", "about-links");
   for (const [label, href] of [["Microsoft Store ↗", "https://apps.microsoft.com/detail/9p8g4gmbbvbs?hl=en-US&gl=US"], ["Source Code on GitHub ↗", "https://github.com/scottia/S-P-L-I-N-E-D"], ["Release Notes ↗", "https://github.com/scottia/S-P-L-I-N-E-D/releases/latest"]]) {
-    const link = node("a", "guide-link", label); link.href = href; link.target = "_blank"; link.rel = "noopener"; links.append(link);
+    links.append(externalLink(node("a", "guide-link", label), href));
   }
   card.append(links, node("p", "about-external-note", "External links open in a new browser window. The Microsoft Store link opens the SPLINED listing; it does not install anything automatically."));
   body.append(card);
 }));
 $("helpButton").addEventListener("click", () => {
-  window.open("https://github.com/scottia/S-P-L-I-N-E-D/blob/main/docs/browser-workspace-guide.md", "_blank", "noopener");
+  openExternalPage("https://github.com/scottia/S-P-L-I-N-E-D/blob/main/docs/browser-workspace-guide.md");
 });
 $("closeDialog").addEventListener("click", () => $("workspaceDialog").close());
 
