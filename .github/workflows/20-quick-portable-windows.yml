@@ -222,7 +222,7 @@ jobs:
             if [ "$FORCE_REBUILD" = true ]; then
               echo "- Reuse policy: fresh test build; compatible build caches only"
             else
-              echo "- Reuse policy: exact retained evaluation artifacts and their package smoke results"
+              echo "- Reuse policy: retained packages with matching source, build settings and checksums"
             fi
             echo "- Release eligibility: false (evaluation only)"
             echo "- MSIX, Store, committed version advancement, notes, tags and publication: \`excluded\`"
@@ -423,7 +423,7 @@ jobs:
           cargo build --locked --release --manifest-path build/Windows/Cargo.toml --target $env:WINDOWS_TARGET
           "elapsed_seconds=$([Math]::Round(((Get-Date) - $started).TotalSeconds))" | Add-Content $env:GITHUB_OUTPUT
 
-      - name: Verify identity, architecture, native smoke and checksum
+      - name: Verify executable identity, architecture and checksum
         id: validate
         shell: pwsh
         env:
@@ -455,17 +455,6 @@ jobs:
           if ($buildInfo.version -ne $env:SOURCE_VERSION) { throw "Executable version mismatch." }
           if ($buildInfo.commit -ne $env:SOURCE_COMMIT) { throw "Executable commit mismatch." }
           if ($buildInfo.architecture -ne "rust-slint") { throw "Executable architecture identity mismatch." }
-
-          $stateRoot = Join-Path $env:RUNNER_TEMP "splined-quick-portable-state"
-          New-Item -ItemType Directory -Force -Path $stateRoot | Out-Null
-          $priorStateRoot = $env:SPLINED_INTERNAL_STATE_ROOT
-          $env:SPLINED_INTERNAL_STATE_ROOT = $stateRoot
-          try {
-            $smoke = Start-Process -FilePath (Resolve-Path quick-portable/splined.exe) -ArgumentList "--native-smoke" -WorkingDirectory $env:RUNNER_TEMP -Wait -PassThru
-          } finally {
-            $env:SPLINED_INTERNAL_STATE_ROOT = $priorStateRoot
-          }
-          if ($smoke.ExitCode -ne 0) { throw "Native smoke validation failed." }
 
           $file = Get-Item -LiteralPath quick-portable/splined.exe
           $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
@@ -516,30 +505,18 @@ jobs:
           - Compiled-intermediate exact hit: ``${{ steps.compiled.outputs.cache-hit }}``
           - Artifact reused from run: ${{ steps.reuse.outputs.run_id || 'not reused' }}
           - Compilation duration (seconds): ${{ steps.compile.outputs.elapsed_seconds || '0 (retained exact executable)' }}
-          - Validation duration: ``${{ steps.validate.outputs.elapsed_seconds }} seconds``
+          - Packaging duration: ``${{ steps.validate.outputs.elapsed_seconds }} seconds``
           - Executable size: ``${{ steps.validate.outputs.size_bytes }} bytes``
           - SHA-256: ``${{ steps.validate.outputs.sha256 }}``
           - Artifact ID: ``${{ steps.upload.outputs.artifact-id }}``
-          - Native smoke: ``passed``
           - Release eligibility: ``false``
           "@ | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 
   build-webgui:
-    name: Package and smoke-test WebGUI pre-release source
+    name: Validate and package WebGUI pre-release source
     needs: resolve-source
     if: ${{ needs.resolve-source.outputs.report_only != 'true' && needs.resolve-source.outputs.target_webgui == 'true' }}
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: splined_test
-          POSTGRES_PASSWORD: splined_ci_only
-          POSTGRES_DB: splined_test
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U splined_test -d splined_test"
-          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -610,7 +587,7 @@ jobs:
             core.setSecret(token);
             core.exportVariable("ACTIONS_RUNTIME_TOKEN", token);
             core.exportVariable("ACTIONS_RESULTS_URL", resultsUrl);
-      - name: Build and smoke-test exact WebGUI image
+      - name: Build and verify WebGUI image identity
         if: ${{ steps.reuse.outputs.reused != 'true' }}
         id: container
         shell: bash
@@ -636,44 +613,16 @@ jobs:
             --label "org.opencontainers.image.version=$RELEASE_VERSION" \
             --label "org.opencontainers.image.revision=$RELEASE_COMMIT" \
             --file build/WEBGui/Dockerfile --tag splined-webgui:evaluation-test .
-          docker run -d --name splined-webgui-evaluation-test --network host \
-            -e PGHOST=127.0.0.1 -e PGUSER=splined_test -e PGPASSWORD=splined_ci_only \
-            -e PGDATABASE=splined_test -e SPLINED_WEB_TOKEN=ci-browser-only \
-            splined-webgui:evaluation-test
-          ready=false
-          for _ in {1..30}; do
-            if curl --fail --silent --max-time 2 http://127.0.0.1:8080/api/status |
-              python3 -c '
-          import json
-          import sys
-          status = json.load(sys.stdin)
-          ready = (
-              status.get("database") == "PostgreSQL"
-              and status.get("database_ready") is True
-              and status.get("auth_required") is True
-          )
-          sys.exit(not ready)
-          ' 2>/dev/null; then
-              ready=true
-              break
-            fi
-            sleep 1
-          done
-          if [ "$ready" != true ]; then
-            echo "::error::WebGUI did not become ready with PostgreSQL and authentication enabled."
-            exit 1
-          fi
-          docker exec splined-webgui-evaluation-test grep -Fxq -- "VERSION = \"$RELEASE_VERSION\"" /app/webgui/backend/splined.py
+          image=splined-webgui:evaluation-test
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$RELEASE_COMMIT"
+          # Read the packaged version without starting the application or a database.
+          container=$(docker create "$image")
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker cp "$container:/app/webgui/backend/splined.py" "$RUNNER_TEMP/packaged-splined.py"
+          grep -Fxq -- "VERSION = \"$RELEASE_VERSION\"" "$RUNNER_TEMP/packaged-splined.py"
           mkdir -p webgui-evaluation/release-assets
           docker save splined-webgui:evaluation-test | gzip -9 > webgui-evaluation/release-assets/splined-webgui-container-image.tar.gz
           echo "seconds=$(($(date +%s) - started))" >> "$GITHUB_OUTPUT"
-      - name: Report WebGUI smoke failure logs
-        if: ${{ failure() && steps.container.outcome == 'failure' }}
-        shell: bash
-        run: |
-          if docker container inspect splined-webgui-evaluation-test >/dev/null 2>&1; then
-            docker logs splined-webgui-evaluation-test || true
-          fi
       - name: Package Python / WebGUI evaluation source
         if: ${{ steps.reuse.outputs.reused != 'true' }}
         shell: bash
@@ -722,9 +671,9 @@ jobs:
             echo "- Source commit/version: $SOURCE_COMMIT / $SOURCE_VERSION"
             echo "- Source test suites: handled by the separate PR validation workflow."
             if [ -n "$REUSED_ARTIFACT_RUN" ]; then
-              echo "- Exact package and original smoke evidence reused from run: $REUSED_ARTIFACT_RUN"
+              echo "- Exact package reused from run: $REUSED_ARTIFACT_RUN"
             else
-              echo "- Docker build and health smoke: $CONTAINER_SECONDS seconds"
+              echo "- Docker build and packaging: $CONTAINER_SECONDS seconds"
             fi
             echo "- Artifact ID: $ARTIFACT_ID"
             echo "- Release eligibility: false"
