@@ -2472,6 +2472,23 @@ class Services:
             or any(float(value or 0) for value in package_adjustments.values() if isinstance(value, (int, float))) \
             or any(float(fit.get(key, default) or default) != default for key, default in (("zoom", 1), ("x", 0), ("y", 0))) \
             or (kind == "banner" and fit.get("fill") is True)
+        # A verified, finished COMP JPEG can go into the next track without
+        # another lossy encode. Resizing and edits still use the normal renderer.
+        if (kind == "comp" and not publish and not edited and not upscale_requested
+                and not fit and source_format == "jpeg"
+                and source_width == source_height == int(output.get("embedded_thumbnail_size", 1200))):
+            body = source.read_bytes() if isinstance(source, Path) else source
+            with closing(self.runtime.database.connect()) as db:
+                verified = db.execute("""SELECT 1 FROM compilation_track_artwork
+                    WHERE artwork_sha256=? AND outcome IN ('embedded-replaced','embedded-existing')
+                    AND source_kind <> 'operator-accepted-existing-artwork' LIMIT 1""",
+                    (hashlib.sha256(body).hexdigest(),)).fetchone()
+            if verified:
+                with Image.open(BytesIO(body)) as jpeg:
+                    if (jpeg.format == "JPEG" and jpeg.size == (source_width, source_height)
+                            and jpeg.mode == "RGB" and jpeg.getexif().get(274, 1) == 1):
+                        jpeg.load()
+                        return {"_body": body, "_verified_comp_jpeg": True, "upscaled": False}
         bundled_art = {
             "artist": ((1800, 1800), "e4737df5582593b3632d1fbc7f078108aa7d442e26f7fe17117962e226a17be8"),
             "banner": ((1920, 1080), "1aca4587ae5994ed7e2c6502eb4b003753fa8cd6a94f67e8e3037cbe9dedc154"),
@@ -2929,6 +2946,8 @@ class Services:
         side = int(
             self.runtime.cfg.get("output", {}).get("embedded_thumbnail_size", 1200)
         )
+        if rendered.pop("_verified_comp_jpeg", False):
+            return source, {"width": side, "height": side}, "jpeg", rendered
         with Image.open(BytesIO(source)) as opened:
             image = imaging.prepare_embedded_thumbnail(opened, side)
             body = imaging.encode(image, "jpeg")
@@ -3141,33 +3160,11 @@ class Services:
         self.catalog.invalidate_artist_projection()
         return recorded
 
-    @serialized
-    def save_existing_comp_artwork(self, artist_id, tracks):
-        """Record verified existing front covers for an explicit COMP report selection."""
-        results = []
-        groups = {}
-        for target in tracks:
-            groups.setdefault(target["album_id"], []).append(target)
-        scope = {
-            group["id"]: {track["key"] for track in group["tracks"]}
-            for group in self.catalog.artist_comp_report(artist_id, list(groups), verify_tracks=False)
-        } if artist_id else None
-        selected = []
-        for album_id, targets in groups.items():
-            wanted = [target["track_key"] for target in targets]
-            if len(set(wanted)) != len(wanted):
-                raise ValueError("Choose each indexed COMP track once")
-            if scope is not None and not set(wanted).issubset(scope.get(album_id, ())):
-                raise ValueError("Track is not in this Artist's COMP report")
-            album = self.album_row(album_id)
-            if str(album["musicbrainz_albumid"] or "").strip() or not self.catalog.is_fallback_album(album):
-                raise ValueError("Choose a COMP album from the report")
-            indexed = {record["track_key"]: record for record in self.indexed_tracks(album_id, wanted)}
-            selected.append((album, targets, indexed))
+    def _comp_identity_verifier(self):
+        """Verify each destination recording independently, using local evidence first."""
         saved_identities = {}
         recording_credits = {}
         musicbrainz = None
-        operator_override = self.runtime.cfg.get("output", {}).get("skip_save_comp_identity_verification") is True
 
         def verified_identity(recording, artists):
             nonlocal musicbrainz
@@ -3206,6 +3203,34 @@ class Services:
                     if musicbrainz else set()
                 )
             return artists.issubset(recording_credits[recording])
+
+        return verified_identity
+
+    @serialized
+    def save_existing_comp_artwork(self, artist_id, tracks):
+        """Record verified existing front covers for an explicit COMP report selection."""
+        results = []
+        groups = {}
+        for target in tracks:
+            groups.setdefault(target["album_id"], []).append(target)
+        scope = {
+            group["id"]: {track["key"] for track in group["tracks"]}
+            for group in self.catalog.artist_comp_report(artist_id, list(groups), verify_tracks=False)
+        } if artist_id else None
+        selected = []
+        for album_id, targets in groups.items():
+            wanted = [target["track_key"] for target in targets]
+            if len(set(wanted)) != len(wanted):
+                raise ValueError("Choose each indexed COMP track once")
+            if scope is not None and not set(wanted).issubset(scope.get(album_id, ())):
+                raise ValueError("Track is not in this Artist's COMP report")
+            album = self.album_row(album_id)
+            if str(album["musicbrainz_albumid"] or "").strip() or not self.catalog.is_fallback_album(album):
+                raise ValueError("Choose a COMP album from the report")
+            indexed = {record["track_key"]: record for record in self.indexed_tracks(album_id, wanted)}
+            selected.append((album, targets, indexed))
+        verified_identity = self._comp_identity_verifier()
+        operator_override = self.runtime.cfg.get("output", {}).get("skip_save_comp_identity_verification") is True
 
         for album, targets, indexed in selected:
             for target in targets:
@@ -3937,6 +3962,7 @@ class Services:
                 verify_embedded_artwork=verify_selected_artwork,
                 refresh_verified_track=refresh_verified_track,
                 local_artwork_lookup=self._comp_local_artwork_rows,
+                verify_comp_identity=self._comp_identity_verifier(),
                 musicbrainz_results_first=True,
                 selected_artist_name=str(payload.get("artist_name", "")),
                 selected_artist_id=str(payload.get("selected_artist_mbid", "")),

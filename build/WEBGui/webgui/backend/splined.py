@@ -123,6 +123,7 @@ class Track:
     recording_mbid: str | None
     compilation: str | None
     artist_mbid: str | None = None
+    isrc: str | None = None
 
 
 @dataclass
@@ -1195,12 +1196,14 @@ def musicbrainz_recording_ufid(tags: Any) -> str | None:
 
 def read_track(path: Path) -> Track:
     suffix = path.suffix.lower()
+    isrc = None
     title = artist = album = album_artist = album_mbid = recording_mbid = compilation = artist_mbid = None
     try:
         if suffix == ".mp3":
             tags = ID3(path)
             title = first(tags.get("TIT2")); artist = all_values(tags.get("TPE1")); album = first(tags.get("TALB")); album_artist = all_values(tags.get("TPE2"))
             compilation = first(tags.get("TCMP"))
+            isrc = all_values(tags.get("TSRC"))
             for f in tags.getall("TXXX"):
                 desc = (getattr(f, "desc", "") or "").strip().lower()
                 val = first(getattr(f, "text", None))
@@ -1212,10 +1215,12 @@ def read_track(path: Path) -> Track:
                 recording_mbid = musicbrainz_recording_ufid(tags)
         elif suffix == ".flac":
             f = FLAC(path)
+            isrc = all_values(f.get("isrc"))
             title = first(f.get("title")); artist = all_values(f.get("artist")); album = first(f.get("album")); album_artist = all_values(f.get("albumartist"))
             album_mbid = first(f.get("musicbrainz_albumid")); recording_mbid = first(f.get("musicbrainz_trackid")); artist_mbid = all_values(f.get("musicbrainz_artistid")); compilation = first(f.get("compilation"))
         elif suffix in {".m4a", ".mp4"}:
             tags = MP4(path).tags or {}
+            isrc = all_values(tags.get("----:com.apple.iTunes:ISRC"))
             title = first(tags.get("\xa9nam")); artist = all_values(tags.get("\xa9ART")); album = first(tags.get("\xa9alb")); album_artist = all_values(tags.get("aART"))
             album_mbid = first(tags.get("----:com.apple.iTunes:MusicBrainz Album Id")); recording_mbid = first(tags.get("----:com.apple.iTunes:MusicBrainz Track Id"))
             artist_mbid = all_values(tags.get("----:com.apple.iTunes:MusicBrainz Artist Id"))
@@ -1224,6 +1229,7 @@ def read_track(path: Path) -> Track:
             f = MutagenFile(path, easy=True)
             tags = getattr(f, "tags", None) if f is not None else None
             if tags:
+                isrc = all_values(tags.get("isrc"))
                 title = first(tags.get("title")); artist = all_values(tags.get("artist")); album = first(tags.get("album")); album_artist = all_values(tags.get("albumartist"))
                 album_mbid = first(tags.get("musicbrainz_albumid")); recording_mbid = first(tags.get("musicbrainz_trackid")); artist_mbid = all_values(tags.get("musicbrainz_artistid")); compilation = first(tags.get("compilation"))
     except Exception as exc:
@@ -1232,7 +1238,7 @@ def read_track(path: Path) -> Track:
         raise SplinedError(f"SPLINED scan requires TITLE in actual file tags: {path}")
     if not artist:
         raise SplinedError(f"SPLINED scan requires ARTIST in actual file tags: {path}")
-    return Track(path, title, artist, album, album_artist, album_mbid, recording_mbid, compilation, artist_mbid)
+    return Track(path, title, artist, album, album_artist, album_mbid, recording_mbid, compilation, artist_mbid, isrc)
 
 
 def read_album_tracks(album: AlbumDir) -> list[Track]:

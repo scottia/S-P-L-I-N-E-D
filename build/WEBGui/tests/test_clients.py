@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
-from mutagen.id3 import APIC, ID3, TPE1, TIT2, TXXX, UFID
+from mutagen.id3 import APIC, ID3, TPE1, TIT2, TSRC, TXXX, UFID
 from PIL import Image
 import psycopg
 
@@ -509,6 +509,120 @@ class Postgres(unittest.TestCase):
             with catalog.connect() as db:
                 db.execute("UPDATE compilation_track_artwork SET outcome='embedded-unresolved' WHERE track_path=?", (str(path),))
             self.assertEqual(status()["status"], "blue")
+
+    def test_comp_reuses_verified_cover_across_compilations(self):
+        from webgui.services import core, scan, compilation
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root/"v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        rows = navidrome_api(self, store)
+        second = "dddddddd-dddd-4ddd-addd-dddddddddddd"
+        guest = "eeeeeeee-eeee-4eee-aeee-eeeeeeeeeeee"
+        for row, recording in zip(rows, [RECORDING, second]):
+            relative = "Compilations/" + row["id"] + "/track.mp3"
+            path = music / relative
+            path.parent.mkdir()
+            (music / row["path"]).rename(path)
+            row.update(path=relative, mbzRecordingID=recording, compilation=True)
+            tags = ID3(path)
+            tags.add(TSRC(encoding=3, text="US-ABC-20-12345"))
+            tags.add(TXXX(encoding=3, desc="MusicBrainz Artist Id", text=[ARTIST+"; "+guest]))
+            tags.add(UFID(owner="http://musicbrainz.org", data=recording.encode()))
+            tags.save()
+        source, target = [music / row["path"] for row in rows]
+        app = create_app(store, token=TOKEN, start_worker=False)
+        client = self.enterContext(TestClient(app))
+        enroll(client)
+        app.state.context.navidrome_imports.refresh(manual=True)
+        services = app.state.context.require()
+        catalog = services.catalog
+        services.runtime.cfg["mode"] = "write"
+        side = catalog.comp_thumbnail_side
+        image = BytesIO()
+        Image.new("RGB", (side, side), "orange").save(image, format="JPEG", quality=94)
+        body = image.getvalue()
+        tags = ID3(source)
+        tags.add(APIC(mime="image/jpeg", type=3, data=body))
+        tags.save()
+        first_bytes = source.read_bytes()
+        original = target.read_bytes()
+        config, cfg = services.runtime.config_file, services.runtime.cfg
+        self.assertTrue(core.compilation_record_application(config, cfg, core.read_track(source),
+            source_kind="musicbrainz", source_locator="fixture", release_mbid=guest,
+            artwork=body, outcome="embedded-replaced", authority_validated=True))
+
+        def matches(track):
+            candidates = services._comp_local_artwork_rows(config, cfg, track,
+                current_album_path=target.parent, include_artist_albums=True)
+            return [item for item in scan._manual_emit_existing_artwork(candidates, root) if item.get("comp_match")]
+
+        track = core.read_track(target)
+        track.isrc = "USABC2012345"
+        matched, = matches(track)
+        self.assertEqual(matched["comp_match"], "isrc")
+        self.assertEqual(Path(matched["cover_path"]).read_bytes(), body)
+        self.assertEqual(matched["musicbrainz_albumid"], "")
+        with patch.object(compilation, "lookup_recording_artist_ids", side_effect=AssertionError("remote check")):
+            self.assertTrue(services._comp_identity_verifier()(RECORDING, {ARTIST, guest}))
+        track.isrc = "USABC2012346"
+        self.assertFalse(matches(track))
+        track.isrc = None
+        self.assertFalse(matches(track))
+        track.recording_mbid = RECORDING
+        self.assertEqual(matches(track)[0]["comp_match"], "recording")
+        track = core.read_track(target)
+        track.artist_mbid = ARTIST
+        self.assertFalse(matches(track))
+        track = core.read_track(target)
+        track.title = "Song (Live)"
+        self.assertFalse(matches(track))
+        self.assertEqual(target.read_bytes(), original)
+
+        shown = []
+        def emit(event, **payload):
+            if event == "musicbrainz_existing":
+                shown[:] = payload["items"]
+        def choose(prompt, **context):
+            self.assertTrue(context["local_first"])
+            self.assertEqual(context["options"], [])
+            self.assertEqual(shown[0]["comp_match"], "isrc")
+            self.assertEqual(shown[0]["title"], source.parent.name)
+            self.assertEqual(target.read_bytes(), original)
+            check.assert_not_called()
+            image_id = catalog.image(Path(shown[0]["path"]))
+            prepared = services.prepare_comp_thumbnail(dict(artist_id="A", album_id=payload["album_id"],
+                track_key=rows[1]["id"], image=image_id))
+            self.assertEqual(prepared["sha256"], hashlib.sha256(body).hexdigest())
+            return json.dumps(dict(action="webgui-embed-existing", number=1,
+                artwork={"image":image_id, "prepared_id":prepared["prepared_id"], "prepared_sha256":prepared["sha256"]}))
+
+        payload = dict(artist_id="A", album_id="nd:house:1:Compilations", track_keys=[rows[1]["id"]])
+        with patch.object(core, "emit_ui", side_effect=emit), patch.object(core, "read_input", side_effect=choose), \
+             patch.object(core, "compilation_resolve_interactive_identity", side_effect=AssertionError("release search")), \
+             patch.object(core, "mb_headers", return_value=({}, None)), \
+             patch.object(core, "compilation_credential_options", return_value=Mock(retry_max=1, min_delay=1, recording_timeout=1)), \
+             patch.object(compilation, "lookup_recording_artist_ids", return_value={ARTIST, guest}) as check:
+            result = services.run_comp(payload, Mock())
+        self.assertEqual(result["unresolved"], 0)
+        self.assertEqual(result["installed"], 1)
+        self.assertEqual(check.call_count, 1)
+        self.assertEqual(check.call_args.args[-1], second)
+        self.assertEqual(source.read_bytes(), first_bytes)
+        self.assertEqual(core.read_track(target).recording_mbid, second)
+        self.assertEqual(ID3(target).getall("APIC")[0].data, body)
+        with catalog.connect() as db:
+            saved = db.execute("SELECT * FROM compilation_track_artwork WHERE track_path=?", (str(target),)).fetchone()
+        self.assertEqual(saved["recording_mbid"], second)
+        self.assertFalse(saved["release_mbid"])
+        self.assertEqual(saved["artwork_sha256"], hashlib.sha256(ID3(target).getall("APIC")[0].data).hexdigest())
+        tags = ID3(source)
+        changed = BytesIO()
+        Image.new("RGB", (side, side), "blue").save(changed, format="JPEG")
+        tags.setall("APIC", [APIC(mime="image/jpeg", type=3, data=changed.getvalue())])
+        tags.save()
+        self.assertFalse(matches(core.read_track(target)))
 
     def test_scheduled_scan_and_artist_queries(self):
         tmp = tempfile.TemporaryDirectory()

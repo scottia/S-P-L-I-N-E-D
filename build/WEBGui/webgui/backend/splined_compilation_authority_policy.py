@@ -316,6 +316,11 @@ def _artist_album_artwork_rows(
     return sorted(matches, key=lambda item: item["kind"] != "artist-album-cover")
 
 
+def _track_isrc(track: Any) -> str:
+    value = re.sub(r"[-\s]", "", str(getattr(track, "isrc", "") or "")).upper()
+    return value if re.fullmatch(r"[A-Z]{2}[A-Z0-9]{3}[0-9]{7}", value) else ""
+
+
 def local_artwork_rows(
     core: Any,
     config_file: Path,
@@ -378,25 +383,55 @@ def local_artwork_rows(
         if not (recording and artist_ids):
             return found
         library_root = catalog.music.resolve() if catalog is not None else None
-        for event in connection.execute(
-            "SELECT track_path, artist_mbid, release_mbid, artwork_sha256 "
-            "FROM compilation_track_artwork WHERE lower(recording_mbid)=? "
-            "AND outcome IN ('embedded-replaced','embedded-existing') "
-            "ORDER BY applied_at DESC, track_path COLLATE NOCASE",
-            (recording,),
-        ):
+        # Limit additional tag reads to previously completed tracks with the
+        # same indexed title. An ISRC links artwork, never Recording IDs.
+        isrc = _track_isrc(track)
+        matches = []
+        for event in connection.execute("""
+            SELECT a.track_path, a.recording_mbid, a.artist_mbid, a.release_mbid,
+                   a.artwork_sha256, a.source_kind
+            FROM compilation_track_artwork a
+            WHERE a.outcome IN ('embedded-replaced','embedded-existing')
+              AND (lower(a.recording_mbid)=? OR (? AND a.track_path IN
+                   (SELECT path FROM tracks WHERE lower(title)=lower(?))))
+            ORDER BY (lower(a.recording_mbid)=?) DESC, a.applied_at DESC, a.track_path
+        """, (recording, bool(isrc and title.strip() and not linked_release), title, recording)):
             path = Path(str(event["track_path"] or ""))
             release = str(event["release_mbid"] or "").casefold()
             digest = str(event["artwork_sha256"] or "")
             key = str(path).casefold()
+            credits = _mbids(event["artist_mbid"])
+            exact = event["recording_mbid"].casefold() == recording
+            verified = credits == artist_ids and event["source_kind"] != "operator-accepted-existing-artwork"
             if (
-                key in seen or not digest or not (_mbids(event["artist_mbid"]) & artist_ids)
-                or (linked_release and release != linked_release) or not path.is_file()
+                key in seen or not digest or not (credits & artist_ids) or (not exact and not verified)
+                or (linked_release and release != linked_release)
                 or (library_root is not None and not path.resolve().is_relative_to(library_root))
+                or not path.is_file()
             ):
                 continue
+            if verified:
+                try:
+                    source = core.read_track(path)
+                except (OSError, core.SplinedError):
+                    continue
+                if (_mbids(source.artist_mbid) != artist_ids or
+                        core.valid_mbid(source.recording_mbid) != event["recording_mbid"].casefold()):
+                    continue
+                if not exact and (_track_isrc(source) != isrc or source.title.casefold() != title.casefold()):
+                    continue
             seen.add(key)
-            found.append(row(path, release, digest))
+            item = row(path, release if exact else "", digest)
+            if verified:
+                item["comp_match"] = "recording" if exact else "isrc"
+                matches.append(item)
+            else:
+                found.append(item)
+        # Keep artist albums first, followed by finished COMP covers ahead
+        # of the current file's own embedded image.
+        if matches:
+            position = next((i for i, item in enumerate(found) if item.get("embedded_track")), len(found))
+            found[position:position] = matches
     except psycopg.Error:
         # Older catalog snapshots may omit the COMP artwork ledger.
         pass

@@ -1042,6 +1042,7 @@ def _manual_emit_existing_artwork(
                     row.get("musicbrainz_releasegroupid") or ""
                 ),
                 "kind": kind,
+                "comp_match": row.get("comp_match", ""),
                 "album_ref": hashlib.sha256(identity.encode("utf-8")).hexdigest() if artist_album else "",
                 "width": int(row.get("cover_width") or 0),
                 "height": int(row.get("cover_height") or 0),
@@ -1479,6 +1480,7 @@ def _manual_track_authority(
         recording_id,
         getattr(track, "compilation", None),
         artist_id,
+        getattr(track, "isrc", None),
     )
 
 
@@ -1558,6 +1560,7 @@ def run_manual_compilation_album(
     verify_embedded_artwork: Any | None = None,
     refresh_verified_track: Any | None = None,
     local_artwork_lookup: Any | None = None,
+    verify_comp_identity: Any | None = None,
     musicbrainz_results_first: bool = False,
     selected_artist_name: str = "",
     selected_artist_id: str = "",
@@ -1731,10 +1734,6 @@ def run_manual_compilation_album(
                 discovery_cache = state.setdefault("mb_discovery_results", {})
                 identity_cache = state.setdefault("mb_discovery_identity", {})
                 used_discovery_cache = False
-                if advanced_search is None and not discovery_results and cache_key in discovery_cache:
-                    discovery_results = list(discovery_cache[cache_key])
-                    discovery_identity = identity_cache.get(cache_key)
-                    used_discovery_cache = True
                 authority_track = _manual_track_authority(
                     track,
                     artist_id=discovery_artist_ids,
@@ -1755,14 +1754,20 @@ def run_manual_compilation_album(
                     cache,
                     str(cfg.get("output", {}).get("file_name") or "cover"),
                 )
-                local_album_found = any(row.get("kind", "").startswith("artist-album-cover")
-                                        for row in discovery_existing_rows)
+                comp_matches = sum(bool(row.get("comp_match")) for row in discovery_existing_rows)
+                local_match_found = comp_matches > 0 or any(
+                    row.get("kind", "").startswith("artist-album-cover") for row in discovery_existing_rows
+                )
                 local_first = (
-                    (musicbrainz_results_first or local_album_found) and not remote_search_requested
-                    and (target_track_paths is None or local_album_found)
+                    (musicbrainz_results_first or local_match_found) and not remote_search_requested
+                    and (target_track_paths is None or local_match_found)
                     and not discovery_results and bool(discovery_existing_rows)
                     and comp_report_policy()["existing_artwork"]["show_before_remote_search"]
                 )
+                if not local_first and advanced_search is None and not discovery_results and cache_key in discovery_cache:
+                    discovery_results = list(discovery_cache[cache_key])
+                    discovery_identity = identity_cache.get(cache_key)
+                    used_discovery_cache = True
                 if advanced_search is not None and options is not None:
                     if discovery_identity is None:
                         discovery_identity = core.compilation_resolve_advanced_interactive(
@@ -1835,7 +1840,7 @@ def run_manual_compilation_album(
                     "compilation.manual.discovery "
                     f"file={str(track.path)!r} results={len(discovery_results)} "
                     f"local_artwork={len(discovery_existing_rows)} local_first={local_first} "
-                    f"cached={used_discovery_cache} "
+                    f"comp_matches={comp_matches} cached={used_discovery_cache} "
                     f"elapsed_ms={int((core.time.perf_counter() - discovery_started) * 1000)}"
                 )
                 if (
@@ -2024,12 +2029,18 @@ def run_manual_compilation_album(
                         selected_release_item = None
                         # Exact local matches corroborate the current track's own tags.
                         # A title suggestion never supplies completion authority.
-                        authority_completion_validated |= (
-                            selected_local_row.get("kind") == "artist-album-cover"
-                            and len(recording_ids) == 1
+                        original_ids = (
+                            len(recording_ids) == 1
                             and authority["recording_id"] == recording_ids[0]
                             and authority["artist_id"] in artist_ids
                         )
+                        if original_ids and selected_local_row.get("kind") == "artist-album-cover":
+                            authority_completion_validated = True
+                        # Reuse the finished image independently of the destination
+                        # Recording ID. Check the destination just as Save COMP does.
+                        if (original_ids and selected_local_row.get("comp_match") and verify_comp_identity
+                                and not authority_completion_validated):
+                            authority_completion_validated = verify_comp_identity(recording_ids[0], set(artist_ids))
                         direct_existing_embed = decision == "existing-embed"
                         selected_artwork_request = changes.get("webgui_artwork")
                         authority["release_id"] = str(

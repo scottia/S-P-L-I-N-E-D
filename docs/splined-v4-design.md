@@ -116,6 +116,8 @@ In **Artist Art**, **Refresh Artist** asks Navidrome for the selected artist's c
 
 **Edit Artist** shows the artist information and MusicBrainz link. Change the search name or paste an artist ID or link. **Save & Find Images** runs the search with those values. **Use library values** followed by **Save** restores the defaults. Search edits stay in this WebGUI installation and leave file tags, saved artwork and Navidrome identities intact.
 
+In **COMP Report**, **Existing COMP artwork** offers a verified front cover from another compilation before a release search. WebGUI checks the saved picture against the file and matches the full set of artist IDs. When recording IDs differ, both the ISRC and title must also match. **Use cover** previews the picture. Embedding verifies the destination track independently and may check its recording credits with MusicBrainz if local evidence is missing.
+
 ### Windows
 
 The Windows client still uses its independent host adapter. Run it with the WebGUI Python dependencies available, a completed Navidrome backup or a directory of `navidrome_backup_*.db` files, and the Windows provider credential file. Keep backups outside SPLINED storage.

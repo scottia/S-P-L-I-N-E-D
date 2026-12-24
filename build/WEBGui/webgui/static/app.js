@@ -3331,7 +3331,9 @@ function renderMusicBrainzWorkspace() {
       card.setAttribute("role", "group");
       if (item.image) card.append(image(item.image, "", item.title || "Existing Album artwork"));
       card.append(node("strong", "", item.title || "Existing Album"), node("span", "", item.artist || trackArtist),
-        node("small", "", item.kind === "embedded-track" ? "Embedded front artwork"
+        node("small", "", item.comp_match === "isrc" ? "Existing COMP artwork · ISRC, artist and title match"
+          : item.comp_match === "recording" ? "Existing COMP artwork · Recording and artist match"
+          : item.kind === "embedded-track" ? "Embedded front artwork"
           : ["recording-match", "artist-album-cover"].includes(item.kind) ? "Recording and Artist ID match" : "Artist and title match"));
       if (decision.jobKind === "comp") {
         const select = node("button", "musicbrainz-existing-select", selected ? "Selected" : "Use cover"); select.type = "button";
