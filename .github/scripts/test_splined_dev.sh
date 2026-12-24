@@ -8,7 +8,7 @@ source_dir="$DOWNLOADSDIR/scripts/splined/_splined_dev"
 root="$PWD"
 assets="$root/webgui-evaluation/release-assets"
 mkdir -p "$source_dir" "$assets"
-git archive "$SOURCE_COMMIT" -- build/WEBGui build/navidrome_export.py docs |
+git archive "$SOURCE_COMMIT" -- build/WEBGui build/navidrome_export.py build/navidrome_inventory.py docs |
   gzip -n > "$assets/splined-webgui-python.tar.gz"
 tar -xzf "$assets/splined-webgui-python.tar.gz" -C "$source_dir"
 cd "$source_dir/build/WEBGui"
