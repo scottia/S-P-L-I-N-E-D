@@ -845,7 +845,13 @@ impl LibraryState {
     }
 
     fn album_library_group(&self, album: &AlbumEntry) -> AlbumLibraryGroup {
-        if album.snapshot.album_key.starts_with("nd:") {
+        // The Navidrome compilation flag also includes V/A and soundtracks.
+        // A manual category or a configured folder takes precedence.
+        if album.snapshot.album_key.starts_with("nd:")
+            && !self.category_overrides.contains_key(&album.snapshot.album_key.to_ascii_lowercase())
+            && ![&self.various_artist_path, &self.soundtracks_path, &self.curated_compilations_path]
+                .iter().any(|root| self.distinct_category_claim(root).is_some())
+        {
             return if album.snapshot.compilation {
                 AlbumLibraryGroup::MiscCurated
             } else {
@@ -1715,6 +1721,31 @@ impl LibraryState {
         }
     }
 
+    fn library_search_matches(query: &str, value: &str) -> bool {
+        artist_search_matches(query, value)
+            || ((query.contains('&') || value.contains('&'))
+                && artist_search_matches(&query.replace('&', " and "), &value.replace('&', " and ")))
+    }
+
+    fn matches_artist_label(&self, query: &str, label: &str) -> bool {
+        Self::library_search_matches(query, label)
+            || self.navidrome_directory.as_ref()
+                .and_then(|dir| dir.sort_names.get(label))
+                .is_some_and(|sort| Self::library_search_matches(query, sort))
+    }
+
+    fn matches_album_credit(&self, query: &str, album: &AlbumEntry) -> bool {
+        query.is_empty() || self.matches_artist_label(query, &album.snapshot.artist)
+            || self.navidrome_directory.as_ref()
+                .and_then(|dir| dir.album_artists.get(&album.snapshot.album_key))
+                .is_some_and(|names| names.iter().any(|name| self.matches_artist_label(query, name)))
+    }
+
+    fn matches_album_query(&self, query: &str, album: &AlbumEntry) -> bool {
+        query.is_empty() || Self::library_search_matches(query, &album.snapshot.title)
+            || (self.navidrome_directory.is_some() && self.matches_album_credit(query, album))
+    }
+
     fn artist_matches_typed_search(
         &self,
         artist: &str,
@@ -1722,7 +1753,7 @@ impl LibraryState {
     ) -> bool {
         let query = self.artist_filter.trim();
         query.is_empty()
-            || artist_search_matches(query, artist)
+            || self.matches_artist_label(query, artist)
             || lookups
                 .labels
                 .get(&Self::presentation_identity(&lookups.aliases, artist))
@@ -1734,6 +1765,7 @@ impl LibraryState {
     }
 
     fn album_matches_text_filters(
+        &self,
         album: &AlbumEntry,
         artist: &str,
         text: &str,
@@ -1744,12 +1776,7 @@ impl LibraryState {
             || album.snapshot.artist.to_ascii_lowercase().contains(text)
             || album.snapshot.title.to_ascii_lowercase().contains(text)
             || album.snapshot.path.to_ascii_lowercase().contains(text))
-            && (album_title.is_empty()
-                || album
-                    .snapshot
-                    .title
-                    .to_ascii_lowercase()
-                    .contains(album_title))
+            && self.matches_album_query(album_title, album)
     }
 
     fn is_synthetic_album_artist(artist: &str) -> bool {
@@ -1783,7 +1810,7 @@ impl LibraryState {
                         let album = &self.albums[*index];
                         !self.is_curated_fallback(album)
                             && album.eligible_by_default()
-                            && Self::album_matches_text_filters(album, artist, &text, &album_title)
+                            && self.album_matches_text_filters(album, artist, &text, &album_title)
                     })
             })
             .map(|(artist, _)| artist.clone())
@@ -1831,13 +1858,8 @@ impl LibraryState {
         let artist = self.artist_filter.trim().to_ascii_lowercase();
         let album_title = self.album_filter.trim().to_ascii_lowercase();
         global_matches
-            && (artist.is_empty() || album.snapshot.artist.to_ascii_lowercase().contains(&artist))
-            && (album_title.is_empty()
-                || album
-                    .snapshot
-                    .title
-                    .to_ascii_lowercase()
-                    .contains(&album_title))
+            && self.matches_album_credit(&artist, album)
+            && self.matches_album_query(&album_title, album)
     }
 
     fn album_matches_filter(album: &AlbumEntry, filter: StatusFilter) -> bool {
@@ -2430,7 +2452,7 @@ impl LibraryState {
                         .iter()
                         .copied()
                         .filter(|index| {
-                            Self::album_matches_text_filters(
+                            self.album_matches_text_filters(
                                 &self.albums[*index],
                                 artist,
                                 &text,
@@ -2444,7 +2466,7 @@ impl LibraryState {
                     if visible.is_empty() && (self.navidrome_directory.is_none() || searching_albums) {
                         continue;
                     }
-                    let expanded = self
+                    let expanded = searching_albums || self
                         .focused_artist
                         .as_ref()
                         .is_some_and(|focused| focused.eq_ignore_ascii_case(artist));
@@ -2511,7 +2533,11 @@ impl LibraryState {
                         compare_media_names(&left.snapshot.title, &right.snapshot.title)
                             .then_with(|| compare_media_names(&left.snapshot.album_key, &right.snapshot.album_key))
                     });
-                    let expanded = self
+                    let searching = !self.album_filter.trim().is_empty() || !self.artist_filter.trim().is_empty();
+                    if searching && members.is_empty() {
+                        continue;
+                    }
+                    let expanded = searching || self
                         .expanded_library_category
                         .as_deref()
                         .is_some_and(|value| value == key);
@@ -7579,6 +7605,65 @@ mod tests {
         fallback.snapshot.cover_path = r"C:\Music\Alpha\Compilation\cover.webp".into();
         let row = state.fallback_album_rows().into_iter().find(|row| row.key == "fallback").unwrap();
         assert!(row.artwork_path.is_empty());
+    }
+
+    #[test]
+    fn navidrome_categories_and_search_use_folders_and_native_credits() {
+        let mut directory = crate::navidrome_library::Directory::default();
+        directory.ids.insert("Signal & Noise".into(), "A".into());
+        directory.sort_names.insert("Signal & Noise".into(), "Noise, Signal".into());
+        let mut albums = Vec::new();
+        for (id, path, title) in [
+            ("record", "Records", "Same title"),
+            ("film", "Scores", "Cinema Hits"),
+            ("sampler", "Collections", "Mixed Hits"),
+            ("charts", r"Collections\Charts", "Chart Hits"),
+        ] {
+            let key = format!("nd:house:1:{id}");
+            let mut item = album(&key, "Collection", title, "unprocessed");
+            item.path = format!(r"C:\Music\{path}\{title}");
+            item.compilation = id != "record";
+            directory.albums.entry("Signal & Noise".into()).or_default().insert(key.clone());
+            directory.album_artists.insert(key, vec!["Signal & Noise".into(), "Guest".into()]);
+            albums.push(item);
+        }
+        let mut state = LibraryState::from_snapshot(MediaSnapshot {
+            artist_catalog: Some(crate::media_database::ArtistCatalogInventory::connected(
+                std::sync::Arc::new(directory))),
+            schema_version: crate::media_database::SCHEMA_VERSION,
+            database_path: String::new(),
+            canonical_root: "/music".into(),
+            local_root: r"C:\Music".into(),
+            albums,
+        }).unwrap();
+        let mut config = Config::default();
+        config.library.music_library = r"C:\Music".into();
+        config.library.various_artist_path = r"C:\Music\Collections".into();
+        config.library.soundtracks_path = r"C:\Music\Scores".into();
+        config.library.curated_compilations_path = r"C:\Music\Collections\Charts".into();
+        state.configure_library_categories(&config);
+        assert_eq!(state.va_ost_album_inventory_count(), 2);
+        assert_eq!(state.fallback_album_inventory_count(), 1);
+        state.set_top_level_view(LibraryView::Artists);
+        state.set_artist_filter("noise, signal");
+        state.set_album_filter("  SAME   title ");
+        assert!(state.rows().iter().any(|row| row.primary == "Same title"));
+        state.set_artist_filter("");
+        state.set_top_level_view(LibraryView::Albums);
+        state.set_album_filter("cinema");
+        assert!(state.rows().iter().any(|row| row.primary == "Cinema Hits"));
+        assert!(!state.rows().iter().any(|row| row.primary == "Mixed Hits"));
+        for query in ["guest", "signal and noise"] {
+            state.set_album_filter(query);
+            assert_eq!(state.rows().iter().filter(|row| row.kind == "album").count(), 2);
+        }
+        state.set_show_tracks(true);
+        state.set_album_filter("Guest");
+        assert_eq!(state.fallback_album_rows()[0].primary, "Chart Hits");
+        state.apply_album_category_override("nd:house:1:sampler", "fallback").unwrap();
+        assert_eq!(state.fallback_album_inventory_count(), 2);
+        state.apply_album_category_override("nd:house:1:sampler", "").unwrap();
+        assert_eq!(state.fallback_album_inventory_count(), 1);
     }
 
     #[test]

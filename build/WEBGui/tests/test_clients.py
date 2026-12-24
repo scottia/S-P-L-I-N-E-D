@@ -82,6 +82,40 @@ def projection(storage, *, connected=False):
     return export(original, "house", 1, storage.config_file.parent, artists=artists)
 
 
+def connected_categories(root):
+    """A soundtrack, a V/A release, and a nested curated folder share credits."""
+    music = root / "music"
+    fixture(music)
+    store = setup(root / "v4_common", music, "Collections/Charts", 64)
+    projection(store, connected=True)
+    (music / "Collections").mkdir()
+    (music / "Compilations").rename(music / "Collections/Charts")
+    for folder in ("Collections/Sampler", "Scores/Film"):
+        (music / folder).mkdir(parents=True)
+        (music / folder / "track.mp3").write_bytes((music / "Record/track.mp3").read_bytes())
+    source = root / "navidrome.db"
+    with sqlite3.connect(source) as db:
+        db.execute("UPDATE media_file SET path='Collections/Charts/track.mp3',album='Chart Hits' "
+                   "WHERE album_id='Compilations'")
+        for key, folder, title in [("Sampler","Collections/Sampler","Mixed Hits"),
+                                   ("Film","Scores/Film","Cinema Hits")]:
+            db.execute("""INSERT INTO media_file
+                SELECT ?, ?, ?, ?, artist, title, 1, participants, mbz_recording_id,
+                       mbz_album_id, track_number, disc_number, library_id, missing, artist_id,
+                       album_artist_id FROM media_file WHERE album_id='Compilations'""",
+                       (key+"1", folder+"/track.mp3", key, title))
+        db.execute("UPDATE library SET total_songs=4")
+    db.close()
+    export(source, "house", 1, store.config_file.parent, artists={
+        "Owner": dict(name="Collection", roles=["albumartist"]),
+        "A": dict(name="Signal & Noise", roles=["artist"], sortName="Noise, Signal"),
+        "Guest": dict(name="Guest", roles=["artist"]),
+    })
+    cfg = store.config_file
+    cfg.write_text(cfg.read_text().replace('navidrome = ""', 'navidrome = "house:1"\nnavidrome_api = true'))
+    return store
+
+
 class Installation(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -261,6 +295,62 @@ class Postgres(unittest.TestCase):
             saved = client.get("/api/settings").json()["config"]
             self.assertEqual(saved["media_classification"]["colors"]["comp_default"], ["#ABCDEF"])
         self.assertFalse((root / "v4_common/_db/sqlite").exists())
+
+    def test_connected_media_categories_and_search(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        store = connected_categories(root)
+        disposable_postgres(self, store)
+        app = create_app(store, token=TOKEN, start_worker=False)
+        with TestClient(app) as client:
+            enroll(client)
+            client.headers["X-Splined"] = "review"
+            catalog = app.state.context.require().catalog
+            catalog.various_artist_path = root / "music/Collections"
+            catalog.soundtracks_path = root / "music/Scores"
+            self.assertEqual(client.post("/refresh").json(), {"tracks": 4})
+
+            def albums(view, query=""):
+                response = client.get("/api/albums", params={"view": view, "q": query})
+                self.assertEqual(response.status_code, 200)
+                return {item["name"]: item["library_group"] for item in response.json()}
+
+            both = {"Mixed Hits": "various-artists", "Cinema Hits": "soundtracks"}
+            self.assertEqual(albums("albums"), both)
+            self.assertEqual(albums("va-ost", "  signal and noise "), both)
+            self.assertEqual(albums("albums", "cinema"), {"Cinema Hits": "soundtracks"})
+            self.assertEqual(albums("fallback", "Guest"), {"Chart Hits": "fallback"})
+            self.assertEqual(albums("search", "same TITLE"), {"Same title": "artist"})
+            self.assertEqual(albums("albums", "%"), {})
+            self.assertEqual(catalog.artist_comp_album_ids("A"), ["nd:house:1:Compilations"])
+            self.assertEqual(catalog.artist_comp_report("A", ["nd:house:1:Film"], verify_tracks=False), [])
+            for text in ["  signal ", "signal and noise", "Noise, Signal"]:
+                response = client.get("/api/artists", params={"q": text, "include_total": True}).json()
+                self.assertEqual(response["artist_total"], 1)
+                self.assertEqual([row["id"] for row in response["artists"]], ["A"])
+                artist = response["artists"][0]
+                self.assertTrue(artist["has_albums_remaining"])
+                self.assertFalse(artist["has_processing_error"])
+                self.assertNotEqual(artist["status"], "incomplete")
+            self.assertEqual(client.get("/api/artists?q=unrelated").json(), [])
+            with patch("webgui.catalog.read_album_tags", side_effect=AssertionError("read audio tags")), \
+                    patch("webgui.catalog.ID3", side_effect=AssertionError("read embedded artwork")), \
+                    patch("webgui.catalog.MutagenFile", side_effect=AssertionError("opened a track")):
+                overview = client.get("/api/artist/overview?id=A").json()
+            self.assertTrue(overview["artist"]["navidrome_connected"])
+            self.assertFalse(overview["artist"]["has_processing_error"])
+            self.assertTrue(overview["artist"]["has_albums_remaining"])
+            self.assertEqual(overview["artist"]["top_tracks"], ["Song"])
+            self.assertEqual([album["name"] for album in overview["comp_albums"]], ["Chart Hits"])
+            with catalog.connect() as db:
+                db.execute("UPDATE albums SET status='error' WHERE album_key=?", ("nd:house:1:Record",))
+            self.assertTrue(client.get("/api/artists").json()[0]["has_processing_error"])
+            catalog.set_album_category("nd:house:1:Sampler", "fallback")
+            self.assertEqual(albums("fallback", "mixed"), {"Mixed Hits": "fallback"})
+            self.assertIn("nd:house:1:Sampler", catalog.artist_comp_album_ids("A"))
+            catalog.set_album_category("nd:house:1:Sampler", "")
+            self.assertEqual(albums("albums"), both)
 
     def test_connected_directory(self):
         tmp = tempfile.TemporaryDirectory()

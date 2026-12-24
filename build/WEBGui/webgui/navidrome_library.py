@@ -62,21 +62,33 @@ class Directory:
         return dict(album_keys=set(paths), song_paths=paths, comp_statuses={},
                     featured_album_keys=set(paths) - self.owned.get(artist_id, set()))
 
-    def listing(self, catalog, query):
+    def album_row(self, key):
+        _, track, _ = self.albums[key]
+        return dict(album_key=key, path=(self.music / track.path).parent,
+                    musicbrainz_albumid=track.release_id)
+
+    def matching_artists(self, keys, matches):
+        for key in keys:
+            artist = self.artists[key]
+            if not matches or matches(artist["name"]) or matches(artist.get("sortName")):
+                yield key, artist
+
+    def album_matches(self, matches):
+        keys = {key for key, (_, track, _) in self.albums.items() if matches(track.album)}
+        for key, _ in self.matching_artists(self.owned.keys() | self.appearances.keys(), matches):
+            keys.update(self.owned.get(key, ()))
+            keys.update(self.appearances.get(key, ()))
+        return keys
+
+    def listing(self, catalog, matches):
         result = []
-        total = 0
-        for key, artist in self.artists.items():
-            if key not in self.primary:
-                continue
-            total += 1
+        for key, artist in self.matching_artists(self.primary, matches):
             name = artist["name"]
-            if query.casefold() not in name.casefold():
-                continue
             result.append(dict(id=key, identity=key, identity_aliases=[], name=name,
                                albums=len(self.owned.get(key, set())),
                                roles=artist["roles"], status="unprocessed",
                                portrait=catalog.artist_thumbnail_url(key), projection_pending=False))
-        return sorted(result, key=lambda row: row["name"].casefold()), total
+        return sorted(result, key=lambda row: (row["name"].casefold(), row["id"])), len(self.primary)
 
     def local_covers(self, connection, target, recording, release):
         relative = target.relative_to(self.music).as_posix()

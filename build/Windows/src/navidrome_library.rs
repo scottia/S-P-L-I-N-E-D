@@ -51,6 +51,8 @@ use std::{
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Directory {
     pub ids: BTreeMap<String, String>,
+    pub(crate) sort_names: HashMap<String, String>,
+    pub(crate) album_artists: HashMap<String, Vec<String>>,
     pub albums: BTreeMap<String, BTreeSet<String>>,
     pub tracks: HashMap<String, BTreeMap<String, BTreeSet<String>>>,
     pub owners: HashMap<String, BTreeSet<String>>,
@@ -62,6 +64,8 @@ pub struct Directory {
 #[derive(Deserialize)]
 struct Artist {
     name: String,
+    #[serde(default, rename = "sortName")]
+    sort_name: Option<String>,
     roles: Vec<String>,
     #[serde(default, rename = "musicBrainzId")]
     mbid: String,
@@ -130,6 +134,9 @@ impl Input {
             };
             if artist.roles.is_empty() {
                 return Err("Missing Navidrome roles".into());
+            }
+            if let Some(sort_name) = &artist.sort_name {
+                directory.sort_names.insert(label.clone(), sort_name.clone());
             }
             labels.insert(id.clone(), label);
         }
@@ -218,6 +225,13 @@ impl Input {
         }
         if tracks.len() != end.count {
             return Err("Incomplete Navidrome import".into());
+        }
+        // Index both owners and track credits for album searches without
+        // scanning the whole artist directory for every result.
+        for (name, keys) in &directory.albums {
+            for key in keys {
+                directory.album_artists.entry(key.clone()).or_default().push(name.clone());
+            }
         }
         Ok(Self {
             tracks,

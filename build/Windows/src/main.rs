@@ -4234,6 +4234,10 @@ fn local_album_art_file(album: &ThumbnailAlbumTarget, configured_stem: &str) -> 
 }
 
 fn representative_album_year(album: &ThumbnailAlbumTarget) -> Option<String> {
+    // A missing year in the Navidrome inventory is not a reason to open audio.
+    if album.album_key.starts_with("nd:") {
+        return None;
+    }
     let track = Path::new(&album.representative_file);
     if !track.starts_with(&album.path) || track == Path::new(&album.path) {
         return None;
@@ -15646,8 +15650,7 @@ fn bind_callbacks(
                         let artist = (app.library.view == LibraryView::Artists && !app.library.show_tracks)
                             .then_some(app.library.focused_artist.as_deref()).flatten();
                         let artist_hidden = artist.is_some_and(|name| {
-                            let key = app.artist_indicator_keys.get(&artist_projection_identity(name))
-                                .map(String::as_str).unwrap_or("");
+                            let key = artist_display_indicator(&app, name);
                             media_indicator_hidden(&app, "ARTIST", key)
                         });
                         app.library.albums.iter().filter(|album| {
@@ -23016,11 +23019,12 @@ fn sync_media_filter_ui(
         state.library.rows()
     };
     apply_library_row_statuses(state, &mut library_rows);
+    let projection = artist_state_summary(state, &library_rows);
     let matched_inventory = !library_rows.is_empty();
     let mut artist_hidden = false;
     library_rows.retain(|row| {
         let hidden = match row.kind.as_str() {
-            "artist" => media_indicator_hidden(state, "ARTIST", &row.status),
+            "artist" => media_indicator_hidden(state, "ARTIST", artist_display_indicator(state, &row.primary)),
             "album" | "album-child" | "folder" | "fallback-album" => {
                 media_indicator_hidden(state, "ALBUM", &row.status)
             }
@@ -23076,7 +23080,6 @@ fn sync_media_filter_ui(
             });
         }
     }
-    let projection = artist_state_summary(state);
     ui.set_status_filter_rows(model(projection.rows));
     ui.set_artist_state_unprocessed_count(projection.unprocessed);
     ui.set_artist_state_album_count(projection.albums);
@@ -25289,17 +25292,29 @@ fn album_name_status_key(key: &str) -> &'static str {
     }
 }
 
+fn artist_display_indicator<'a>(state: &'a ApplicationState, artist: &str) -> &'a str {
+    let identity = artist_projection_identity(artist);
+    state.artist_indicator_keys.get(&identity)
+        .filter(|key| !key.is_empty())
+        .map(String::as_str)
+        .or_else(|| artist_count_fallback(state, &identity))
+        .unwrap_or("")
+}
+
 fn artist_album_fallback_key<'a>(state: &'a ApplicationState, row: &LibraryRow) -> Option<&'a str> {
     if row.kind != "artist" || !row.status.is_empty() {
         return None;
     }
-    let identity = artist_projection_identity(&row.primary);
-    if state.library.artist_art_presence.get(&identity) != Some(&true)
-        || state.library.artist_classification_statuses.get(&identity).is_some_and(|status| status == "albumsComplete")
+    artist_count_fallback(state, &artist_projection_identity(&row.primary))
+}
+
+fn artist_count_fallback<'a>(state: &'a ApplicationState, identity: &str) -> Option<&'a str> {
+    if state.library.artist_art_presence.get(identity) != Some(&true)
+        || state.library.artist_classification_statuses.get(identity).is_some_and(|status| status == "albumsComplete")
     {
         return None;
     }
-    let key = state.artist_album_count_keys.get(&identity)?;
+    let key = state.artist_album_count_keys.get(identity)?;
     state.config.media_classification.types.get(key)
         .filter(|kind| *kind == "ALBUM").map(|_| key.as_str())
 }
@@ -25863,7 +25878,8 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
             format!("{side}:{}", members.join("\n")).as_bytes());
         let saved = &mut state.last_known_classification.artist_names;
         let published = if verified || evidence.missing_artist_art || evidence.complete
-            || evidence.embedding_issues
+            || evidence.embedding_issues || evidence.incomplete_tracks
+            || (art_present == Some(true) && saved.get(&identity).is_some_and(|s| s.evidence.missing_artist_art))
         {
             let current = SavedArtistName { scope, evidence };
             if saved.get(&identity) != Some(&current) {
@@ -27272,11 +27288,12 @@ fn select_filtered_comp_tracks(state: &mut ApplicationState) {
     state.library.select_none();
 }
 
-fn artist_state_summary(state: &ApplicationState) -> MediaFilterProjection {
+fn artist_state_summary(state: &ApplicationState, library_rows: &[LibraryRow]) -> MediaFilterProjection {
     let settings = &state.config.media_classification;
     let mut counts = HashMap::<String, i32>::new();
     let mut comp_report_counts = HashMap::new();
-    let cards = artist_state_overview_model(state);
+    let album_search = !state.library.album_filter.trim().is_empty();
+    let cards = if album_search { None } else { artist_state_overview_model(state) };
     let mut unprocessed = 0;
     let mut total = 0;
     if let Some(cards) = cards {
@@ -27286,12 +27303,7 @@ fn artist_state_summary(state: &ApplicationState) -> MediaFilterProjection {
             increment_classification_count(&mut counts, card.key_indicator.as_str());
         }
         if let Some(artist) = &state.library.focused_artist {
-            if let Some(key) = state.artist_indicator_keys.get(&artist_projection_identity(artist)) {
-                if settings.types.get(key).is_some_and(|value| value == "ARTIST")
-                    && settings.enabled.get(key) != Some(&false) {
-                    increment_classification_count(&mut counts, key);
-                }
-            }
+            increment_classification_count(&mut counts, artist_display_indicator(state, artist));
         }
         let side = state.config.output.embedded_thumbnail_size;
         for track in artist_compilation_report_tracks(state) {
@@ -27302,6 +27314,19 @@ fn artist_state_summary(state: &ApplicationState) -> MediaFilterProjection {
             increment_classification_count(&mut comp_report_counts,
                 &comp_track_presentation_key(state, status, error));
 
+        }
+    } else {
+        for row in library_rows {
+            match row.kind.as_str() {
+                "artist" if !album_search => {
+                    increment_classification_count(&mut counts, artist_display_indicator(state, &row.primary));
+                }
+                "album" | "fallback-album" | "album-child" => {
+                    increment_classification_count(&mut counts, &row.status);
+                    total += 1;
+                }
+                _ => {}
+            }
         }
     }
     let mut rules = media_key_indicator_rules(state).collect::<Vec<_>>();
@@ -27319,7 +27344,7 @@ fn artist_state_summary(state: &ApplicationState) -> MediaFilterProjection {
 
 #[cfg(test)]
 fn status_filter_ui_rows(state: &ApplicationState) -> Vec<UiStatusFilterRow> {
-    artist_state_summary(state).rows
+    artist_state_summary(state, &[]).rows
 }
 
 fn artwork_preview_metric(
@@ -27861,6 +27886,9 @@ fn schedule_visible_compilation_track_checks(
         .lock()
         .ok()
         .map(|app| {
+            if app.library.navidrome_directory.is_some() && !app.library.show_tracks {
+                return Vec::new();
+            }
             let mut paths = app
                 .library
                 .compilation_track_rows()
@@ -28238,7 +28266,9 @@ fn schedule_artist_compilation_report_preload(
     state: &Arc<Mutex<ApplicationState>>,
 ) {
     let prepared = state.lock().ok().and_then(|mut app| {
-        if app.library.view != LibraryView::Artists
+        // Opening the report has its own hydration and verification path.
+        if app.library.navidrome_directory.is_some()
+            || app.library.view != LibraryView::Artists
             || app.library.show_tracks
             || app.phase != RunPhase::Idle
             || app.operation_busy
@@ -29288,10 +29318,14 @@ fn schedule_artist_album_embedded_checks(
         if app.library.show_tracks || (!artist_mode && app.library.view != LibraryView::Albums) {
             return;
         }
-        // Artist overview hydration reads Navidrome and its image cache. Do not
-        // simultaneously walk every audio file on the media share; completion
-        // calls refresh_weak again and starts this validation immediately after
-        // the overview becomes usable.
+        // Navidrome browsing consumes the imported inventory and saved checks.
+        // Explicit album selection and bulk actions may still inspect their targets.
+        let connected = app.library.navidrome_directory.is_some();
+        let bulk = connected && artist_mode && app.artist_bulk_reprocess_requested
+            && app.library.artist_run_scope_active && app.library.focused_album_key.is_none();
+        if connected && app.library.focused_album_key.is_none() && !bulk {
+            return;
+        }
         if artist_mode && app.artist_overview_hydrating {
             return;
         }
@@ -29308,7 +29342,7 @@ fn schedule_artist_album_embedded_checks(
             .and_then(|key| indices_by_key.get(key).copied())
             .into_iter()
             .collect::<Vec<_>>();
-        if artist_mode && app.library.focused_artist.is_some() {
+        if !connected && artist_mode && app.library.focused_artist.is_some() {
             indices.extend(
                 app.library
                     .artist_overview_album_indices(&app.artist_overview_album_keys, true),
@@ -29317,18 +29351,19 @@ fn schedule_artist_album_embedded_checks(
         if artist_mode
             && app.library.artist_run_scope_active
             && app.library.focused_album_key.is_none()
+            && (!connected || bulk)
         {
             for (index, album) in app.library.albums.iter().enumerate() {
                 if album.selected
                     && !app.library.is_curated_fallback(album)
-                    && album.state == AlbumState::Processed
+                    && (bulk || album.state == AlbumState::Processed)
                     && !indices.contains(&index)
                 {
                     indices.push(index);
                 }
             }
         }
-        if artist_mode && visible.iter().any(|(_, kind)| kind == "artist") {
+        if !connected && artist_mode && visible.iter().any(|(_, kind)| kind == "artist") {
             let indexed = &app.library.artist_classification_index.albums_by_artist;
             indices.extend(
                 visible
@@ -29343,7 +29378,9 @@ fn schedule_artist_album_embedded_checks(
             .iter()
             .filter(|(_, kind)| kind == album_row_kind)
             .filter_map(|(key, _)| indices_by_key.get(key.as_str()).copied());
-        indices.extend(visible_albums);
+        if !connected {
+            indices.extend(visible_albums);
+        }
         let mut seen = HashSet::new();
         let targets = indices
             .into_iter()
@@ -29352,6 +29389,7 @@ fn schedule_artist_album_embedded_checks(
             .filter(|album| {
                 !app.library.is_curated_fallback(album)
                     && (album.snapshot.has_local_artwork
+                        || (bulk && classification_static_cover(&app, &album.snapshot))
                         || Some(album.snapshot.album_key.as_str()) == focused_key)
                     && !matches!(
                         album.state,
@@ -33972,6 +34010,10 @@ mod tests {
         assert_eq!(app.config.media_classification.types[fallback_key], "ALBUM");
         assert_eq!(unresolved_artist.status_color, unresolved_artist.count_color);
         assert_ne!(unresolved_artist.status_color, Color::default());
+        assert_eq!(super::artist_display_indicator(&app, "Alpha"), "album_name_cover_present");
+        app.media_indicator_exclusions.insert(fallback_key.clone());
+        assert!(super::media_indicator_hidden(&app, "ARTIST", super::artist_display_indicator(&app, "Alpha")));
+        app.media_indicator_exclusions.clear();
 
         app.library.albums[0].state = super::AlbumState::Incomplete;
         app.library.mark_album_classification_evidence(0);
@@ -33998,6 +34040,29 @@ mod tests {
                 .filter(|row| row.key == "alpha-complete")
                 .all(|row| row.status == "album_name_cover_present")
         );
+        let saved_settings = app.config.media_classification.clone();
+        app.config.media_classification.ranks.insert("album_name_error".into(), 1);
+        app.config.media_classification.colors.insert("album_name_error".into(), vec!["#123456".into()]);
+        super::refresh_artist_classification_statuses(&mut app);
+        assert_eq!(super::artist_display_indicator(&app, "Alpha"), "album_name_error");
+        assert_eq!(app.artist_album_count_keys["alpha"], "album_name_error");
+        let mut ranked_rows = app.library.rows();
+        super::apply_library_row_statuses(&app, &mut ranked_rows);
+        let ranked = super::library_ui_model_from_rows(&app, ranked_rows).row_data(0).unwrap();
+        assert_eq!(ranked.status_color, super::theme_swatch_color("#123456"));
+        assert_eq!(ranked.count_color, ranked.status_color);
+        app.config.media_classification.types.insert("album_name_error".into(), "COMP".into());
+        super::refresh_artist_classification_statuses(&mut app);
+        assert_eq!(super::artist_display_indicator(&app, "Alpha"), "album_name_cover_present");
+        app.config.media_classification.types.insert("album_name_error".into(), "ARTIST".into());
+        super::refresh_artist_classification_statuses(&mut app);
+        assert_eq!(app.artist_indicator_keys["alpha"], "album_name_error");
+        app.config.media_classification.enabled.insert("album_name_error".into(), false);
+        super::refresh_artist_classification_statuses(&mut app);
+        assert_eq!(super::artist_display_indicator(&app, "Alpha"), "album_name_cover_present");
+        app.config.media_classification = saved_settings;
+        super::refresh_artist_classification_statuses(&mut app);
+
         let key = album_embedded_check_key(
             &album_path.to_string_lossy(),
             app.config.output.embedded_thumbnail_size,
@@ -34938,6 +35003,9 @@ mod tests {
             cover_path: String::new(),
         };
         assert_eq!(super::representative_album_year(&album).as_deref(), Some("2004"));
+        album.album_key = "nd:house:1:fixture".into();
+        assert_eq!(super::representative_album_year(&album), None);
+        album.album_key = "fixture".into();
         album.title = "Vespertine".into();
         assert_eq!(super::representative_album_year(&album), None);
     }
