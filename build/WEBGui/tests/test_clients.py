@@ -474,10 +474,26 @@ class Postgres(unittest.TestCase):
                 tags.save(path)
                 return hashlib.sha256(image.getvalue()).hexdigest()
 
-            self.assertEqual(status()["status"], "blue")
+            missing = status()
+            self.assertEqual(missing["status"], "blue")
+            self.assertIsNone(missing["thumbnail"])
             side = catalog.comp_thumbnail_side
+            artwork(side // 2, "red")
+            undersized = status()
+            self.assertTrue(undersized["thumbnail"])
+            self.assertFalse(undersized["save_existing_sha256"])
             digest = artwork(side, "blue")
-            self.assertEqual(status()["save_existing_sha256"], digest)
+            original = path.read_bytes()
+            pending = status()
+            self.assertFalse(pending["completed"])
+            self.assertEqual(pending["save_existing_sha256"], digest)
+            prefix, data = pending["thumbnail"].split(",", 1)
+            self.assertEqual(prefix, "data:image/jpeg;base64")
+            thumbnail = base64.b64decode(data)
+            with Image.open(BytesIO(thumbnail)) as preview:
+                self.assertEqual(preview.size, (80, 80))
+                self.assertGreater(preview.getpixel((0, 0))[2], 240)
+            self.assertEqual(path.read_bytes(), original)
             # A local album confirms this recording/artist pair. Exercise
             # the real save path, then reopen the report from PostgreSQL.
             with catalog.connect() as db:
@@ -488,10 +504,19 @@ class Postgres(unittest.TestCase):
             target = {"album_id": group["id"], "track_key": key, "sha256": digest}
             with patch("webgui.services.compilation.lookup_recording_artist_ids",
                        side_effect=AssertionError("unexpected remote lookup")):
+                preview = client.get("/api/fallback/track", params={"id": group["id"], "key": key})
+                self.assertTrue(preview.json()["image"])
+                # Neither preview can stand in for the original embedded picture.
+                wrong = {**target, "sha256": hashlib.sha256(thumbnail).hexdigest()}
+                rejected = client.post("/api/fallback/save-existing-artwork",
+                                       json={"artist_id": "A", "tracks": [wrong]})
+                self.assertFalse(rejected.json()[0]["saved"])
+                self.assertEqual(status()["save_existing_sha256"], digest)
                 response = client.post("/api/fallback/save-existing-artwork",
                                        json={"artist_id": "A", "tracks": [target]})
             self.assertEqual(response.status_code, 200)
             self.assertTrue(response.json()[0]["saved"])
+            self.assertEqual(path.read_bytes(), original)
             verified = status()
             self.assertEqual(verified["status"], "green")
             self.assertFalse(verified["save_existing_sha256"])

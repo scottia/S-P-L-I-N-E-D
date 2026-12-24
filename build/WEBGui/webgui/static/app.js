@@ -2665,8 +2665,10 @@ function compRowLabel(track) {
   return compTrackNeedsArtwork(track) ? "Needs art" : compTrackStatusLabel(track) || "Pending";
 }
 function compSaveTargets(groups) {
+  // A skipped save leaves the original cover eligible for a manual retry.
+  // The server checks its digest and recording identity again on each save.
   return groups.flatMap(group => group.tracks.filter(track => !track.checking && !track.checkError &&
-    !track.saveError && displayedCompTrackStatus(track) === "blue" && track.save_existing_sha256)
+    displayedCompTrackStatus(track) === "blue" && track.save_existing_sha256)
     .map(track => ({album_id: group.id, track_key: track.key, sha256: track.save_existing_sha256})));
 }
 function inspectCompTrack({group, track}) {
@@ -2746,8 +2748,8 @@ function renderCompRows(groups, busy) {
       row.onclick = () => inspectCompTrack(entry);
       const art = (current && (artist ? state.compTrack : state.fallbackTrack)?.image) || track.thumbnail || track.image;
       const label = compRowLabel(track);
-      const signature = JSON.stringify([group.id, track.key, current, art, label, track.saveError, track.checkError]);
-      if (row.dataset.signature === signature) continue;
+      const signature = JSON.stringify([group.id, track.key, current, label, track.saveError, track.checkError]);
+      if (row.dataset.signature === signature && row.firstElementChild?.getAttribute("src") === (imageSource(art) || null)) continue;
       row.dataset.signature = signature;
       row.className = "fallback-track" + (current ? " selected" : "");
       row.removeAttribute("style");

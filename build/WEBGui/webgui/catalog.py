@@ -505,6 +505,20 @@ def embedded_track_artwork_bytes(path: Path, *, strict: bool = False) -> bytes |
     return artwork
 
 
+def _comp_row_thumbnail(artwork: bytes) -> str | None:
+    """Render a list preview from the front picture already read for the report."""
+    try:
+        with Image.open(BytesIO(artwork)) as image:
+            if image.format not in {"JPEG", "PNG", "WEBP"} or image.width * image.height > 64 * 1024 * 1024:
+                return None
+            image.thumbnail((80, 80), Image.Resampling.LANCZOS)
+            output = BytesIO()
+            ImageOps.exif_transpose(image).convert("RGB").save(output, format="JPEG", quality=82)
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return None
+    return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+
+
 def embedded_track_image(path: Path, *, cache: Path | None = None) -> bytes | None:
     artwork = embedded_track_artwork_bytes(path)
     if not artwork:
@@ -5039,6 +5053,7 @@ class Catalog:
         if not recorded:
             return {"status": states["pending_artwork"], "completed": False, "repairable": False,
                     "artwork_present": bool(width and height), "width": width, "height": height,
+                    "thumbnail": _comp_row_thumbnail(artwork) if width and height else None,
                     "save_existing_sha256": digest if preferred else "", "side": side}
 
         # A repair verifies the newly written bytes before updating the saved
