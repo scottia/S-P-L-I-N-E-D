@@ -24,8 +24,10 @@ pub struct Setup {
     pub comp_folder: PathBuf,
     pub side: u32,
     pub navidrome: String,
+    #[serde(default)]
+    pub navidrome_api: bool,
     #[serde(skip)]
-    workspace: Config,
+    pub(crate) workspace: Config,
     #[serde(skip)]
     standalone: bool,
 }
@@ -60,7 +62,7 @@ impl Setup {
         Ok(setup)
     }
 
-    fn apply_workspace(&mut self) {
+    pub(crate) fn apply_workspace(&mut self) {
         self.music = PathBuf::from(&self.workspace.library.music_library);
         let curated = Path::new(&self.workspace.library.curated_compilations_path);
         if let Ok(relative) = curated.strip_prefix(&self.music) {
@@ -82,6 +84,7 @@ impl Setup {
             comp_folder: PathBuf::from("Compilations"),
             side: workspace.output.embedded_thumbnail_size,
             navidrome: String::new(),
+            navidrome_api: false,
             standalone,
             workspace,
         };
@@ -329,7 +332,11 @@ pub(crate) fn publish_projection(
 
 pub fn refresh(db: &mut Connection, config: &Setup) -> Result<usize> {
     checked(&config.music)?;
-    media_database::refresh_workspace(db, &config.workspace)?;
+    if config.navidrome_api {
+        crate::navidrome_library::snapshot(&config.workspace,config)?;
+    } else {
+        media_database::refresh_workspace(db, &config.workspace)?;
+    }
     Ok(db.query_row("SELECT count(*) FROM tracks", [], |row| {
         row.get::<_, i64>(0)
     })? as usize)

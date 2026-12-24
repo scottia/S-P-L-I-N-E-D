@@ -2940,10 +2940,15 @@ async fn run_compilation_album(
 
         let (recording_mbid, artist_mbids) = resolved_track_authority(config, track);
         let search_artist = focused_track_artist(&track.artist);
-        let local_albums = review_local_compilation_artworks(
-            config, recording_mbid.as_deref().unwrap_or(""), &artist_mbids,
-            &album.path, &search_artist, &track.title, local_album_tracks,
-        ).unwrap_or_else(|error| {
+        let recording = recording_mbid.as_deref().unwrap_or("");
+        let local_albums = match crate::navidrome_library::connected(config) {
+            Ok(Some(_)) => crate::navidrome_library::local_covers(config, &track.path, recording),
+            Ok(None) => review_local_compilation_artworks(
+                config, recording, &artist_mbids, &album.path, &search_artist,
+                &track.title, local_album_tracks,
+            ),
+            Err(error) => Err(error.to_string()),
+        }.unwrap_or_else(|error| {
             gui_events::emit(json!({"event": "compilation_lookup_warning",
                 "track_path": track.path, "message": format!("Artist Album lookup unavailable: {error}")}));
             Vec::new()

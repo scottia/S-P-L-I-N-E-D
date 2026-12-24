@@ -14,6 +14,8 @@ def settings(storage):
     uuid.UUID(cfg["installation"])
     if not isinstance(cfg["navidrome"], str):
         raise ValueError("Use an empty source or a Navidrome server and library")
+    if type(cfg.get("navidrome_api", False)) is not bool or (cfg.get("navidrome_api") and not cfg["navidrome"]):
+        raise ValueError("Connected mode needs a Navidrome library scope")
     if Path(cfg["comp_folder"]).anchor or ".." in Path(cfg["comp_folder"]).parts:
         raise ValueError("Use a relative compilation folder")
     if not 64 <= cfg["side"] <= 4096:

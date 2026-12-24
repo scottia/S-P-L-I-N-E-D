@@ -6424,6 +6424,62 @@ fn open_workspace(
         });
     });
 
+    // Poll the client-specific atomic export off the UI thread. Keep the
+    // current artist and selection in place until a complete update is ready.
+    let navidrome_timer = Timer::default();
+    let navidrome_window = ui.as_weak();
+    let navidrome_state = Arc::clone(&state);
+    let importing = Arc::new(AtomicBool::new(false));
+    let restore_pending = Arc::clone(&interface_restore_pending_restart);
+    navidrome_timer.start(TimerMode::Repeated, Duration::from_secs(60), move || {
+        if restore_pending.load(Ordering::SeqCst)
+            || navidrome_window.upgrade().is_none_or(|window| window.get_setup_required())
+        {
+            return;
+        }
+        let (config, active) = {
+            let Ok(app) = navidrome_state.try_lock() else { return };
+            let Some(active) = app.library.navidrome_directory.clone() else { return };
+            if app.operation_busy || app.phase != RunPhase::Idle || importing.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            (app.config.clone(), active)
+        };
+        let state = Arc::clone(&navidrome_state);
+        let weak = navidrome_window.clone();
+        let running = Arc::clone(&importing);
+        std::thread::spawn(move || {
+            let result = splined_core::navidrome_library::changed(&config, Some(&active))
+                .map_err(|e| e.to_string())
+                .and_then(|changed| if changed {
+                    media_snapshot(&config, false).map(Some)
+                } else {
+                    Ok(None)
+                });
+            running.store(false, Ordering::SeqCst);
+            if matches!(result, Ok(None)) {
+                return;
+            }
+            let _ = slint::invoke_from_event_loop(move || {
+                {
+                    let Ok(mut app) = state.lock() else { return };
+                    if app.operation_busy || app.phase != RunPhase::Idle
+                        || app.config.library.music_library != config.library.music_library
+                        || app.config.scan.cache_dir != config.scan.cache_dir
+                        || !app.library.navidrome_directory.as_ref().is_some_and(|dir| Arc::ptr_eq(dir, &active))
+                    {
+                        return;
+                    }
+                    if let Err(error) = result.and_then(|snapshot| app.library.replace_snapshot(snapshot.unwrap())) {
+                        app.push_log(format!("Navidrome import deferred · {error}"));
+                        return;
+                    }
+                }
+                refresh_weak(&weak, &state);
+            });
+        });
+    });
+
     let scheduled_backup_timer = Timer::default();
     let scheduled_backup_weak = ui.as_weak();
     let scheduled_backup_state = Arc::clone(&state);

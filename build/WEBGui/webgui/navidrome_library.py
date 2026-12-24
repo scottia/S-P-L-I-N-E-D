@@ -1,0 +1,237 @@
+"""Navidrome supplies the directory. Only track/album evidence goes to local matching."""
+from collections import defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+from hashlib import sha256
+import json
+import threading
+
+from . import database, library
+from .setup import settings
+from .storage import local_path
+
+
+class Directory:
+    def __init__(self, cfg, metadata, tracks):
+        self.scope = cfg["navidrome"]
+        self.music = Path(cfg["music"])
+        self.artists = metadata["artists"]
+        self.fingerprint = sha256(json.dumps([metadata["sha256"],cfg["comp_folder"]]).encode()).hexdigest()
+        self.appearances = defaultdict(lambda: defaultdict(list))
+        self.owned = defaultdict(set)
+        self.albums = {}
+        self.comp = set()
+        self.primary = set()
+        for t in tracks:
+            data = json.loads(t.participants)
+            roles = data["roles"]
+            primary = data.get("artist_id")
+            if not primary or primary not in self.artists or t.credits != [c["id"] for c in roles["artist"]]:
+                raise ValueError("Invalid Navidrome track credits")
+            self.primary.add(primary)
+            owners = roles.get("albumartist") or []
+            owner = data.get("album_artist_id") or (owners[0]["id"] if owners else "")
+            if not owner or owner not in self.artists:
+                raise ValueError("Navidrome album owner missing from the selected library")
+            if t.album_key not in self.albums:
+                self.albums[t.album_key] = (owner, t, data)
+            for ref in [*owners, {"id": owner}]:
+                if ref["id"] not in self.artists:
+                    raise ValueError("Unknown Navidrome album credit")
+                self.owned[ref["id"]].add(t.album_key)
+            for credit in t.credits:
+                if credit not in self.artists:
+                    raise ValueError("Unknown Navidrome track credit")
+                self.appearances[credit][t.album_key].append(t.path)
+            if t.compilation:
+                self.comp.add(t.album_key)
+        self.updated = ""
+
+    def identity(self, artist_id):
+        item = self.artists[artist_id]
+        owned = self.owned.get(artist_id, set())
+        path = next((self.music / self.albums[k][1].path for k in sorted(owned - self.comp)), None)
+        artist = dict(artist_key=artist_id, selection_id=artist_id, artist_name=item["name"],
+                      musicbrainz_artistid=item.get("musicBrainzId", ""), status="unprocessed",
+                      primary_path=str(path.parent.parent) if path else "", album_count=len(owned))
+        aliases = [{**artist, "art004_album_key": k} for k in sorted(owned)] or [artist]
+        return artist, aliases
+
+    def appearance(self, artist_id):
+        paths = self.appearances.get(artist_id, {})
+        return dict(album_keys=set(paths), song_paths=paths, comp_statuses={},
+                    featured_album_keys=set(paths) - self.owned.get(artist_id, set()))
+
+    def listing(self, catalog, query):
+        result = []
+        total = 0
+        for key, artist in self.artists.items():
+            if key not in self.primary:
+                continue
+            total += 1
+            name = artist["name"]
+            if query.casefold() not in name.casefold():
+                continue
+            result.append(dict(id=key, identity=key, identity_aliases=[], name=name,
+                               albums=len(self.owned.get(key, set())),
+                               roles=artist["roles"], status="unprocessed",
+                               portrait=catalog.artist_thumbnail_url(key), projection_pending=False))
+        return sorted(result, key=lambda row: row["name"].casefold()), total
+
+    def local_covers(self, connection, target, recording, release):
+        relative = target.relative_to(self.music).as_posix()
+        # Use the target ID relationship, even if the curated album has no
+        # release tag. Neither titles nor display separators establish a match.
+        matches = connection.raw.execute("""
+            SELECT DISTINCT ON (s.album_key) s.* FROM public.tracks d
+            JOIN public.tracks s ON s.recording=d.recording AND s.compilation=0
+            WHERE d.path=%s AND d.compilation=1 AND d.recording<>''
+              AND s.album_key<>d.album_key AND s.cover<>''
+              AND EXISTS (SELECT 1 FROM public.credits a JOIN public.credits b
+                ON a.artist_id=b.artist_id WHERE a.path=d.path AND b.path=s.path)
+            ORDER BY s.album_key,s.path""", (relative,))
+        results = []
+        for source in matches:
+            if (recording and source["recording"] != recording) or (
+                    release and source["release_id"] != release):
+                continue
+            path = library.media({"music": self.music}, source["path"])
+            cover = library.media({"music": self.music}, source["cover"])
+            if not path.is_file() or not cover.is_file() or path.parent != cover.parent:
+                continue
+            results.append(dict(track_path=str(path), track_title=source["title"],
+                track_artist=source["artist"], album_path=str(path.parent), album_name=source["album"],
+                album_artist=json.loads(source["participants"]).get("album_artist") or source["artist"],
+                musicbrainz_albumid=source["release_id"], cover_path=str(cover),
+                embedded_track=False, kind="artist-album-cover"))
+        return results
+
+    def publish(self, db, tracks):
+        # The UI's existing artwork operations use scoped album and file rows.
+        # Keep their mutable state on repeated imports. Don't reuse standalone data.
+        db.execute("SELECT pg_advisory_xact_lock(741520205)")
+        db.execute("""CREATE TABLE IF NOT EXISTS public.navidrome_import (
+            singleton BOOLEAN PRIMARY KEY CHECK(singleton), scope TEXT NOT NULL,
+            music TEXT NOT NULL, fingerprint TEXT NOT NULL, refreshed TIMESTAMPTZ NOT NULL)""")
+        old = db.execute("SELECT * FROM public.navidrome_import").fetchone()
+        if old and (old["scope"] != self.scope or old["music"] != str(self.music)):
+            raise ValueError("Choose a fresh workspace for a different Navidrome library")
+        if not old and db.execute("""SELECT EXISTS(SELECT FROM splined_workspace.albums)
+            OR EXISTS(SELECT FROM public.tracks) AS used""").fetchone()["used"]:
+            raise ValueError("Start a fresh v4 workspace before connecting Navidrome")
+        if old and old["fingerprint"] == self.fingerprint and db.execute(
+                "SELECT count(*) AS n FROM public.tracks").fetchone()["n"] == len(tracks):
+            self.updated = old["refreshed"].isoformat()
+            return
+        if db.execute("""SELECT EXISTS(SELECT FROM splined_workspace.web_jobs WHERE kind<>'index'
+                AND state IN ('queued','running','waiting','paused','staged')) AS busy""").fetchone()["busy"]:
+            raise ValueError("Finish pending work before refreshing the Navidrome library")
+        now = datetime.now(timezone.utc).isoformat()
+        db.execute("SET LOCAL search_path=splined_workspace,public")
+        with db.cursor() as cur:
+            for table in ("artists", "albums", "tracks"):
+                cur.execute(f"CREATE TEMP TABLE nd_{table} (LIKE {table} INCLUDING DEFAULTS) ON COMMIT DROP")
+            counts = defaultdict(int)
+            for t in tracks:
+                counts[t.album_key] += 1
+            with cur.copy("""COPY nd_artists(artist_key,artist_name,musicbrainz_artistid,primary_path,
+                    album_count,created_at,updated_at,last_seen_at,splined_version) FROM STDIN""") as copy:
+                for key in self.owned.keys() | self.appearances.keys() | self.primary:
+                    item = self.artists[key]
+                    artist, _ = self.identity(key)
+                    copy.write_row((key, item["name"], artist["musicbrainz_artistid"], artist["primary_path"],
+                                    artist["album_count"], now, now, now, "4.0.0"))
+            with cur.copy("""COPY nd_albums(album_key,artist_key,album_name,musicbrainz_albumid,
+                    musicbrainz_releasegroupid,release_year,compilation,path,representative_file,
+                    tag_signature,track_count,cover_found,cover_path,created_at,updated_at,
+                    last_seen_at,splined_version) FROM STDIN""") as copy:
+                for key, (owner, t, data) in self.albums.items():
+                    file = self.music / t.path
+                    copy.write_row((key, owner, t.album, t.release_id, data.get("mbz_release_group_id") or "",
+                                    str(data.get("date") or "")[:4], int(key in self.comp), str(file.parent),
+                                    str(file), t.source_track, counts[key], int(bool(t.cover)),
+                                    str(self.music / t.cover) if t.cover else "", now, now, now, "4.0.0"))
+            with cur.copy("""COPY nd_tracks(track_key,album_key,path,title,artist_name,
+                    musicbrainz_recordingid,musicbrainz_artistid,file_size,file_mtime_ns,
+                    updated_at,splined_version) FROM STDIN""") as copy:
+                for t in tracks:
+                    data = json.loads(t.participants)
+                    copy.write_row((t.source_track, t.album_key, str(self.music / t.path), t.title,
+                                    t.artist, t.recording, data.get("mbz_artist_id") or "",
+                                    data.get("size") or 0, 0, now, "4.0.0"))
+            for table, key, fields in (
+                ("artists", "artist_key", "artist_name musicbrainz_artistid primary_path album_count"),
+                ("albums", "album_key", "artist_key album_name musicbrainz_albumid musicbrainz_releasegroupid release_year compilation path representative_file tag_signature track_count cover_found cover_path"),
+                ("tracks", "track_key", "album_key path title artist_name musicbrainz_recordingid musicbrainz_artistid file_size"),
+            ):
+                update = ", ".join(f"{f}=excluded.{f}" for f in fields.split())
+                cur.execute(f"INSERT INTO {table} SELECT * FROM nd_{table} ON CONFLICT({key}) DO UPDATE SET {update}, updated_at=excluded.updated_at")
+            for table, key in (("tracks", "track_key"), ("albums", "album_key"), ("artists", "artist_key")):
+                cur.execute(f"DELETE FROM {table} t WHERE NOT EXISTS (SELECT 1 FROM nd_{table} n WHERE n.{key}=t.{key})")
+        db.execute("""UPDATE catalog_index_state SET active_generation_id=%s,
+                      catalog_state='ready',updated_at=now() WHERE singleton""", (self.fingerprint,))
+        db.execute("SET LOCAL search_path=public")
+        database.refresh(db, tracks)
+        db.execute("""INSERT INTO navidrome_import VALUES (true,%s,%s,%s,%s)
+                      ON CONFLICT(singleton) DO UPDATE SET fingerprint=excluded.fingerprint,
+                      refreshed=excluded.refreshed""", (self.scope, str(self.music), self.fingerprint, now))
+        self.updated = now
+
+
+class Imports:
+    def __init__(self, storage, context):
+        self.storage = storage
+        self.context = context
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.stamp = None
+        self.message = ""
+
+    def refresh(self, *, manual=False):
+        with self.lock:
+            cfg = settings(self.storage)
+            connected = cfg.get("navidrome_api", False)
+            if connected != self.context.navidrome_connected:
+                raise ValueError("Reopen WebGUI after changing the library source")
+            if not connected:
+                if not manual:
+                    return
+                metadata = {}
+            else:
+                file = local_path(self.storage.config_file.with_name("navidrome.jsonl"))
+                stat = file.stat()
+                stamp = (stat.st_mtime_ns, stat.st_size, cfg["navidrome"], cfg["comp_folder"])
+                if not manual and self.stamp == stamp and self.context.require().catalog.navidrome_directory:
+                    return
+                metadata = {}
+            if connected and self.context.require().catalog.music != Path(cfg["music"]):
+                raise ValueError("The Navidrome mapping must match the WebGUI music folder")
+            tracks = library.index(self.storage, cfg, projection=metadata if connected else None)
+            if connected and (file.stat().st_mtime_ns, file.stat().st_size) != stamp[:2]:
+                raise ValueError("Navidrome export changed while reading")
+            directory = Directory(cfg, metadata, tracks) if connected else None
+            if not manual and not directory:
+                return
+            with database.connect(self.storage) as db:
+                database.assert_owner(db, cfg["installation"])
+                if directory:
+                    directory.publish(db, tracks)
+                else:
+                    database.refresh(db, tracks)
+            if directory:
+                catalog = self.context.require().catalog
+                catalog.appearance_cache.clear()
+                catalog.metadata_cache.clear()
+                catalog.portrait_cache.clear()
+                catalog.navidrome_directory = directory
+                self.stamp = stamp
+                self.message = f"Navidrome · {len(tracks)} tracks · {directory.updated}"
+            return len(tracks)
+
+    def run(self):
+        while not self.stop.is_set():
+            try:
+                self.refresh()
+            except Exception as exc:
+                self.message = f"Navidrome import deferred ({type(exc).__name__}). Previous data retained."
+            self.stop.wait(60)

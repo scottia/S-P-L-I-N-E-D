@@ -156,7 +156,8 @@ class Database:
             raise ValueError("PostgreSQL pool_timeout must be positive")
         from .database import connection_parameters
         from .storage import installation_storage
-        self.parameters = connection_parameters(storage or installation_storage())
+        self.storage = storage or installation_storage()
+        self.parameters = connection_parameters(self.storage)
         self._url = url
         self._pool_max_size = int(pool_max_size)
         self._pool_timeout = float(pool_timeout)
@@ -262,6 +263,15 @@ class Database:
         )
         with closing(self.connect()) as db, db:
             db.raw.execute("SELECT pg_advisory_xact_lock(741520205)")
+            from .setup import settings
+            from .database import assert_owner
+            if db.raw.info.dbname not in {"splined_v4", "splined_dev4"}:
+                raise ValueError("Database reset requires the selected v4 installation")
+            db.raw.execute("SET LOCAL search_path=public")
+            assert_owner(db.raw, settings(self.storage)["installation"])
+            db.raw.execute("TRUNCATE TABLE public.credits, public.tracks, public.verified_art")
+            db.raw.execute("DROP TABLE IF EXISTS public.navidrome_import")
+            db.raw.execute("SET LOCAL search_path=splined_workspace,public")
             before = {
                 name: int(
                     db.raw.execute(f'SELECT count(*) AS n FROM "{name}"').fetchone()["n"]

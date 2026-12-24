@@ -98,15 +98,25 @@ Run setup only once. The [standalone Compose file](../build/WEBGui/compose.splin
 
 **Existing PostgreSQL server.** The single-service development build uses the existing server and login from `PGHOST`, `PGPORT`, `PGUSER` and `PGPASSWORD`. Set `SPLINEDEV4_POSTGRES_DB=splined_dev4` in the host Compose environment for `PGDATABASE`. On first start the development wrapper creates only that database if the login has `CREATEDB`. Otherwise a server administrator can create it empty with the existing login as owner. No role creation or password change is needed. Keep the same login available on restarts. The WebGUI installation ID and empty-database checks still apply. Pass `SPLINED_WEB_TOKEN` through to the service. Existing evaluation installations keep their installation identity. Use Create Admin to enroll the first account. The WebGUI needs write access to its configuration and credential folders. It needs no SQLite mounts.
 
-## Import once, match locally
+## Navidrome library and scheduled imports
 
-The preferred source is an authorized Navidrome library. The first adapter uses a **consistent offline Navidrome SQLite backup**. Run it on the host that can read that backup. Keep the backup outside application storage. The example selects library 1 on a server labelled `home`. From the repository root run
+Navidrome supplies the identities for both clients. The artist list shows one entry per distinct primary `media_file.artist_id` in the selected library. Names and artwork references come from the API. The importer keeps ordered track artists and album artists for matching, including secondary appearances. It never splits the display text. Each `album_id` remains distinct even when two releases occupy one folder or lack MusicBrainz release IDs.
+
+### Connect a client
+
+1. Initialize the client's own empty v4 workspace and set the music directory to the root of the selected Navidrome library. Windows creates its private `config.toml` on opening **Local matches**. On an existing test installation, finish pending jobs and use the client's confirmed v4 database reset before changing sources.
+2. In that client's `_config/windows/config.toml` or `_config/webgui/config.toml`, set `navidrome = "home:1"` and `navidrome_api = true`. The label `home` identifies the server and `1` is the accessible music folder ID. Keep each client's installation ID and its own path mapping.
+3. Run the host adapter with the WebGUI Python dependencies available, a completed Navidrome backup or a directory of `navidrome_backup_*.db` files, and the authorized client's provider credential file. Keep the backup outside SPLINED storage. Start one process for each client you want to refresh. Replace the example paths below with the paths on the host running the adapter.
 
 ```sh
-python3 build/navidrome_export.py /path/to/navidrome.db home 1 build/WEBGui/v4_common/_config/webgui
+python3 build/navidrome_export.py /backups/navidrome home 1 /data/v4_common/_config/webgui --api-credential /data/v4_common/_credentials/webgui/navidrome.json --interval-minutes 30
+python3 build/navidrome_export.py /backups/navidrome home 1 /data/v4_common/_config/windows --api-credential /data/v4_common/_credentials/windows/navidrome.json --interval-minutes 30
 ```
 
-For Windows, supply the Windows installation’s `_config/windows` directory as the last argument. Run the export separately for each installation. Map the same library root that Navidrome uses. Set `navidrome = "home:1"` in that client’s configuration, reopen it and choose **Refresh library**. Repeating the export and refresh picks up changes. Set `navidrome = ""` to use local files alone.
+4. Reopen the client after the first export. Each running client checks its own export every minute. Omit `--interval-minutes` for a single export. The host process must stay running for scheduled exports. The selected backup must include the entire mapped MP3 or FLAC library. The API and backup must agree on library artist IDs. A scan in progress, missing files, duplicate identities or an incomplete export defer the update. The active list changes only after a successful transaction.
+5. To use standalone folder indexing on a fresh workspace, leave `navidrome = ""` and `navidrome_api = false`. The optional offline-only export remains available for local matches without a connected directory.
+
+The adapter checks library access, scan state and paged `search3` results before publishing. It uses the backup for library-relative paths and source relationships. Treat each client's generated `navidrome.jsonl` as private library metadata.
 
 The adapter reads the [media file fields](https://github.com/navidrome/navidrome/blob/abf5bd951c8bde2e4ad1461c29dea2c42d38d68f/model/mediafile.go) and [participant roles](https://github.com/navidrome/navidrome/blob/abf5bd951c8bde2e4ad1461c29dea2c42d38d68f/persistence/sql_participations.go) of the selected library. It passes through relative paths, track and album IDs, artist credits in order, other roles, disc and track numbers, compilation membership and available recording and release IDs. No user accounts, sessions or playback history are exported. Each client reads its own `navidrome.jsonl` on refresh and checks the source and record count before committing. An incomplete import leaves the previous library available.
 
@@ -117,7 +127,7 @@ The adapter reads the [media file fields](https://github.com/navidrome/navidrome
 
 ## Remaining work
 
-This first build exercises one mapped library, manual refresh and per-track review. The next integration work is scheduled imports, richer artist views and the full artwork tools. Keep matching local. Use MusicBrainz to supplement missing or ambiguous evidence or on explicit request.
+This build supports one mapped library per client, a scheduled host adapter, manual refresh and per-track review. Test a full import and a subsequent update before switching an installed workspace. Keep matching local. Use MusicBrainz to supplement missing or ambiguous evidence or on explicit request.
 
 Reuse the Navtagger API approach for authenticated capability checks, library selection, bounded requests and targeted refresh after verified changes. Keep provider credentials in the client. The optional SPLINED plugin can expose artwork actions inside Navidrome with its own settings. Save `artist.*`, `banner.*` and `cover.*` in the music folders so players can use them. A failed refresh must never repeat a completed write. Neither client depends on the plugin.
 

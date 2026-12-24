@@ -74,4 +74,8 @@ el('embed').onclick=()=>run(async()=>{
   selected=null;
   el('status').textContent='Front picture embedded and verified.';
 });
-run(load);
+run(async () => {
+  await load();
+  const source = await api('/api/navidrome/import');
+  if (source.message) el('status').textContent = source.message;
+});

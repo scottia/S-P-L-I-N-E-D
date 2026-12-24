@@ -377,6 +377,7 @@ pub struct LibraryState {
     artist_owner_keys: BTreeMap<String, String>,
     artist_owner_labels: BTreeMap<String, ArtistOwnerLabel>,
     pending_artist_inventory: Option<ArtistCatalogInventory>,
+    pub navidrome_directory: Option<Arc<crate::navidrome_library::Directory>>,
     artist_positioned_tracks: PositionedArtistTracks,
     artist_separator_regex: String,
     artist_catalog_categories: BTreeMap<String, AlbumLibraryGroup>,
@@ -600,6 +601,7 @@ impl LibraryState {
             artist_owner_keys: BTreeMap::new(),
             artist_owner_labels: BTreeMap::new(),
             pending_artist_inventory,
+            navidrome_directory: None,
             artist_positioned_tracks: PositionedArtistTracks::new(),
             artist_separator_regex: artist_separator_regex.to_string(),
             artist_catalog_categories: BTreeMap::new(),
@@ -620,6 +622,14 @@ impl LibraryState {
 
     fn resolve_artist_catalog(&mut self) {
         self.classify_artist_catalog_albums();
+        if let Some(directory) = self.pending_artist_inventory.as_ref().and_then(|inventory| inventory.directory.clone()) {
+            self.artist_appearance_album_keys = directory.albums.clone();
+            self.artist_appearance_musicbrainz_ids = directory.mbids.clone().into_iter().collect();
+            self.navidrome_directory = Some(directory);
+            self.pending_artist_inventory = None;
+            self.invalidate_artist_projection();
+            return;
+        }
         let projection = self
             .pending_artist_inventory
             .take()
@@ -701,6 +711,9 @@ impl LibraryState {
     }
 
     fn resolve_catalog_album_category(&self, album: &AlbumEntry) -> AlbumLibraryGroup {
+        if album.snapshot.album_key.starts_with("nd:") {
+            return self.album_library_group(album);
+        }
         if !self.category_paths_configured
             && !self
                 .category_overrides
@@ -752,6 +765,7 @@ impl LibraryState {
             artist_owner_keys: BTreeMap::new(),
             artist_owner_labels: BTreeMap::new(),
             pending_artist_inventory: None,
+            navidrome_directory: None,
             artist_positioned_tracks: PositionedArtistTracks::new(),
             artist_separator_regex: crate::config::DEFAULT_ARTIST_SEPARATOR_REGEX.to_string(),
             artist_catalog_categories: BTreeMap::new(),
@@ -831,6 +845,13 @@ impl LibraryState {
     }
 
     fn album_library_group(&self, album: &AlbumEntry) -> AlbumLibraryGroup {
+        if album.snapshot.album_key.starts_with("nd:") {
+            return if album.snapshot.compilation {
+                AlbumLibraryGroup::MiscCurated
+            } else {
+                AlbumLibraryGroup::Artist
+            };
+        }
         self.album_library_group_for_path(&album.snapshot.album_key, &album.snapshot.path, &album.snapshot.album_mbid)
     }
 
@@ -1050,6 +1071,7 @@ impl LibraryState {
     /// Album ownership, SQLite keys and per-track credits remain unchanged;
     /// only the visible Artist presentation consumes this connected mapping.
     fn build_artist_presentation_aliases(&self) -> HashMap<String, String> {
+        if self.navidrome_directory.is_some() { return HashMap::new(); }
         let mut ids_by_name = HashMap::<String, HashSet<String>>::new();
         let comp_policy = crate::comp_report_policy::policy();
         let mut identities_by_selected_name = HashMap::<String, HashSet<String>>::new();
@@ -1274,6 +1296,17 @@ impl LibraryState {
     fn artists(&self) -> BTreeMap<String, Vec<usize>> {
         if let Some(cached) = self.artist_projection_cache.borrow().as_ref() {
             return cached.clone();
+        }
+        if let Some(directory) = &self.navidrome_directory {
+            let by_id = self.albums.iter().enumerate()
+                .map(|(i,album)| (album.snapshot.album_key.as_str(),i)).collect::<HashMap<_,_>>();
+            let entries = directory.ids.keys().map(|name| {
+                let indices = directory.albums.get(name).into_iter().flatten()
+                    .filter_map(|key|by_id.get(key.as_str()).copied()).collect();
+                (name.clone(), indices)
+            }).collect::<BTreeMap<_,_>>();
+            *self.artist_projection_cache.borrow_mut() = Some(entries.clone());
+            return entries;
         }
         let album_indices = self
             .albums
@@ -1522,6 +1555,20 @@ impl LibraryState {
     }
 
     pub fn catalog_artist_appearances(&self, artist: &str) -> IndexedArtistAppearances {
+        if let Some(directory) = &self.navidrome_directory {
+            let mut result = IndexedArtistAppearances::default();
+            if let Some(tracks) = directory.tracks.get(artist) {
+                for (key, paths) in tracks {
+                    let key_lower = key.to_ascii_lowercase();
+                    result.album_keys.insert(key_lower.clone());
+                    if !directory.owners.get(artist).is_some_and(|set| set.contains(key)) {
+                        result.featured_album_keys.insert(key_lower.clone());
+                    }
+                    result.track_paths.insert(key_lower, paths.iter().map(|p| crate::navidrome_library::mapped(Path::new(&self.local_root),p).to_string_lossy().into_owned()).collect());
+                }
+            }
+            return result;
+        }
         let lookups = self.artist_presentation_lookups();
         let aliases = &lookups.aliases;
         let identity = Self::presentation_identity(aliases, artist);
@@ -1579,7 +1626,9 @@ impl LibraryState {
                 && Self::presentation_identity(&lookups.aliases, owner) == identity
             {
                 owned.push(snapshot);
-            } else if appearances.album_keys.contains(&snapshot.album_key) {
+            } else if appearances.album_keys.contains(&snapshot.album_key)
+                || (self.navidrome_directory.is_some() && appearances.album_keys.contains(&snapshot.album_key.to_ascii_lowercase()))
+            {
                 credited.push(snapshot);
                 credited_owners.insert(Self::presentation_identity(&lookups.aliases, owner));
                 if appearances
@@ -2392,7 +2441,7 @@ impl LibraryState {
                                 ))
                         })
                         .collect::<Vec<_>>();
-                    if visible.is_empty() {
+                    if visible.is_empty() && (self.navidrome_directory.is_none() || searching_albums) {
                         continue;
                     }
                     let expanded = self
@@ -2612,6 +2661,10 @@ impl LibraryState {
     }
 
     fn artist_overview_scope(&self, artist: &str, appearance_keys: &BTreeSet<String>) -> Vec<(usize, bool)> {
+        if self.navidrome_directory.is_some() {
+            return self.artist_indices(artist).into_iter()
+                .map(|i| (i, self.is_curated_fallback(&self.albums[i]))).collect();
+        }
         let lookups = self.artist_presentation_lookups();
         let aliases = &lookups.aliases;
         let artist_identity = Self::presentation_identity(aliases, artist);

@@ -73,13 +73,28 @@ def metadata(path):
                 credits=fields.get("musicbrainz artist id", []))
 
 
-def read_track(cfg, rel, imported=None):
-    path = media(cfg, rel)
-    if not path.is_file() or path.suffix.lower() not in FORMATS:
-        raise ValueError(f"Missing or unsupported track {rel}")
+def read_track(cfg, rel, imported=None, *, covers=None):
     folder = Path(rel).parent
-    cover = next(((folder / f).as_posix() for f in COVERS
-                  if media(cfg, (folder / f).as_posix()).is_file()), "")
+    path = Path(rel)
+    if covers is not None:
+        if folder not in covers:
+            directory = media(cfg, rel).parent
+            with os.scandir(directory) as entries:
+                names = {e.name for e in entries if e.is_file(follow_symlinks=False)}
+            cover = next(((folder / f).as_posix() for f in COVERS if f in names), "")
+            covers[folder] = names, cover
+        names, cover = covers[folder]
+        if path.name not in names:
+            raise ValueError(f"Missing track {rel}")
+    else:
+        path = media(cfg, rel)
+        if not path.is_file():
+            raise ValueError(f"Missing track {rel}")
+        cover = next(((folder / f).as_posix() for f in COVERS
+                      if media(cfg, (folder / f).as_posix()).is_file()), "")
+    if (not rel or "\\" in rel or ":" in rel or path.suffix.lower() not in FORMATS
+            or Path(rel).as_posix() != rel):
+        raise ValueError("Expected a library-relative track")
     comp = bool(cfg["comp_folder"]) and folder.is_relative_to(cfg["comp_folder"])
     if imported is None:
         record = metadata(path)
@@ -97,22 +112,34 @@ def read_track(cfg, rel, imported=None):
                  record.get("track_id", ""), json.dumps(record.get("participants", {})), credits)
 
 
-def index(storage, cfg):
-    if cfg["navidrome"]:
-        tracks = []
-        with local_path(storage.config_file.with_name("navidrome.jsonl")).open(encoding="utf8") as stream:
-            for line in stream:
-                item = json.loads(line)
-                if "scope" in item:
-                    if (item["scope"] != cfg["navidrome"] or item["count"] != len(tracks)
-                            or stream.readline()):
-                        break
-                    return tracks
-                tracks.append(read_track(cfg, item["path"], item))
-        raise ValueError("Incomplete or unrelated Navidrome import")
+def index(storage, cfg, *, projection=None):
     root = local_path(cfg["music"])
     if storage.root.is_relative_to(root) or root.is_relative_to(storage.root):
         raise ValueError("Keep music and setup directories separate")
+    if cfg["navidrome"]:
+        tracks, ids, paths, covers = [], set(), set(), {}
+        digest = sha256()
+        with local_path(storage.config_file.with_name("navidrome.jsonl")).open("rb") as stream:
+            for line in stream:
+                item = json.loads(line)
+                if "scope" in item:
+                    if (not tracks or item["scope"] != cfg["navidrome"] or item["count"] != len(tracks)
+                            or item.get("sha256", digest.hexdigest()) != digest.hexdigest()
+                            or stream.readline()):
+                        break
+                    if projection is not None:
+                        if not item.get("artists") or not item.get("sha256"):
+                            raise ValueError("Connected mode needs a complete API directory")
+                        digest.update(line)
+                        projection.update(item, sha256=digest.hexdigest())
+                    return tracks
+                digest.update(line)
+                if item["track_id"] in ids or item["path"] in paths:
+                    raise ValueError("Duplicate Navidrome track or file")
+                ids.add(item["track_id"])
+                paths.add(item["path"])
+                tracks.append(read_track(cfg, item["path"], item, covers=covers if projection is not None else None))
+        raise ValueError("Incomplete or unrelated Navidrome import")
 
     def fail(error):
         raise error

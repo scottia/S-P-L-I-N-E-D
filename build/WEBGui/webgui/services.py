@@ -246,6 +246,8 @@ def serialized(function):
 
 
 class Services:
+    navidrome_imports = None
+
     def __init__(self, runtime: Runtime, *, image_signing_key: bytes | None = None):
         self.runtime = runtime
         self._album_choice_key = secrets.token_bytes(32)
@@ -848,6 +850,8 @@ class Services:
 
     def detect_index_changes(self, progress=None, cancelled=None):
         """Refresh the stored change summary without opening tags or artwork."""
+        if self.navidrome_imports:
+            return indexer.change_summary(self.runtime.database)
         r = self.runtime
         root = r.music
         if not root.is_dir():
@@ -1016,6 +1020,11 @@ class Services:
 
     @serialized
     def refresh_index(self, progress=None, cancelled=None, mode="full"):
+        if self.navidrome_imports:
+            count = self.navidrome_imports.refresh(manual=True)
+            directory = self.catalog.navidrome_directory
+            return dict(mode=mode, albums=len(directory.albums), artists=len(directory.primary),
+                        tracks=count, generation_id=directory.fingerprint)
         r = self.runtime
         root = r.music
         if not root.is_dir():

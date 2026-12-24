@@ -71,6 +71,7 @@ class Context:
         database_url=None,
         *,
         start_worker=True,
+        navidrome_connected=False,
         image_signing_key=None,
     ):
         self.config_file = Path(config_file).resolve()
@@ -88,6 +89,8 @@ class Context:
         self._database_monitor_lock = threading.Lock()
         self._database_monitor_checked_at = 0.0
         self._database_monitor_result: dict[str, object] | None = None
+        self.navidrome_connected = navidrome_connected
+        self.navidrome_imports = None
         self.lifecycle_lock = threading.RLock()
         self.open(self.explicit_url)
 
@@ -104,6 +107,7 @@ class Context:
         self.services = Services(
             self.runtime, image_signing_key=self.image_signing_key
         )
+        self.services.catalog.navidrome_connected = self.navidrome_connected
         self.services.start_audit_session()
         if self.start_worker:
             self.jobs = JobQueue(self.services)
@@ -112,7 +116,7 @@ class Context:
         self.error = ""
 
     def _start_artist_projection_warmup(self):
-        if not self.start_worker or self.services is None:
+        if self.navidrome_connected or not self.start_worker or self.services is None:
             return
         threading.Thread(
             target=self.services.catalog.warm_artist_projection,
@@ -256,6 +260,8 @@ class Context:
         self.services = Services(
             runtime, image_signing_key=self.image_signing_key
         )
+        self.services.navidrome_imports = self.navidrome_imports
+        self.services.catalog.navidrome_connected = self.navidrome_connected
         self.jobs = JobQueue(self.services) if self.start_worker else None
         self._start_artist_projection_warmup()
 
@@ -313,6 +319,7 @@ def create_app(storage=None, *, token=None, start_worker=True):
         config_file,
         deployment_database_url(),
         start_worker=start_worker,
+        navidrome_connected=installation.get("navidrome_api", False),
         image_signing_key=_web_image_signing_key(access_token),
     )
     sessions = {}
@@ -382,9 +389,24 @@ def create_app(storage=None, *, token=None, start_worker=True):
         with sessions_lock:
             login_attempts.pop(key, None)
 
+    from .navidrome_library import Imports
+    imports = Imports(storage, context)
+    if installation.get("navidrome_api"):
+        context.navidrome_imports = imports
+        context.require().navidrome_imports = imports
+
     @asynccontextmanager
     async def lifespan(_app):
-        yield
+        worker = None
+        if start_worker and installation.get("navidrome_api"):
+            worker = threading.Thread(target=imports.run, daemon=True, name="Navidrome import")
+            worker.start()
+        try:
+            yield
+        finally:
+            imports.stop.set()
+            if worker:
+                worker.join(timeout=5)
         if context.jobs:
             context.jobs.close()
         if context.runtime:
@@ -1671,7 +1693,7 @@ def create_app(storage=None, *, token=None, start_worker=True):
     def guide():
         return FileResponse(ASSETS / "guide.html")
 
-    local_review.install(app, storage)
+    local_review.install(app, storage, imports)
     app.mount("/", StaticFiles(directory=ASSETS, html=True), name="workspace")
     return app
 

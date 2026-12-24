@@ -236,6 +236,7 @@ pub struct IndexedArtistCatalogProjection {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ArtistCatalogInventory {
+    pub(crate) directory: Option<std::sync::Arc<crate::navidrome_library::Directory>>,
     pub(crate) overrides: HashMap<String, String>,
     owners: BTreeMap<String, ArtistOwnerLabel>,
     tracks: Vec<ArtistTrackInput>,
@@ -697,6 +698,7 @@ fn read_artist_catalog_inventory(snapshot: &Connection) -> Result<ArtistCatalogI
         .collect::<Result<Vec<_>, _>>()
         .map_err(db_error("read indexed Artist catalog"))?;
     Ok(ArtistCatalogInventory {
+        directory: None,
         overrides: read_album_category_overrides(snapshot)?,
         owners,
         tracks,
@@ -704,6 +706,9 @@ fn read_artist_catalog_inventory(snapshot: &Connection) -> Result<ArtistCatalogI
 }
 
 impl ArtistCatalogInventory {
+    pub(crate) fn connected(directory: std::sync::Arc<crate::navidrome_library::Directory>) -> Self {
+        Self { directory: Some(directory), ..Default::default() }
+    }
     pub(crate) fn project(
         mut self,
         artist_separator_regex: &str,
@@ -997,6 +1002,9 @@ fn collect_track_membership_changes(
 /// Probe Album paths plus track path/size/mtime manifests without opening
 /// tags.  The result is persisted for subsequent nonblocking UI reads.
 pub fn detect_media_index_changes(config: &Config) -> Result<MediaIndexChanges, String> {
+    if crate::navidrome_library::connected(config).map_err(|e| e.to_string())?.is_some() {
+        return find_media_index_changes(config);
+    }
     let local_root = config.library.music_library.trim();
     if local_root.is_empty() {
         return Ok(empty_media_index_changes());
@@ -1780,6 +1788,8 @@ pub fn reset_media_database(config: &Config) -> Result<DatabaseResetResult, Stri
     if active {
         return Err("Finish or remove pending embedding jobs before resetting the Windows database.".into());
     }
+    transaction.execute_batch("DROP TABLE IF EXISTS navidrome_import")
+        .map_err(db_error("clear the Navidrome import marker"))?;
     for table in [
         "embed_jobs",
         "catalog_generation_albums",
@@ -1837,7 +1847,7 @@ struct DatabasePathAccess {
 }
 
 // Keep the resolved catalog path with the connection for its entire lifetime.
-struct RuntimeConnection {
+pub(crate) struct RuntimeConnection {
     connection: Connection,
     _database_access: DatabasePathAccess,
 }
@@ -1985,6 +1995,11 @@ impl CatalogSnapshotSource {
                 "Unexpected SQLite journal mode for publication: {journal}."
             )));
         }
+        let connected = crate::navidrome_library::connected(config)
+            .map_err(|error| Unavailable(error.to_string()))?;
+        let directory = connected.as_ref().map(|setup|
+            crate::navidrome_library::cached_directory(setup, &transaction)
+                .map_err(|error| Unavailable(error.to_string()))).transpose()?;
         let signature = read_signature(&transaction).map_err(Unavailable)?;
         let check_separator =
             crate::artist_separator::ArtistSeparator::warning(&config.scan.artist_separator_regex)
@@ -1994,6 +2009,7 @@ impl CatalogSnapshotSource {
         let Some(canonical_root) = signature
             .as_ref()
             .and_then(|value| value["library_root"].as_str())
+            .or_else(|| connected.as_ref().and_then(|setup| setup.music.to_str()))
         else {
             return Err(Unavailable(
                 "No established SQLite catalog is available for publication.".into(),
@@ -2003,7 +2019,7 @@ impl CatalogSnapshotSource {
         let mapper = PathMapper::new(canonical_root, library_root).map_err(Unavailable)?;
         let generation = publication_generation(&transaction)?;
         let snapshot =
-            load_pinned_snapshot(&transaction, &db_path, &mapper).map_err(Unavailable)?;
+            load_pinned_snapshot(&transaction, &db_path, &mapper, directory).map_err(Unavailable)?;
         transaction.rollback()?;
         if snapshot.albums.is_empty() {
             return Err(Unavailable(
@@ -2081,6 +2097,9 @@ fn media_snapshot_inner(
     publish_missing_shared_inventory: bool,
     progress: Option<&mut dyn FnMut(CatalogIndexStatus) -> bool>,
 ) -> Result<MediaSnapshot, String> {
+    if let Some(setup) = crate::navidrome_library::connected(config).map_err(|e|e.to_string())? {
+        return crate::navidrome_library::snapshot(config, &setup).map_err(|e|e.to_string());
+    }
     let separator_warning =
         crate::artist_separator::ArtistSeparator::warning(&config.scan.artist_separator_regex);
     if refresh && let Some(warning) = separator_warning {
@@ -2817,7 +2836,7 @@ pub(crate) fn workspace_mapper(connection: &Connection, config: &Config) -> Resu
     PathMapper::new(canonical_root, &config.library.music_library)
 }
 
-fn runtime_connection_and_mapper(
+pub(crate) fn runtime_connection_and_mapper(
     config: &Config,
 ) -> Result<(RuntimeConnection, PathMapper), String> {
     let db_path = database_path(&config.scan.cache_dir);
@@ -6937,7 +6956,8 @@ fn load_compilation_track_snapshots(
     let mut folders = HashMap::<String, Vec<String>>::new();
     let mut albums = connection
         .prepare(
-            "SELECT album_key,path FROM albums WHERE trim(COALESCE(musicbrainz_albumid,''))=''",
+            "SELECT album_key,path FROM albums WHERE substr(album_key,1,3)<>'nd:'
+             AND trim(COALESCE(musicbrainz_albumid,''))=''",
         )
         .map_err(db_error("prepare COMP Album paths"))?;
     for row in albums
@@ -6957,7 +6977,8 @@ fn load_compilation_track_snapshots(
         .prepare(
             "SELECT tracks.album_key,tracks.path,tracks.title,tracks.artist_name
          FROM tracks JOIN albums ON tracks.album_key=albums.album_key
-         WHERE trim(COALESCE(albums.musicbrainz_albumid,''))=''
+         WHERE CASE WHEN substr(albums.album_key,1,3)='nd:' THEN albums.compilation=1
+                    ELSE trim(COALESCE(albums.musicbrainz_albumid,''))='' END
          ORDER BY tracks.path COLLATE NOCASE,tracks.path",
         )
         .map_err(db_error("prepare cached compilation tracks"))?;
@@ -7022,7 +7043,7 @@ fn load_compilation_track_snapshots(
         .collect())
 }
 
-fn load_snapshot(
+pub(crate) fn load_snapshot(
     connection: &Connection,
     db_path: &Path,
     mapper: &PathMapper,
@@ -7030,13 +7051,22 @@ fn load_snapshot(
     let transaction = connection
         .unchecked_transaction()
         .map_err(db_error("pin Select Media inventory"))?;
-    load_pinned_snapshot(&transaction, db_path, mapper)
+    load_pinned_snapshot(&transaction, db_path, mapper, None)
+}
+
+pub(crate) fn connected_snapshot(
+    db: &Connection, path: &Path, mapper: &PathMapper,
+    directory: std::sync::Arc<crate::navidrome_library::Directory>,
+) -> Result<MediaSnapshot, String> {
+    let tx = db.unchecked_transaction().map_err(db_error("pin Navidrome inventory"))?;
+    load_pinned_snapshot(&tx, path, mapper, Some(directory))
 }
 
 fn load_pinned_snapshot(
     connection: &Connection,
     db_path: &Path,
     mapper: &PathMapper,
+    directory: Option<std::sync::Arc<crate::navidrome_library::Directory>>,
 ) -> Result<MediaSnapshot, String> {
     let compilation_tracks = load_compilation_track_snapshots(connection, mapper)?;
 
@@ -7058,7 +7088,7 @@ fn load_pinned_snapshot(
             let stored_status: String = row.get(5)?;
             let compilation = row.get::<_, i64>(6)? != 0;
             let album_mbid: String = row.get(21)?;
-            let fallback_album = album_mbid.trim().is_empty();
+            let fallback_album = if directory.is_some() { compilation } else { album_mbid.trim().is_empty() };
             let indexed_root_files = row.get::<_, i64>(16)?;
             let indexed_cover_files = row.get::<_, i64>(17)?;
             let mut status = if stored_status.eq_ignore_ascii_case("processed")
@@ -7106,7 +7136,7 @@ fn load_pinned_snapshot(
                 representative_file: mapper.to_local(&representative).unwrap_or_default(),
                 status,
                 compilation,
-                compilation_track_art_eligible: album_mbid.trim().is_empty(),
+                compilation_track_art_eligible: fallback_album,
                 compilation_tracks: cached_tracks,
                 track_count,
                 compilation_completed_tracks: completed_tracks.min(track_count.max(0)),
@@ -7163,7 +7193,10 @@ fn load_pinned_snapshot(
         canonical_root: mapper.canonical_root().to_string(),
         local_root: mapper.local_root().to_string(),
         albums,
-        artist_catalog: Some(read_artist_catalog_inventory(connection)?),
+        artist_catalog: Some(match directory {
+            Some(directory) => ArtistCatalogInventory::connected(directory),
+            None => read_artist_catalog_inventory(connection)?,
+        }),
     })
 }
 

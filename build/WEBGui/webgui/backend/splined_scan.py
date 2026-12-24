@@ -1758,7 +1758,7 @@ def run_manual_compilation_album(
                 local_album_found = any(row.get("kind", "").startswith("artist-album-cover")
                                         for row in discovery_existing_rows)
                 local_first = (
-                    musicbrainz_results_first and not remote_search_requested
+                    (musicbrainz_results_first or local_album_found) and not remote_search_requested
                     and (target_track_paths is None or local_album_found)
                     and not discovery_results and bool(discovery_existing_rows)
                     and comp_report_policy()["existing_artwork"]["show_before_remote_search"]

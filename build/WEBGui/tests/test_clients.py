@@ -24,6 +24,7 @@ from webgui.storage import Storage
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from navidrome_export import export
+from navidrome_inventory import inventory
 
 ARTIST = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
 RECORDING = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
@@ -58,7 +59,7 @@ def fixture(music):
     Image.new("RGB", (100, 80), "orange").save(music / "Record/cover.png")
 
 
-def projection(storage):
+def projection(storage, *, connected=False):
     original = storage.root.parent / "navidrome.db"
     with sqlite3.connect(original) as db:
         db.execute("""CREATE TABLE media_file(id,path,album_id,album,artist,title,compilation,
@@ -68,8 +69,17 @@ def projection(storage):
             db.execute("INSERT INTO media_file VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (folder+"1", folder+"/track.mp3", folder, "Same title", "Artist", "Song",
                         0, json.dumps(roles), RECORDING, "", 1, 1, lib, 0))
+        if connected:
+            db.execute("ALTER TABLE media_file ADD COLUMN artist_id TEXT DEFAULT 'A'")
+            db.execute("ALTER TABLE media_file ADD COLUMN album_artist_id TEXT DEFAULT 'Owner'")
+            db.execute("CREATE TABLE library(id,total_songs,full_scan_in_progress)")
+            db.execute("INSERT INTO library VALUES (1,2,0)")
+            db.execute("CREATE TABLE library_artist(library_id,artist_id)")
+            db.executemany("INSERT INTO library_artist VALUES(1,?)", [(a,) for a in ("A","Guest","Owner")])
     db.close()
-    return export(original, "house", 1, storage.config_file.parent)
+    artists = {key: dict(name=key, roles=[role]) for key,role in (
+        ("A","artist"),("Guest","artist"),("Owner","albumartist"))} if connected else None
+    return export(original, "house", 1, storage.config_file.parent, artists=artists)
 
 
 class Installation(unittest.TestCase):
@@ -113,6 +123,24 @@ class Installation(unittest.TestCase):
                 library.media(settings(self.store), p)
         self.assertFalse((self.store.path("credentials_webgui") / "admin.secret").exists())
 
+
+    def test_artist_inventory(self):
+        items = [{"id": "A", "roles":["artist"], "name":"Same"},
+                 {"id": "B", "roles":["artist"], "name":"Same"},
+                 {"id": "C", "roles":["producer"], "name":"Producer"}]
+        def call(method, **params):
+            if method == "search3":
+                self.assertEqual(params["musicFolderId"], 1)
+                start = params["artistOffset"]
+                return {"searchResult3":{"artist":items[start:start+params["artistCount"]]}}
+            return {"ping":{"type":"navidrome"}, "getScanStatus":{"scanStatus":{"count":2}},
+                    "getMusicFolders":{"musicFolders":{"musicFolder":[{"id":1,"name":"Library"}]}}}[method]
+        self.assertEqual(list(inventory(call, 1, page_size=2)), ["A","B","C"])
+        with self.assertRaises(PermissionError):
+            inventory(call, 2)
+        items[-1] = items[0]
+        with self.assertRaises(ValueError):
+            inventory(call, 1, page_size=2)
 
     def test_projection(self):
         cfg = settings(self.store)
@@ -233,6 +261,52 @@ class Postgres(unittest.TestCase):
             saved = client.get("/api/settings").json()["config"]
             self.assertEqual(saved["media_classification"]["colors"]["comp_default"], ["#ABCDEF"])
         self.assertFalse((root / "v4_common/_db/sqlite").exists())
+
+    def test_connected_directory(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        music = root/"music"
+        fixture(music)
+        store = setup(root/"v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        projection(store, connected=True)
+        cfg = store.config_file
+        cfg.write_text(cfg.read_text().replace('navidrome = ""', 'navidrome = "house:1"\nnavidrome_api = true'))
+        app = create_app(store, token=TOKEN, start_worker=False)
+        with TestClient(app) as client:
+            enroll(client)
+            client.headers["X-Splined"] = "review"
+            catalog = app.state.context.require().catalog
+            for _ in range(2):
+                response = client.post("/refresh")
+                self.assertEqual(response.json(), {"tracks":2}, response.text)
+                listing, total = catalog.artist_list("")
+                self.assertEqual(total, 1)
+                self.assertEqual([a["id"] for a in listing], ["A"])
+                self.assertIn("nd:house:1:Compilations", catalog.navidrome_directory.appearance("Guest")["album_keys"])
+                self.assertEqual(client.get("/tracks").json()[0]["album_key"], "nd:house:1:Record")
+            from types import SimpleNamespace
+            target = music / "Compilations/track.mp3"
+            found = app.state.context.require()._comp_local_artwork_rows(cfg, {},
+                SimpleNamespace(path=target, recording_mbid=RECORDING),
+                current_album_path=target.parent, include_artist_albums=True)
+            self.assertEqual(found[0].get("kind"), "artist-album-cover")
+            self.assertEqual(catalog.artist_comp_album_ids("A"), ["nd:house:1:Compilations"])
+            self.assertTrue(catalog.artist_comp_report("A", verify_tracks=False))
+            self.assertTrue(catalog.artist("A", require_eligible=True)["albums"])
+            self.assertEqual(client.get("/api/artists?include_total=true").json()["artist_total"],1)
+            self.assertEqual(len(catalog.artist_thumbnails()),1)
+            self.assertEqual(app.state.context.require().refresh_index()["artists"], 1)
+            cfg.with_name("navidrome.jsonl").write_text("{}\n")
+            self.assertTrue(client.post("/refresh").is_error)
+            self.assertEqual(catalog.artist_list("")[1], 1)
+            self.assertEqual(client.get("/tracks").json()[0]["album_key"], "nd:house:1:Record")
+            runtime = app.state.context.runtime
+            target = runtime.database.target()
+            app.state.context.reset_database(target, f"RESET {target}")
+            self.assertEqual(client.get("/tracks").json(), [])
+            self.assertEqual(client.get("/api/artists").status_code, 202)
 
     def test_end_to_end(self):
         tmp = tempfile.TemporaryDirectory()

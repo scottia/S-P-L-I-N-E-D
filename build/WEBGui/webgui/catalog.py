@@ -583,6 +583,8 @@ def embedded_album_artwork_summary(
 
 @dataclass
 class Catalog:
+    navidrome_directory = None
+    navidrome_connected = False
     music: Path
     database: Database | Path
     artist_art: Path
@@ -1056,6 +1058,8 @@ class Catalog:
         """Return the single top-level/category placement for one Album."""
         keys = set(row.keys()) if hasattr(row, "keys") else set(row)
         album_key = str(row["album_key"] or "") if "album_key" in keys else ""
+        if self.navidrome_directory and album_key in self.navidrome_directory.albums:
+            return "misc-curated" if album_key in self.navidrome_directory.comp else "artist"
         override = (
             row["art004_manual_category"] if "art004_manual_category" in keys
             else self.categories.get(album_key, "")
@@ -2018,6 +2022,8 @@ class Catalog:
         return result
 
     def warm_artist_projection(self) -> None:
+        if self.navidrome_directory is not None:
+            return
         """Warm or restore the published Artist projection off the HTTP path."""
         try:
             with closing(self._connect_artist_catalog()) as db:
@@ -2233,6 +2239,8 @@ class Catalog:
 
     def _artist_identity_rows(self, db, artist_id: str, *, require_eligible: bool = False,
                               album_inputs=None):
+        if self.navidrome_directory is not None:
+            return self.navidrome_directory.identity(artist_id)
         try:
             selected = db.execute(
                 "SELECT artist_key,artist_name,musicbrainz_artistid,primary_path,"
@@ -2753,6 +2761,12 @@ class Catalog:
             raise FileNotFoundError("Similar Artist artwork is unavailable")
         return cached
 
+    def _navidrome_artist(self, key, name):
+        if directory := self.navidrome_directory:
+            item = directory.artists.get(key)
+            return dict(item, id=key) if item and item.get("coverArt") else None
+        return self._navidrome_artists_by_name().get(normalized_artist_identity(name))
+
     def _navidrome_artists_by_name(self) -> dict[str, dict[str, object]]:
         """Load Navidrome's artist directory with bounded, recoverable retries."""
         credential_path = self.credentials / "navidrome.json"
@@ -2859,6 +2873,8 @@ class Catalog:
         return result
 
     def _indexed_artist_appearances(self, db, artist, aliases) -> dict[str, object]:
+        if self.navidrome_directory is not None:
+            return self.navidrome_directory.appearance(artist["artist_key"])
         """Use the list's published local credit edges for the Overview."""
         identities = {normalized_artist_identity(row["artist_name"]) for row in aliases}
         projected = self._projected_track_artists(db)
@@ -2884,6 +2900,8 @@ class Catalog:
         }
 
     def _artist_appearance_context(self, artist, aliases, db, *, refresh=False, token=None, indexed=None) -> dict[str, object]:
+        if self.navidrome_directory is not None:
+            return self.navidrome_directory.appearance(artist["artist_key"])
         canonical_id = str(artist["artist_key"])
         selection_id = str(artist.get("selection_id") or canonical_id)
         if token is None:
@@ -3110,6 +3128,10 @@ class Catalog:
         self, query: str, *, nonblocking_projection: bool = False
     ) -> tuple[list[dict[str, object]], int]:
         """Return the searched rows and unfiltered eligible total from one snapshot."""
+        if self.navidrome_directory is not None:
+            return self.navidrome_directory.listing(self, query)
+        if self.navidrome_connected:
+            raise ArtistProjectionPending("Waiting for the Navidrome artist directory")
         with closing(self._connect_artist_catalog()) as db:
             rows = db.execute(
                 "SELECT artists.artist_key, artists.artist_name, artists.musicbrainz_artistid, "
@@ -3348,6 +3370,10 @@ class Catalog:
         ``missing_artist_art`` policy only after the lazy filesystem/provider
         lookup completes, without restoring the former startup-wide NAS walk.
         """
+        if self.navidrome_connected:
+            directory = self.navidrome_directory
+            return [{"id": key, "portrait": self.artist_thumbnail_url(key)}
+                    for key in directory.primary] if directory else []
         maintenance_active = self.index_maintenance_active()
         with closing(self._connect_artist_catalog()) as db:
             rows = db.execute(
@@ -3589,7 +3615,7 @@ class Catalog:
         """Resolve saved Artist Art without emitting speculative 404 requests."""
         with closing(self._connect_artist_catalog()) as db:
             if self.storage is None:
-                album_inputs = self._artist_owner_inputs(db)
+                album_inputs = None if self.navidrome_directory is not None else self._artist_owner_inputs(db)
                 artist, aliases = self._artist_identity_rows(
                     db, artist_id, require_eligible=True, album_inputs=album_inputs,
                 )
@@ -3655,9 +3681,7 @@ class Catalog:
                     if include_evidence:
                         return None, missing
                     raise KeyError("Saved Artist Art is unavailable")
-            remote = self._navidrome_artists_by_name().get(
-                normalized_artist_identity(artist["artist_name"])
-            )
+            remote = self._navidrome_artist(artist["artist_key"], artist["artist_name"])
             credential_path = self.credentials / "navidrome.json"
             if remote is not None and credential_path.is_file():
                 artist_key = str(artist["artist_key"])
@@ -3969,6 +3993,9 @@ class Catalog:
 
     def _overview_identity(self, db, artist_id, *, require_eligible=True):
         """Reuse structure only within the catalog's published generation."""
+        if directory := self.navidrome_directory:
+            artist, aliases = directory.identity(artist_id)
+            return artist, aliases, directory.fingerprint, None
         generation = self._artist_projection_generation(db)
         token = self._artist_projection_token(generation, db)
         cacheable = bool(generation and not generation.startswith("unversioned/") and require_eligible)
@@ -4095,7 +4122,7 @@ class Catalog:
                materialize=False, refresh_card=False, observe_classification=False) -> dict[str, object]:
         if isinstance(self.database, Database):
             self.reload_categories()
-        observe_classification = (materialize or observe_classification) and isinstance(self.database, Database)
+        observe_classification = self.navidrome_directory is None and (materialize or observe_classification) and isinstance(self.database, Database)
         materialize = materialize and self.storage is not None
         seen = time.time_ns()
         observation = {}
@@ -4103,7 +4130,7 @@ class Catalog:
             if materialize:
                 artist, aliases, token, album_inputs = self._overview_identity(db, artist_id, require_eligible=require_eligible)
             else:
-                album_inputs = self._artist_owner_inputs(db)
+                album_inputs = None if self.navidrome_directory is not None else self._artist_owner_inputs(db)
                 artist, aliases = self._artist_identity_rows(
                     db, artist_id, require_eligible=require_eligible, album_inputs=album_inputs,
                 )
@@ -4630,6 +4657,8 @@ class Catalog:
         already-projected appearance, so opening one Artist never scans every
         fallback directory in the library.
         """
+        if directory := self.navidrome_directory:
+            return sorted(directory.comp.intersection(directory.appearances.get(artist_id, {})))
         with closing(self.connect()) as db:
             if overview:
                 artist, aliases, token, _ = self._overview_identity(db, artist_id)
@@ -4768,31 +4797,39 @@ class Catalog:
         groups: dict[str, dict[str, object]] = {}
         seen: set[str] = set()
         appearance_paths = appearance.get("song_paths", {})
+        membership = None
+        if self.navidrome_directory:
+            membership = {(key, str(self.music / path)) for key, paths in appearance_paths.items()
+                          for path in paths}
         for row in rows:
-            if not self.is_fallback_album(row):
-                continue
-            credits = indexed_track_credit_values(
-                str(row["artist_name"] or ""),
-                str(row["title"] or ""),
-                str(row["track_path"] or ""),
-                self.artist_separator_regex,
-            )
-            row_path = str(row["track_path"]).replace("\\", "/").strip("/")
-            expected_paths = [
-                str(value).replace("\\", "/").strip("/")
-                for value in appearance_paths.get(str(row["album_key"]), [])
-            ]
-            appearance_match = any(
-                row_path == expected or row_path.endswith("/" + expected)
-                or expected.endswith("/" + row_path)
-                for expected in expected_paths if expected
-            )
-            if not (
-                appearance_match
-                or (not credits and row["artist_key"] in alias_ids)
-                or indexed_comp_track_matches_artist(credits, name)
-            ):
-                continue
+            if membership is not None:
+                if (str(row["album_key"]), str(row["track_path"])) not in membership:
+                    continue
+            else:
+                if not self.is_fallback_album(row):
+                    continue
+                credits = indexed_track_credit_values(
+                    str(row["artist_name"] or ""),
+                    str(row["title"] or ""),
+                    str(row["track_path"] or ""),
+                    self.artist_separator_regex,
+                )
+                row_path = str(row["track_path"]).replace("\\", "/").strip("/")
+                expected_paths = [
+                    str(value).replace("\\", "/").strip("/")
+                    for value in appearance_paths.get(str(row["album_key"]), [])
+                ]
+                appearance_match = any(
+                    row_path == expected or row_path.endswith("/" + expected)
+                    or expected.endswith("/" + row_path)
+                    for expected in expected_paths if expected
+                )
+                if not (
+                    appearance_match
+                    or (not credits and row["artist_key"] in alias_ids)
+                    or indexed_comp_track_matches_artist(credits, name)
+                ):
+                    continue
             folder, track_path = Path(row["album_path"]), Path(row["track_path"])
             if verify_tracks and (
                 not inside(folder, self.music)
@@ -5571,9 +5608,7 @@ class Catalog:
                     artist_row, ARTIST_SEARCH_NAVIDROME_VARIANT,
                 )
                 if navidrome is None:
-                    remote = self._navidrome_artists_by_name().get(
-                        normalized_artist_identity(artist["name"])
-                    )
+                    remote = self._navidrome_artist(artist_row["artist_key"], artist["name"])
                     credential_path = self.credentials / "navidrome.json"
                     if remote is not None and credential_path.is_file():
                         credential = json.loads(credential_path.read_text(encoding="utf-8"))

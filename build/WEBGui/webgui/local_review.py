@@ -1,7 +1,6 @@
 """Single-installation WebGUI. All writes require an authenticated, explicit review."""
 import base64
 from pathlib import Path
-import threading
 
 from fastapi import Depends, APIRouter, Header, HTTPException, Query
 from fastapi.responses import FileResponse
@@ -21,9 +20,9 @@ class Approval(Choice):
     token: str
 
 
-def install(application, storage):
+def install(application, storage, imports):
     app = APIRouter()
-    work = threading.Lock()
+    work = imports.lock
 
     @app.get("/local-matches")
     def local_matches():
@@ -44,13 +43,12 @@ def install(application, storage):
         return library.choices(context[0], offset, search)
 
     @app.post("/refresh", dependencies=[Depends(action)])
-    def refresh(context=Depends(session)):
-        db, cfg = context
-        with work:
-            tracks = library.index(storage, cfg)
-            database.refresh(db, tracks)
-            db.commit()
-        return {"tracks": len(tracks)}
+    def refresh():
+        return {"tracks": imports.refresh(manual=True)}
+
+    @app.get("/api/navidrome/import")
+    def import_status():
+        return {"message": imports.message}
 
     @app.post("/preview", dependencies=[Depends(action)])
     def preview(choice: Choice, context=Depends(session)):

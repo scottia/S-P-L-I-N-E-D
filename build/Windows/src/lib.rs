@@ -29,6 +29,7 @@ pub mod media_database;
 pub mod media_state_policy;
 pub mod musicbrainz;
 pub mod library;
+pub mod navidrome_library;
 pub mod review_storage;
 pub mod pipeline;
 pub mod portable;
