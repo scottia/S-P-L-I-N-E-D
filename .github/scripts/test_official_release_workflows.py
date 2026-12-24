@@ -53,6 +53,19 @@ class OfficialReleaseWorkflowTests(unittest.TestCase):
                 self.assertNotIn("gh release create", workflow)
                 self.assertNotIn("docker push", workflow)
 
+    def test_manual_candidates_leave_runtime_tests_to_validation(self) -> None:
+        for path in (V3_RC, V4_RC):
+            with self.subTest(workflow=path.name):
+                workflow = source(path)
+                self.assertIn("cargo build --locked --release", workflow)
+                for test in ("cargo test", "--native-smoke", "smoke_windows.py", "test_splined_dev.sh",
+                             "requirements-test.txt", "docker run", "docker compose", "unittest"):
+                    self.assertNotIn(test, workflow)
+        v4 = source(V4_RC)
+        self.assertIn("bash .github/scripts/build_splined_dev.sh", v4)
+        self.assertIn("python .github/scripts/v4_candidate.py webgui", v4)
+        self.assertIn("python .github/scripts/v4_candidate.py windows", v4)
+
     def test_public_names_and_manual_dispatch_are_exact(self) -> None:
         for path, workflow, name in (
             (ALL, self.all, "01. Build ALL [Release]"),
