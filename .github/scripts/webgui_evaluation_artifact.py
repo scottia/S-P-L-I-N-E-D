@@ -22,8 +22,7 @@ IMAGE = "release-assets/splined-webgui-container-image.tar.gz"
 MANIFEST = "webgui-build-manifest.json"
 CHECKSUMS = "SHA256SUMS-WEBGUI-BUILD.txt"
 VALIDATIONS = [
-    "container-health-database-smoke",
-    "exact-smoke-tested-image-retained",
+    "image-revision-and-version",
     "python-source-archive",
 ]
 

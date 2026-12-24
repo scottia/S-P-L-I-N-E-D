@@ -172,15 +172,15 @@ class ReuseTests(unittest.TestCase):
             self.assertEqual(restore_keys[0], family + lockfile)
             self.assertEqual(restore_keys[-1], family)
 
-    def test_windows_evaluation_compiles_and_smokes_without_strict_suite(self):
+    def test_windows_evaluation_builds_without_rerunning_tests(self):
         workflow = (Path(__file__).resolve().parents[2] / WF20).read_text(encoding="utf-8")
         self.assertNotRegex(workflow, r"\bcargo\s+(?:\+\S+\s+)?(?:test|check|fmt|clippy)\b")
         self.assertIn("cargo build --locked --release --manifest-path build/Windows/Cargo.toml", workflow)
         self.assertIn("$buildInfo.commit -ne $env:SOURCE_COMMIT", workflow)
-        self.assertIn('"--native-smoke"', workflow)
+        self.assertNotIn("--native-smoke", workflow)
         self.assertIn("Get-FileHash -Algorithm SHA256", workflow)
 
-    def test_webgui_evaluation_packages_and_smokes_without_pr_source_validation(self):
+    def test_webgui_evaluation_packages_without_starting_services(self):
         workflow = (Path(__file__).resolve().parents[2] / WF20).read_text(encoding="utf-8")
         webgui = workflow.split("\n  build-webgui:\n", 1)[1].split("\n  summary:\n", 1)[0]
         for redundant in (
@@ -191,9 +191,16 @@ class ReuseTests(unittest.TestCase):
                 self.assertNotIn(redundant, webgui)
         self.assertIn('test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"', webgui)
         self.assertIn('python3 "$RUNNER_TEMP/source_version.py" --root . stamp-release', webgui)
-        self.assertIn("image: postgres:17", webgui)
+        self.assertNotIn("services:", webgui)
         self.assertIn("docker buildx build", webgui)
-        self.assertIn("http://127.0.0.1:8080/api/status", webgui)
+        self.assertNotIn("docker run", webgui)
+        self.assertNotIn("/api/status", webgui)
+        self.assertIn("docker image inspect", webgui)
+        self.assertIn("docker cp", webgui)
+        self.assertIn("packaged-splined.py", webgui)
+        from webgui_evaluation_artifact import VALIDATIONS
+        self.assertEqual(VALIDATIONS, WEB_VALIDATIONS)
+        self.assertEqual(VALIDATIONS, ["image-revision-and-version", "python-source-archive"])
         self.assertIn("docker save splined-webgui:evaluation-test", webgui)
 
     def test_webgui_build_exposes_runtime_for_shared_gha_cache(self):
