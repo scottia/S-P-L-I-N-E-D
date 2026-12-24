@@ -514,16 +514,20 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & .workspace #sortList { margin-left:auto; }
   & #libraryListTitle { font-size:21px; letter-spacing:-.035em; }
   & .workspace #artistList {
+    --artist-row-height:69px;
     max-height:none;
     display:flex; flex-direction:column; flex:1 0 120px; overflow:auto; padding:0;
     margin:0 -9px; gap:0; min-height:110px; scrollbar-width:none; background:transparent;
+  }
+  & #artistList .artist-list-group {
+    flex:none; min-height:calc(var(--artist-count) * var(--artist-row-height));
   }
   & .workspace #artistList .library-row {
     flex:none; display:flex; align-items:center; gap:12px; text-align:left; margin:0;
     /* Keep the row's minimum height while deferring off-screen descendants
        when a theme changes the inherited colors of a large library. */
     content-visibility:auto; contain-intrinsic-block-size:auto 0px;
-    padding:7px 9px; min-height:69px; width:100%; border:0; background:none; position:relative;
+    padding:7px 9px; min-height:var(--artist-row-height); width:100%; border:0; background:none; position:relative;
     border-radius:10px; box-shadow:none; font-weight:500; font-size:16px; height:auto;
   }
   & #artistList .library-row:after { content:""; position:absolute; inset:auto 10px 0 68px; height:1px; background:var(--hair); }
@@ -599,8 +603,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     & #recents h2 { font-size:17px; }
     & #recents .recent-tile { width:10vw; }
     & .library-list-header { grid-area:1/2; margin:0; }
-    & #artistList { grid-area:2/2; }
-    & #artistList .library-row { min-height:60px; }
+    & #artistList { grid-area:2/2; --artist-row-height:60px; }
     & #libraryActions { grid-column:1/-1; }
   }
   /* Artist banner, identity and the release's classified Album Cards. */

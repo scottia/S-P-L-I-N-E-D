@@ -1007,6 +1007,88 @@ function compTrackStatusLabel(track) {
   return activeCompClassification().track_rows?.[status]?.label
     || (status === "checking" ? "checking thumbnail" : status === "check-error" ? "validation error" : "");
 }
+// Keep artist identities, filters and ordering in memory. Only the nearby
+// groups need live buttons and thumbnail observers. Empty groups reserve the
+// same space so the scroll range stays stable, even during a fast touch scroll.
+const ARTISTS_PER_GROUP = 24;
+let artistListSort = 0;
+let artistWindow = null;
+
+function appendArtistRow(parent, artist, portraits) {
+  const focused = state.artist?.id === artist.id;
+  const button = node("button", "library-row");
+  button.type = "button";
+  button.dataset.artistId = artist.id;
+  button.setAttribute("aria-expanded", String(focused));
+  button.append(node("span", "status-orbit" + (selectedMedia(artist) ? " selected" : ""), selectedMedia(artist) ? "●" : "○"));
+  button.append(artistLibraryThumbnail(artist, portraits?.get(artist.id)));
+  const copy = node("span", "row-copy");
+  const count = node("small", "", "(" + artist.albums + ($("artistSummary") && artist.albums === 1 ? " Album)" : " Albums)"));
+  copy.append(node("strong", "", artist.name), count);
+  button.append(copy, node("span", "expand-mark", focused ? "−" : "+"));
+  applyArtistFileListName(button, artist);
+  button.addEventListener("click", () => chooseArtist(artist.id));
+  parent.append(button);
+  if (focused) parent.append(...artistAlbumRows(state.artist));
+}
+
+function renderArtistRows(list, artists, portraits) {
+  if (artistListSort === 1) artists.sort((a, b) => a.name.localeCompare(b.name));
+  if (artistListSort === 2) artists.sort((a, b) => b.albums - a.albums);
+  if (artists.length <= 3 * ARTISTS_PER_GROUP || !window.IntersectionObserver) {
+    for (const artist of artists) appendArtistRow(list, artist, portraits);
+    return;
+  }
+
+  const groups = new Map(), nearby = new Set(), mounted = new Set();
+  function mount(group, previous) {
+    if (mounted.has(group)) return;
+    mounted.add(group);
+    for (const artist of groups.get(group)) appendArtistRow(group, artist, previous);
+  }
+  function releaseDistant() {
+    for (const group of mounted) {
+      if (nearby.has(group) || group.contains(document.activeElement)
+          || group.querySelector('[data-artist-id][aria-expanded="true"]')) continue;
+      for (const image of group.querySelectorAll("img[data-thumbnail-src]")) {
+        libraryThumbnailObserver?.unobserve(image);
+        if (libraryThumbnailActive.delete(image)) image.artistArtRequest?.abort();
+      }
+      group.replaceChildren();
+      mounted.delete(group);
+    }
+    pumpLibraryThumbnailQueue();
+  }
+  const observer = new IntersectionObserver(entries => {
+    if (artistWindow?.observer !== observer) return;
+    for (const {target, isIntersecting} of entries) {
+      if (isIntersecting) {
+        nearby.add(target);
+        mount(target);
+      } else nearby.delete(target);
+    }
+    releaseDistant();
+  }, {root: list, rootMargin: "900px 0px"});
+
+  artistWindow = {observer, releaseDistant, artists};
+  const fragment = document.createDocumentFragment();
+  for (let start = 0; start < artists.length; start += ARTISTS_PER_GROUP) {
+    const members = artists.slice(start, start + ARTISTS_PER_GROUP);
+    const group = node("div", "artist-list-group");
+    group.style.setProperty("--artist-count", members.length);
+    groups.set(group, members);
+    // Restore the previous viewport synchronously. Navigation from a related
+    // artist must also find its destination before the next observer callback.
+    if (!start || members.some(artist => artist.id === state.artist?.id || portraits.has(artist.id))) {
+      nearby.add(group);
+      mount(group, portraits);
+    }
+    fragment.append(group);
+    observer.observe(group);
+  }
+  list.append(fragment);
+}
+
 function renderLibraryContents() {
   $("artistsTab").classList.toggle("active", state.libraryMode === "artists");
   $("albumsTab").classList.toggle("active", state.libraryMode === "albums");
@@ -1024,6 +1106,8 @@ function renderLibraryContents() {
     ? new Map(Array.from(list.querySelectorAll(".library-row[data-artist-id]"),
       row => [row.dataset.artistId, row.querySelector("img.library-thumb")]))
     : new Map();
+  artistWindow?.observer.disconnect();
+  artistWindow = null;
   resetLibraryThumbnailLoading(); clear(list);
   if (state.libraryLoading) {
     list.append(node("p", "empty-copy", state.libraryMode === "artists" ? "Loading artists…" : "Loading albums…"));
@@ -1055,24 +1139,13 @@ function renderLibraryContents() {
     }
     // The catalog matches the complete local alias vocabulary. Keep its last
     // published results visible while a new typed query is pending.
-    const visibleArtists = state.artists.filter(artist => mediaMatches(artist, "artist"));
-    if (!visibleArtists.length && (state.artists.length || state.artistQuery.trim()))
+    const visibleArtists = state.mediaExcludedStates.size
+      ? state.artists.filter(artist => mediaMatches(artist, "artist"))
+      : state.artists.slice();
+    if (!visibleArtists.length) {
       list.append(node("p", "empty-copy", state.artists.length
         ? "No Artists match the Media Filter." : "No Artists match this search."));
-    for (const artist of visibleArtists) {
-      const button = node("button", "library-row"); button.type = "button";
-      button.dataset.artistId = String(artist.id);
-      button.setAttribute("aria-expanded", String(state.artist?.id === artist.id));
-      const orbit = node("span", "status-orbit" + (selectedMedia(artist) ? " selected" : ""), selectedMedia(artist) ? "●" : "○"); button.append(orbit);
-      button.append(artistLibraryThumbnail(artist, portraits.get(String(artist.id))));
-      const copy = node("span", "row-copy");
-      const count = node("small", "", "(" + artist.albums + ($("artistSummary") && artist.albums === 1 ? " Album)" : " Albums)"));
-      copy.append(node("strong", "", artist.name), count);
-      button.append(copy, node("span", "expand-mark", state.artist?.id === artist.id ? "−" : "+"));
-      applyArtistFileListName(button, artist);
-      button.addEventListener("click", () => chooseArtist(artist.id)); list.append(button);
-      if (state.artist?.id === artist.id) button.after(...artistAlbumRows(state.artist));
-    }
+    } else renderArtistRows(list, visibleArtists, portraits);
   } else {
     const visibleAlbums = state.albumsIndex.filter(album => mediaMatches(album, "album")).sort(compareAlbumTitles);
     if (!visibleAlbums.length) {
@@ -1226,7 +1299,9 @@ function refreshLibraryArtistRow(artistId, {statusOnly = false} = {}) {
   if (!artist) return false;
   const list = $("artistList");
   const row = libraryArtistRow(artistId);
-  if (statusOnly && Boolean(row) !== mediaMatches(artist, "artist")) {
+  // An artist outside the viewport may still be in the filtered list.
+  const included = !!row || !!artistWindow?.artists.includes(artist);
+  if (statusOnly && included !== mediaMatches(artist, "artist")) {
     renderLibrary();
     return true;
   }
@@ -1267,6 +1342,7 @@ function focusLibraryArtistRow(artistId) {
   if (!row) return false;
   row.scrollIntoView({block: "nearest"});
   row.focus({preventScroll: true});
+  artistWindow?.releaseDistant();
   return true;
 }
 function mediaFilterProjection(settings = activeMediaClassification()) {
@@ -4530,27 +4606,37 @@ async function chooseArtist(id, select = true, announce = true) {
     return;
   }
   const request = ++state.selectionRequest;
-  // Own the explicit selection before yielding. Library refreshes can see
-  // the empty overview below while its Albums are still loading.
+  // Own the selection before yielding so an older response cannot replace it.
   if (select && typeof launchspace !== "undefined") launchspace.dismiss();
   if (select && typeof displayProfiles !== "undefined") displayProfiles.enter("artist");
-  const pending = select ? {request, selectAlbums: true} : null;
-  if (pending) state.pendingArtistSelection = pending;
+  const pending = select ? {request, selectAlbums: true, controller: new AbortController()} : null;
+  if (pending) {
+    state.pendingArtistSelection?.controller.abort();
+    state.pendingArtistSelection = pending;
+  }
   try {
     await cancelActiveCompWork();
     if (request !== state.selectionRequest) return;
     ++state.searchRequest; ++state.artistMetadataRequest;
-    clearFocusCandidates(); resetFocusAdjustments();
-    state.artist = null; state.artistMetadata = null; state.album = null; state.compAlbums = [];
-    state.editorMode = "artist";
-    // A library bootstrap can populate the Overview without choosing a tab.
-    // Once loading starts, later tab choices also survive the async response.
-    if (select) state.workspace = "find";
-    // Preserve the file-list DOM and its decoded thumbnails during loading.
-    renderHero(); renderSources(); renderCandidates(); renderWorkspace();
+    clearTimeout(artistOverviewTimer);
+    const loading = api("/api/artist/overview?id=" + encodeURIComponent(id), {signal: pending?.controller.signal});
+    // During normal browsing keep the current overview painted but prevent
+    // artwork actions on the previous artist until the new selection wins.
+    const browsing = select && state.editorMode === "artist" && state.workspace === "find"
+      && !state.album && !state.compReportVisible && !state.compReportLoading && !state.queuedDecision;
+    if (browsing) {
+      $("taskOverview").inert = true;
+    } else {
+      clearFocusCandidates(); resetFocusAdjustments();
+      state.artist = null; state.artistMetadata = null; state.album = null; state.compAlbums = [];
+      state.editorMode = "artist";
+      if (select) state.workspace = "find";
+      renderHero(); renderSources(); renderCandidates(); renderWorkspace();
+    }
     if (announce) setStatus("Loading artist and existing artwork…", "busy");
-    const overview = await api("/api/artist/overview?id=" + encodeURIComponent(id));
+    const overview = await loading;
     if (request !== state.selectionRequest) return;
+    if (browsing) { clearFocusCandidates(); resetFocusAdjustments(); }
     const artist = overview.artist, compAlbums = overview.comp_albums;
     state.artist = artist; state.artistMetadata = overview.metadata || null; state.compAlbums = compAlbums;
     // The imported inventory and saved checks are sufficient for browsing.
@@ -4567,7 +4653,9 @@ async function chooseArtist(id, select = true, announce = true) {
     state.artistInfoExpanded = false;
     if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
     renderArtistSelection(); renderHero(); renderSources(); renderCandidates(); renderWorkspace();
-    if (select) requestAnimationFrame(() => focusLibraryArtistRow(artist.id));
+    if (select) requestAnimationFrame(() => {
+      if (request === state.selectionRequest) focusLibraryArtistRow(artist.id);
+    });
     if (announce) setStatus("Loaded " + state.artist.name + " · " + state.artist.albums.length + " albums");
     auditEvent("selection-change", "artist", {scope: {artist_id: artist.id}, details: {library_mode: state.libraryMode}});
     if (!artist.navidrome_connected) void probeArtistCompStatuses({overview: true});
@@ -4581,6 +4669,8 @@ async function chooseArtist(id, select = true, announce = true) {
     }, 0);
   } catch (error) { if (request === state.selectionRequest && announce) setStatus(error.message, "error"); }
   finally {
+    if (pending && (!state.pendingArtistSelection || state.pendingArtistSelection === pending))
+      $("taskOverview").inert = false;
     if (pending && state.pendingArtistSelection === pending) {
       state.pendingArtistSelection = null;
       if (request === state.selectionRequest) renderCandidateLaunchControl();

@@ -523,7 +523,7 @@ const displayProfiles = (() => {
       event.stopPropagation();
   }
 
-  let home = false, sort = 0, albumOrder = 0, albumScope = false;
+  let home = false, albumOrder = 0, albumScope = false;
   const recent = new Map();
   const phone = () => current.mode === "single";
   const horizontal = () => current.orientation === "landscape" && current.width >= 640;
@@ -565,8 +565,8 @@ const displayProfiles = (() => {
       expand.textContent = open ? "Hide Albums" : "Albums";
     };
     order.onclick = () => {
-      sort = (sort + 1) % 3;
-      if (!sort) for (const row of $("artistList").children) row.style.removeProperty("order");
+      artistListSort = (artistListSort + 1) % 3;
+      if (!$("albumSearch").value) renderLibrary();
       sync();
     };
     $("searchKind").onclick = () => {
@@ -700,20 +700,7 @@ const displayProfiles = (() => {
     setText($("libraryListTitle"), artists ? "Artists" : state.libraryMode === "fallback" ? "Fallback" : "V/A OST");
     $("sortList").hidden = !artists;
     $("albumChildren").hidden = !artists || !state.artist || !!$("albumSearch").value;
-    setText($("sortList"), ["Sort  ⇅", "Name  ⇅", "Albums  ⇅"][sort]);
-    // The default order is already in the DOM. Avoid a full catalog walk
-    // (and innerText layout flushes) on every preview and progress update.
-    if (sort && artists && !$("albumSearch").value) {
-      const rows = [...$("artistList").querySelectorAll("[data-artist-id]")];
-      if (sort === 1) rows.sort((a,b) => a.textContent.localeCompare(b.textContent));
-      else {
-        const counts = new Map(state.artists.map(a => [String(a.id), a.albums]));
-        rows.sort((a,b) => counts.get(b.dataset.artistId) - counts.get(a.dataset.artistId));
-      }
-      rows.forEach((row, i) => { row.style.order = i * 2; });
-      const active = rows.findIndex(row => row.dataset.artistId === state.artist?.id);
-      for (const child of $("artistList").querySelectorAll(".album-child-shell")) child.style.order = active * 2 + 1;
-    }
+    setText($("sortList"), ["Sort  ⇅", "Name  ⇅", "Albums  ⇅"][artistListSort]);
     const albums = (state.artist?.albums || []).filter(item => artistFileListAlbum(item) && mediaMatches(item, "album", state.artist));
     const selected = state.album;
     if (selected?.id && task === "album" && !selected.fallback) {
