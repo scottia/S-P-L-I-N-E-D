@@ -1,0 +1,303 @@
+name: 21. /v4 Pre-release Testing
+run-name: ${{ inputs.pr_evaluation && format('WF21 PR {0} v{1}', inputs.evaluation_pr_number, inputs.evaluation_version) || 'WF21 origin/v4' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      quick_portable:
+        description: "TEST BUILD (default): KEEP CHECKED for any Windows or WebGUI test build. Uncheck only for BUILD ONLY, REPORT."
+        default: true
+        type: boolean
+      report_only:
+        description: "BUILD ONLY, REPORT: report the selected plan without building either client. Check this instead of TEST BUILD."
+        default: false
+        type: boolean
+
+      target_windows:
+        description: "TARGET — WINDOWS (default): optimized portable splined.exe. UNCHECK for WebGUI-only testing."
+        default: true
+        type: boolean
+      target_webgui:
+        description: "TARGET — WEBGUI: downloadable WebGUI package for splined-dev-v4. Check both targets to build both clients."
+        default: false
+        type: boolean
+      pr_evaluation:
+        description: "PR EVALUATION: CHECK when entering a PR number and evaluation version below. Leave unchecked to build current origin/v4."
+        default: false
+        type: boolean
+      evaluation_pr_number:
+        description: "PR EVALUATION — PR number: digits only. Required if PR EVALUATION is checked; otherwise leave blank."
+        default: ""
+        type: string
+      evaluation_version:
+        description: "PR EVALUATION — build version: numeric X.Y.Z. Required if PR EVALUATION is checked; otherwise leave blank. Must match the v4 source version."
+        default: ""
+        type: string
+
+      force_rebuild:
+        description: "FRESH TEST BUILD: skip the Windows dependency cache. Workflow 21 always builds fresh packages."
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: splined-v4-manual-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.99.0"
+
+jobs:
+  resolve-source:
+    name: Resolve pre-release testing source
+    runs-on: ubuntu-latest
+    outputs:
+      source: ${{ steps.select.outputs.source }}
+      base: ${{ steps.select.outputs.base }}
+      head: ${{ steps.select.outputs.head }}
+      tree: ${{ steps.select.outputs.tree }}
+      candidate: ${{ steps.select.outputs.candidate }}
+      version: ${{ steps.select.outputs.version }}
+      pr: ${{ steps.select.outputs.pr }}
+    steps:
+      # This file also works as the manual entry on main. Build inputs and
+      # packaging helpers come from the verified v4 commit, never from main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: v4
+          fetch-depth: 0
+      - name: Select exact v4 or PR evaluation source
+        id: select
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, subprocess, tomllib
+          from pathlib import Path
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True).strip()
+
+          def require(condition, reason):
+              if not condition:
+                  raise SystemExit(reason)
+
+          env = os.environ
+          options = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())["inputs"]
+          require(env["GITHUB_EVENT_NAME"] == "workflow_dispatch", "Manual runs only")
+          require(env["GITHUB_REF"] in ("refs/heads/main", "refs/heads/v4"), "Run Workflow 21 from main or v4")
+          require((options["quick_portable"] == "true") != (options["report_only"] == "true"),
+                  "Select exactly one of TEST BUILD and BUILD ONLY, REPORT")
+          require(options["target_windows"] == "true" or options["target_webgui"] == "true",
+                  "Select Windows and/or WebGUI")
+          number = options.get("evaluation_pr_number", "").strip()
+          version = options.get("evaluation_version", "").strip()
+          source = base = head = git("rev-parse", "HEAD")
+          require(base == git("rev-parse", "origin/v4"), "The checkout is not current v4")
+          if options["pr_evaluation"] == "true":
+              require(re.fullmatch(r"[1-9][0-9]*", number) and re.fullmatch(r"4\.\d+\.\d+", version),
+                      "Enter an open PR number and its numeric v4 version")
+              repo = env["GITHUB_REPOSITORY"]
+              pr = json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/pulls/{number}"]))
+              require(pr["state"] == "open" and pr["base"]["ref"] == "v4"
+                      and pr["base"]["sha"] == base and pr["head"]["repo"]["full_name"] == repo,
+                      "Select an open same-repository PR against the current v4 branch")
+              head = pr["head"]["sha"]
+              git("fetch", "--no-tags", "origin", f"refs/pull/{number}/merge")
+              source = git("rev-parse", "FETCH_HEAD")
+              require(git("show", "-s", "--format=%P", source).split() == [base, head],
+                      "Unexpected or stale PR merge parents")
+              require(git("merge-tree", "--write-tree", base, head) == git("rev-parse", source+"^{tree}"),
+                      "Unexpected proposed merge tree")
+          else:
+              require(not number and not version, "Clear the PR fields or select PR EVALUATION")
+
+          require(git("ls-remote", "--exit-code", "origin", "refs/heads/v4").split()[0] == base,
+                  "v4 advanced. Start a new evaluation.")
+          require(git("ls-tree", "--name-only", source, "build/Windows/Cargo.toml"),
+                  "No v4 client source yet. Select PR EVALUATION for the open v4 client PR.")
+          actual = tomllib.loads(git("show", source+":build/Windows/Cargo.toml"))["package"]["version"]
+          require(re.fullmatch(r"4\.\d+\.\d+(?:-dev)?", actual), "Expected v4 source")
+          plain = actual.removesuffix("-dev")
+          require(not version or version == plain, f"Expected the v4 source version {plain}")
+          values = dict(source=source, base=base, head=head, tree=git("rev-parse", source+"^{tree}"),
+                        candidate=f'{plain}-rc.{env["GITHUB_RUN_NUMBER"]}', version=actual, pr=number)
+          with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              for key, value in values.items():
+                  print(f"{key}={value}", file=out)
+          PY
+
+  cache-report:
+    name: Audit Windows cache availability
+    needs: resolve-source
+    if: inputs.target_windows && inputs.report_only
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.resolve-source.outputs.source }}
+          persist-credentials: false
+      - id: cargo
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: true
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: v4-cargo-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('build/Windows/Cargo.lock') }}
+      - name: Report dependency cache
+        shell: pwsh
+        run: |
+          "Windows dependency cache available · ${{ steps.cargo.outputs.cache-hit == 'true' }}" >> $env:GITHUB_STEP_SUMMARY
+
+  build:
+    name: Compile and validate standalone splined.exe
+    needs: resolve-source
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    if: inputs.target_windows && !inputs.report_only
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source }}
+      SOURCE_VERSION: ${{ needs.resolve-source.outputs.version }}
+      CANDIDATE_ID: ${{ needs.resolve-source.outputs.candidate }}
+      PR_NUMBER: ${{ needs.resolve-source.outputs.pr }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !inputs.force_rebuild }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: v4-cargo-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('build/Windows/Cargo.lock') }}
+      - name: Build and smoke-test the locked AMD64 executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install "$env:RUST_TOOLCHAIN" --profile minimal --no-self-update
+          $env:RUSTUP_TOOLCHAIN = $env:RUST_TOOLCHAIN
+          cargo build --locked --release --manifest-path build/Windows/Cargo.toml
+          New-Item -ItemType Directory -Path quick-portable | Out-Null
+          Copy-Item build/Windows/target/release/splined.exe quick-portable/
+          python .github/scripts/smoke_windows.py
+          python .github/scripts/v4_candidate.py windows
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: splined-quick-portable-windows
+          path: quick-portable/
+          if-no-files-found: error
+          retention-days: 14
+
+  build-webgui:
+    name: Package and smoke-test WebGUI pre-release source
+    needs: resolve-source
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    if: inputs.target_webgui && !inputs.report_only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      WEBGUI_IMAGE: dev-splined-v4:candidate
+      SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source }}
+      SOURCE_VERSION: ${{ needs.resolve-source.outputs.version }}
+      CANDIDATE_ID: ${{ needs.resolve-source.outputs.candidate }}
+      PR_NUMBER: ${{ needs.resolve-source.outputs.pr }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install WebGUI smoke test dependencies
+        working-directory: build/WEBGui
+        run: |
+          set -euo pipefail
+          python -m pip install -r requirements-test.txt
+      - name: Test the archived source, isolated Compose stack and exact image
+        run: bash .github/scripts/test_splined_dev.sh
+      - name: Record tested image identity and checksums
+        run: python .github/scripts/v4_candidate.py webgui
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: splined-webgui-release
+          path: webgui-evaluation/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  summary:
+    name: Pre-release testing summary
+    needs: [resolve-source, cache-report, build, build-webgui]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check selected jobs and describe the candidate
+        env:
+          PLAN: ${{ toJSON(inputs) }}
+          SOURCE: ${{ toJSON(needs.resolve-source.outputs) }}
+          RESOLVED: ${{ needs.resolve-source.result }}
+          WINDOWS: ${{ needs.build.result }}
+          WEBGUI: ${{ needs.build-webgui.result }}
+          CACHE_REPORT: ${{ needs.cache-report.result }}
+          WINDOWS_ARTIFACT: ${{ needs.build.outputs.artifact }}
+          WEBGUI_ARTIFACT: ${{ needs.build-webgui.outputs.artifact }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          env = os.environ
+          if env["RESOLVED"] != "success":
+              raise SystemExit("Source selection failed")
+          plan, source = json.loads(env["PLAN"]), json.loads(env["SOURCE"])
+          report = plan["report_only"]
+          expected = {
+              "WINDOWS": plan["target_windows"] and not report,
+              "WEBGUI": plan["target_webgui"] and not report,
+              "CACHE_REPORT": plan["target_windows"] and report,
+          }
+          artifacts = {k.lower(): env[k+"_ARTIFACT"] for k in ("WINDOWS","WEBGUI") if expected[k]}
+          with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
+              print("### Workflow 21 · " + ("Report only" if report else source["candidate"]), file=output)
+              print(f'- Source {source["source"]} · {source["version"]}', file=output)
+              print(f'- Base {source["base"]} · Head {source["head"]}', file=output)
+              print(f'- Tree {source["tree"]}', file=output)
+              for target in ("windows", "webgui"):
+                  if plan["target_"+target]:
+                      result = "selected" if report else env[target.upper()]
+                      print(f'- {target} · {result}', file=output)
+              print("- Release eligible · false", file=output)
+          for key, required in expected.items():
+              if env[key] != ("success" if required else "skipped"):
+                  raise SystemExit(f"Unexpected {key} result: {env[key]}")
+          if not report:
+              if not all(artifacts.values()):
+                  raise SystemExit("Missing selected artifact ID")
+              candidate = dict(source, workflow_run_id=int(env["GITHUB_RUN_ID"]),
+                               workflow_definition_commit=env["GITHUB_SHA"], artifacts=artifacts,
+                               evaluation_only=True, release_eligible=False)
+              Path("workflow21-candidate-report.json").write_text(json.dumps(candidate, indent=2)+"\n")
+          PY
+      - name: Retain Workflow 21 candidate report
+        if: ${{ !inputs.report_only }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: splined-workflow21-candidate-report
+          path: workflow21-candidate-report.json
+          if-no-files-found: error
+          retention-days: 14

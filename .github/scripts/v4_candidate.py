@@ -1,4 +1,4 @@
-"""Resolve one v4 evaluation revision and describe the files tested from it."""
+"""Verify automatic v4 checks and describe the files tested from a v4 revision."""
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -24,33 +24,13 @@ def resolve():
     env = os.environ
     event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())
     trigger = env["GITHUB_EVENT_NAME"]
-    inputs = event.get("inputs") or {}
+    require(trigger in ("pull_request", "push"), "Expected automatic v4 validation")
     number = ""
     source = env["GITHUB_SHA"]
     base, head = source, source
-    windows = webgui = True
     if trigger == "pull_request":
         pr = event["pull_request"]
         number = str(pr["number"])
-    else:
-        require(env["GITHUB_REF"] == "refs/heads/v4", "Select the v4 branch")
-        if trigger == "workflow_dispatch":
-            windows = inputs.get("target_windows", "true") == "true"
-            webgui = inputs.get("target_webgui", "true") == "true"
-            require(windows or webgui, "Choose Windows and/or WebGUI")
-            require(inputs.get("quick_portable", "true") == "true"
-                    and inputs.get("report_only", "false") == "false", "Choose TEST BUILD")
-            number = inputs.get("evaluation_pr_number", "").strip()
-            require(bool(number) == (inputs.get("pr_evaluation") == "true"),
-                    "Select PR evaluation and supply a PR number together")
-            if number:
-                require(re.fullmatch(r"[1-9][0-9]*", number), "Invalid PR number")
-                pr = json.loads(subprocess.check_output([
-                    "gh", "api", f'repos/{env["GITHUB_REPOSITORY"]}/pulls/{number}'
-                ]))
-                require(pr["state"] == "open" and pr["base"]["sha"] == source,
-                        "PR must be open against this v4 base")
-                source = git("rev-parse", f"refs/remotes/evaluation/{number}")
     if number:
         require(pr["base"]["ref"] == "v4" and
                 pr["head"]["repo"]["full_name"] == env["GITHUB_REPOSITORY"],
@@ -60,24 +40,21 @@ def resolve():
         require(parents == [base, head], "Unexpected or stale PR merge parents")
         require(git("merge-tree", "--write-tree", base, head) == git("rev-parse", source+"^{tree}"),
                 "Proposed merge tree differs from the evaluated source")
-    elif trigger == "push":
+    else:
+        require(env["GITHUB_REF"] == "refs/heads/v4", "Expected a v4 push")
         base = event["before"]
     require(git("rev-parse", "origin/v4") == (base if number else source),
             "v4 advanced. Start a new evaluation.")
     manifest = tomllib.loads(git("show", source+":build/Windows/Cargo.toml"))
     version = manifest["package"]["version"]
     require(re.fullmatch(r"4\.\d+\.\d+(?:-dev)?", version), "Expected v4 source")
-    plain = version.removesuffix("-dev")
-    require(inputs.get("evaluation_version", "").strip() in ("", plain),
-            "Use the actual v4 version. The workflow never rewrites source.")
     values = dict(source=source, base=base, head=head, tree=git("rev-parse", source+"^{tree}"),
-                  version=version, candidate=f'{plain}-rc.{env["GITHUB_RUN_NUMBER"]}',
-                  pr=number, windows=str(windows).lower(), webgui=str(webgui).lower())
+                  version=version, candidate=f'validation-{env["GITHUB_RUN_ID"]}', pr=number)
     with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         for key, value in values.items():
             print(f"{key}={value}", file=output)
     with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-        print("### SPLINED v4 evaluation", file=summary)
+        print("### SPLINED v4 validation", file=summary)
         for key, value in values.items():
             print(f"- {key}  `{value or '—'}`", file=summary)
 

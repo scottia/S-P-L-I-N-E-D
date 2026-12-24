@@ -63,9 +63,15 @@ Open [the local WebGUI](http://127.0.0.1:9757) and select **Create Admin**. Ente
 
 ## Test the v4 packages
 
-Workflow 21 runs on pull requests into `v4` and on the resulting branch commit. Every PR builds both clients from the proposed merge. The summary and both manifests identify the tested revision. These packages are for development only.
+[Validate SPLINED v4](../.github/workflows/validate-v4.yml) runs automatically on pull requests into `v4` and pushes to `v4`. It verifies the proposed merge for PRs, checks the policy and storage contract, and tests both clients with disposable data. Validation has no artifact uploads.
 
-For a manual build after integration, use [Workflow 20’s Run workflow menu](https://github.com/scottia/S-P-L-I-N-E-D/actions/workflows/20-quick-portable-windows.yml). Select **v4**, keep **TEST BUILD** checked, and select both Windows and WebGUI. The shared filename lets GitHub find the v4 workflow through the default branch. The v4 copy always rebuilds its packages. For an open v4 PR, check PR evaluation and supply its number. Leave the version empty or use the actual version without the development suffix.
+[Workflow 21](../.github/workflows/21-quick-portable-windows.yml) is the manual v4 development build. To register **21. /v4 Pre-release Testing** in GitHub Actions, the owner adds that one file at the same path on `main`. It checks out the v4 source and its build helpers. Workflow 20 stays on `main` and `dev` for existing development builds.
+
+- Run Workflow 21 from `main`. Leave **TEST BUILD** checked and select Windows, WebGUI or both. Windows is selected by default. The normal target is the current `v4` commit.
+- To test a proposed merge, select **PR EVALUATION** and enter the open v4 PR number and the source version, such as `4.0.0` for `4.0.0-dev`. Before the first client integration, use PR evaluation because the initial v4 branch has no application files.
+- For a plan and Windows cache lookup only, clear **TEST BUILD** and select **BUILD ONLY, REPORT**. Development builds produce fresh packages. **FRESH TEST BUILD** also skips the Windows dependency cache.
+
+Each successful test build includes the selected packages and a `splined-workflow21-candidate-report` with the tested commit, Git tree and artifact IDs. The packages are for evaluation only.
 
 **Windows.** Extract `splined-quick-portable-windows`. Compare `Get-FileHash .\splined.exe` with `SHA256SUMS.txt` and start the executable. Use the Windows instructions above to select an isolated music folder.
 
