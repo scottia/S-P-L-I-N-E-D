@@ -361,7 +361,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
       height:auto; width:auto; min-width:0; overflow:hidden;
     }
   }
-  &:not([data-profile=desktop][data-layout=wide]) .app-header:not(:has(> .brand)) #status.notice:not(.busy,.error) {
+  &:not([data-task=report],[data-profile=desktop][data-layout=wide]) .app-header:not(:has(> .brand)) #status.notice:not(.busy,.error) {
     position:fixed; top:calc(var(--safe-top) + var(--bar)); right:var(--pad);
     max-width:min(510px,92vw); z-index:28; pointer-events:none;
   }
@@ -569,8 +569,10 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #taskReport #trackList .fallback-track:not(.selected) { opacity:.92; }
   & #taskReport #trackList .fallback-track-file { overflow-wrap:anywhere; }
   &[data-phone=true] #taskEditor #taskChoices #artTools button { min-width:0; }
-  & #taskReport #taskEditor #liveArtwork:has(#selectedFrame:empty) { display:none; }
-  & #taskReport #trackList .fallback-toolbar { flex-wrap:wrap; overflow:visible; }
+  @container (max-width:560px) {
+    & #taskReport #taskEditor #liveArtwork:has(#selectedFrame:empty) { display:none; }
+    & #taskReport #taskEditor:has(#selectedFrame:empty) #taskChoices { grid-column:1/-1; }
+  }
   & #taskReport #trackList #fallbackReport { min-width:0; background:none; border:0; padding:0; gap:0; }
   & #taskReport #trackList #fallbackReport .fallback-track.selected {
     background:color-mix(in srgb,var(--accent) 10%,var(--studio)); border-radius:10px;
@@ -1334,70 +1336,146 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   @container (max-width:290px) {
     &[data-task=art] #taskEditor #taskChoices #candidateGrid { grid-template-columns:1fr; }
   }
-  /* One report scrolls from the scope through the selected Track and its review.
-     The editor stays outside the regenerated report DOM so probes cannot discard a decision. */
-  & #taskReport { height:100%; overflow:auto; display:flex; flex-direction:column; padding:0 var(--pad) 16px; }
-  & :is(#taskReport,#taskOverview,#artistList) { overflow-anchor:none; }
-  & #reportHeading { display:flex; align-items:center; justify-content:space-between; gap:12px; flex:none; padding:14px 0; }
-  & #reportHeading > div { display:flex; gap:12px; align-items:center; min-width:0; overflow-wrap:anywhere; }
-  & #reportHeading section { flex:none; }
-  & #reportName { font-size:24px; }
-  & #reportThumb { height:52px; width:52px; border-radius:50%; object-fit:cover; }
-  & #reportScope { font-size:14px; color:var(--sub); }
-  & #trackProgress { font-size:14px; font-weight:600; }
-  & #trackMeter { width:100%; height:6px; accent-color:#75e4a9; }
-  & #trackList, & #trackList #fallbackReport { display:contents; }
-  & #trackList #fallbackReport > * { flex:none; }
-  & #trackScope { display:flex; flex:none; gap:22px; border-bottom:1px solid var(--hair); }
-  & #trackScope button { color:var(--sub); min-height:44px; font-size:15px; }
+  /* Keep navigation, review and write actions in separate grid cells. */
+  & :is(#taskOverview,#artistList) { overflow-anchor:none; }
+  & #taskReport {
+    display:grid; height:100%; min-width:0; min-height:0; overflow:hidden;
+    grid-template:"head head" auto "feedback feedback" auto "list work" minmax(0,1fr)
+      / clamp(234px,26%,340px) minmax(0,1fr);
+  }
+  & #reportHeading {
+    grid-area:head; display:flex; align-items:center; flex-wrap:wrap; padding:12px var(--pad);
+    gap:8px 20px; background:var(--surface); border-bottom:1px solid var(--hair);
+  }
+  & #reportHeading > div { flex:1 1 180px; display:flex; gap:12px; align-items:center; }
+  & #reportHeading :is(div,section) { min-width:0; }
+  & #reportHeading section { flex:0 1 145px; }
+  & #reportName { font-size:20px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+  & #reportThumb { width:44px; height:44px; object-fit:cover; border-radius:50%; }
+  & #reportScope { font-size:13px; color:var(--sub); }
+  & #trackProgress { font-size:13px; font-weight:650; font-variant-numeric:tabular-nums; }
+  & #trackMeter { width:100%; height:6px; accent-color:var(--accent); }
+  & #reportActions, & #trackSteps { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  & #taskReport :is(#reportActions button,#reviewNext,#trackSteps button,#skipTrack,#findTrackArt) {
+    min-height:42px; padding:0 14px; border-radius:22px; background:var(--soft); color:var(--ink); font-weight:650; font-size:13px;
+  }
+  & #taskReport #reportActions :is(#reportLaunch,#reportSave), & #taskReport #reviewNext, & #taskReport #taskCommit #findTrackArt {
+    background:color-mix(in srgb,var(--accent) 12%,var(--surface)); color:var(--accent);
+    border:1px solid color-mix(in srgb,var(--accent) 40%,transparent);
+  }
+  & #taskReport.report-complete :is(#reportScope,#trackProgress,#summaryMark) { color:var(--green); }
+  & #taskReport.report-complete #reportClose, & #taskReport #reportActions #reportLaunch {
+    background:var(--accent); color:#09161b;
+  }
+  & #reportFeedback {
+    grid-area:feedback; font-size:13px; color:var(--danger); padding:7px var(--pad); max-height:12dvh;
+    background:color-mix(in srgb,var(--danger) 10%,var(--studio)); overflow:auto; overflow-wrap:anywhere;
+  }
+  & #trackList {
+    grid-area:list; display:flex; flex-direction:column; min-height:0; min-width:0;
+    background:var(--studio); padding:12px 8px 0; border-right:1px solid var(--hair);
+  }
+  & #trackList :is(.overview-meta,#fallbackHelp) { display:none; }
+  & #trackSearch { color:var(--ink); width:100%; font-size:15px; padding:10px 14px; background:var(--soft); border:0; border-radius:12px; }
+  & #taskReport.reviewing #trackSteps button { display:none; }
+  & #taskReport.reviewing #trackSteps { font-size:14px; font-variant-numeric:tabular-nums; }
+  & #taskReport #trackList #trackScope button[aria-pressed=false] { color:var(--sub); }
+  & #taskReport #trackList #trackScope button[aria-pressed=true] { color:var(--accent); background:var(--soft); border-radius:10px; }
+  & #taskReport #trackList #fallbackReport .fallback-track.selected {
+    background:color-mix(in srgb,var(--accent) 14%,var(--studio)); box-shadow:inset 3px 0 var(--accent);
+  }
+  & #taskReport #trackList #fallbackReport .fallback-track:disabled { opacity:.8; }
+  & #taskReport #trackList #trackSearch::placeholder { color:var(--sub); }
+  & #reportSummary #summaryDetail { margin:12px auto 20px; }
+  & #taskReport #taskEditor #musicbrainzReview .musicbrainz-review-heading {
+    display:flex; align-items:center; justify-content:flex-start; margin:4px 0; gap:4px 9px;
+    & > div { flex:1 1 auto; min-width:0; font-size:17px; }
+    & :is(button,a) {
+      padding:0 12px; color:var(--accent); font-size:13px; display:inline-flex; align-items:center;
+      border:0; border-radius:22px; min-height:42px; background:var(--soft);
+    }
+  }
+  & #taskReport #taskEditor #musicbrainzReview {
+    & .musicbrainz-identity { display:grid; padding:6px 0; gap:3px; background:none; border:0; }
+    & .musicbrainz-identity span { font-size:13px; line-height:1.35; }
+    & .musicbrainz-authority-editor { padding:0; border:0; background:none; }
+    & .musicbrainz-authority-editor summary { color:var(--sub); font-size:13px; padding:10px 0; }
+    & .musicbrainz-result-section > h3, & .musicbrainz-results-controls {
+      border:0; border-top:1px solid var(--hair); padding:12px 0 4px; color:var(--ink); background:none;
+      font-size:14px; letter-spacing:.01em;
+    }
+    & .musicbrainz-family h4, & .musicbrainz-release-copy small { font-size:12px; }
+    & .musicbrainz-existing-card { border:1px solid var(--hair); border-radius:12px; background:var(--studio); }
+    & .musicbrainz-existing-card:has(.musicbrainz-existing-select) { cursor:pointer; }
+    & .musicbrainz-existing-card.selected { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 7%,var(--studio)); }
+    & .musicbrainz-existing-card strong { color:var(--ink); }
+    & .musicbrainz-existing-card button { color:var(--accent); }
+    & .musicbrainz-existing-card button[aria-pressed=true] { color:var(--studio); }
+  }
+  & #taskReport #taskEditor #taskChoices #candidateActions button {
+    border:1px solid var(--hair); padding:0 14px; min-height:42px; border-radius:24px;
+  }
+  & #taskReport #taskEditor #taskChoices #candidateGrid .empty-copy { font-size:14px; line-height:1.5; }
+  & #trackScope { display:flex; flex:none; gap:4px; margin:6px 0; }
+  & #trackScope button { flex:1; min-height:42px; padding:0; color:var(--sub); font-size:12px; }
   & #trackScope button[aria-pressed=true] { color:var(--accent); box-shadow:inset 0 -2px var(--accent); }
-  & #taskReport #trackList .fallback-toolbar {
-    position:sticky; top:0; z-index:5; gap:4px 8px; padding:5px 0;
-    height:auto; min-height:0; background:var(--studio); border-bottom:1px solid var(--hair);
+  & #trackEmpty { color:var(--sub); text-align:center; }
+  & #taskReport #trackList #fallbackReport {
+    flex:1; overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain; overflow-anchor:none; min-height:0;
+    border-radius:0; margin:0; scrollbar-width:thin; padding:0 3px 12px 0;
   }
-  & #taskReport #trackList .fallback-toolbar strong, & #taskReport:has(.fallback-launch) #searchButton { display:none; }
-  & #taskReport #trackList .fallback-toolbar button {
-    padding:4px 12px; min-height:44px; font-size:13px; flex:0 1 auto; width:auto;
-    background:var(--soft); color:var(--ink); border-radius:12px;
+  & #trackList #fallbackReport :is(.fallback-report-album,.fallback-track) {
+    display:grid; flex:none; height:auto; min-height:52px; width:100%; gap:3px 10px; padding:9px;
+    border:0; text-align:left; background:none; align-items:center; border-radius:10px;
   }
-  & #taskReport #trackList .fallback-toolbar .fallback-launch {
-    order:-1; color:var(--accent); font-weight:650; background:color-mix(in srgb,var(--accent) 12%,var(--studio));
+  & #trackList #fallbackReport .fallback-report-album {
+    grid-template-columns:14px minmax(0,1fr) auto; margin-top:6px; background:var(--surface);
   }
-  & #taskReport #trackList .fallback-toolbar .fallback-close { margin-left:auto; background:none; color:var(--sub); }
-  & #taskReport #trackList .fallback-preview-radio {
-    display:inline-flex; align-items:center; gap:6px; aspect-ratio:auto; font-size:13px;
+  & #trackList #fallbackReport .fallback-report-album strong { font-size:13px; line-height:1.25; color:var(--ink); white-space:normal; overflow-wrap:anywhere; }
+  & #trackList #fallbackReport .fallback-report-toggle { background:none; border:0; font-size:18px; color:var(--accent); width:14px; }
+  & #trackList #fallbackReport .fallback-report-album-counts { grid-column:3; font-size:12px; color:var(--sub); }
+  & #trackList #fallbackReport .fallback-track { grid-template-columns:36px minmax(0,1fr); padding-block:11px; }
+  & #trackList #fallbackReport .fallback-track:is(:hover,:focus-visible) { background:var(--soft); }
+  & #trackList #fallbackReport .fallback-track :is(.track-cover,.track-symbol) {
+    grid-area:1/1/3; display:grid; place-items:center; width:36px; height:36px; object-fit:cover; border-radius:8px;
+    background:var(--soft); font-size:18px; color:var(--comp-track-name-color,var(--sub));
   }
-  & #taskReport #trackList .fallback-preview-radio::before {
-    content:""; width:13px; height:13px; border:2px solid currentColor; border-radius:50%;
+  & #trackList #fallbackReport .fallback-track-file { grid-area:1/2; font-size:14px; color:var(--ink); white-space:normal; line-height:1.25; }
+  & #trackList #fallbackReport .fallback-track-status {
+    grid-area:2/2; color:var(--comp-track-name-color,var(--sub)); font-size:12px; white-space:normal;
+    display:block; line-height:1.25; overflow-wrap:anywhere;
   }
-  & #taskReport #trackList .fallback-preview-radio::after { content:"Preview saved"; position:static; border:0; background:none; width:auto; height:auto; }
-  & #taskReport #trackList .fallback-preview-radio.active { color:var(--accent); }
-  & #taskReport #trackList .fallback-preview-radio.active::before { background:var(--accent); box-shadow:inset 0 0 0 2px var(--soft); }
-  & #taskReport #trackList #fallbackReport .comp-report-counts { flex-wrap:wrap; height:auto; padding:6px 0; gap:4px 15px; }
-  & #taskReport #trackList #fallbackReport .comp-report-counts button { min-height:32px; }
-  & #taskReport #trackList .fallback-report-album { min-height:52px; height:auto; padding:7px 4px; }
-  & #trackList #fallbackReport .fallback-track {
-    width:100%; min-height:60px; height:auto; display:grid; grid-template-columns:44px minmax(0,1fr) minmax(72px,30%); padding:8px;
-    gap:10px; border-bottom:1px solid var(--hair); text-align:left;
-  }
-  & #trackList .fallback-track :is(.fallback-inline-thumb,.track-cover) { grid-area:1/1; width:42px; height:42px; object-fit:cover; border-radius:6px; }
-  & #trackList .fallback-track-spacer { grid-area:1/1; }
-  & #trackList .fallback-track .fallback-track-file { grid-area:1/2; font-size:15px; color:inherit; white-space:normal; }
-  & #trackList .fallback-track .fallback-track-status { grid-area:1/3; font-size:12px; white-space:normal; }
-  & #fallbackReport .fallback-report-columns { display:none; }
-  & #trackList #fallbackHelp { position:static; order:3; }
-  & #fallbackReport .fallback-track.selected ~ * { order:2; }
+  & #reportSummary { grid-area:work; display:grid; place-items:center; overflow:auto; padding:20px; text-align:center; }
+  & #reportSummary > div { max-width:380px; min-width:0; }
+  & #summaryMark { display:grid; place-items:center; margin:0 auto 18px; border-radius:50%; height:76px; width:76px; font-size:36px; color:var(--accent); background:color-mix(in srgb,currentColor 10%,transparent); }
+  & #summaryTitle { font-size:clamp(20px,3cqw,32px); }
+  & #summaryDetail { line-height:1.55; color:var(--sub); font-size:15px; }
+  & #taskReport #reviewNext { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   & #taskReport #taskEditor {
-    padding:12px 16px; margin-bottom:10px; order:1; background:var(--surface); border-radius:0 0 14px 14px;
-    height:auto; flex:none; min-height:0; overflow:visible; gap:4px 22px;
-    --result-min:320px;
-    grid-template:"identity identity" auto "live choices" auto "commit commit" auto / clamp(160px,var(--track-preview,30%),100% - var(--result-min) - 22px) minmax(0,1fr);
+    grid-area:work; padding:0 15px; background:var(--surface); overflow:hidden; gap:6px 22px; --result-min:320px;
+    grid-template:"identity identity" auto "live choices" minmax(0,1fr) "commit commit" auto / clamp(160px,var(--track-preview,40%),100% - var(--result-min) - 22px) minmax(0,1fr);
   }
-  & #taskReport #taskEditor:has(#selectedFrame:empty) #taskChoices { grid-column:1/-1; }
+  & #taskReport #taskEditor :is(#searchButton,#editorThumb,#writeScope,#revertArt:disabled,#previewFiles:disabled) { display:none; }
+  & #taskReport #taskEditor #trackSteps { flex:none; color:var(--sub); font-size:12px; flex-wrap:nowrap; }
+  & #taskReport #taskEditor #trackSteps button { width:42px; font-size:25px; }
+  & #taskReport #taskEditor #editorByline { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+  & #taskReport #taskEditor #taskIdentity { padding:10px 0; min-height:62px; border-bottom:1px solid var(--hair); }
+  & #taskReport #taskEditor #taskTitle { font-size:19px; }
+  & #taskReport #taskEditor #taskCommit :is(#skipTrack,#findTrackArt) { margin-right:auto; padding:0 14px; }
+  & #taskReport #taskEditor #taskCommit #previewFiles { background:var(--soft); color:var(--ink); }
+  & #taskReport #taskEditor #liveArtwork:has(#selectedFrame:empty) {
+    & :is(#artFit,#outputLine,#coverSpace,.selected-frame-shell) { display:none; }
+    &::after {
+      content:"Select a cover to preview it"; display:grid; place-items:center; text-align:center;
+      width:min(100%,max(160px,calc(var(--visible-height) - 410px))); align-self:center;
+      aspect-ratio:1; border:1px dashed var(--hair); background:var(--studio); color:var(--sub);
+      border-radius:12px; font-size:14px; padding:12px;
+    }
+  }
   & #taskReport #taskEditor #musicbrainzReview { overflow:visible; flex:none; }
   & #taskReport #taskEditor #musicbrainzReview .musicbrainz-review-actions { position:static; margin-inline:0; }
   @container (min-width:561px) {
-    & #taskReport #taskEditor:has(#selectedFrame:not(:empty)) #reviewSplitter {
+    & #taskReport #taskEditor:not([hidden]) #reviewSplitter {
       display:block; grid-area:2/1/3; position:static; justify-self:end; align-self:stretch;
       width:22px; margin-right:-22px; height:auto; touch-action:none; cursor:col-resize;
       background:linear-gradient(var(--hair),var(--hair)) center / 2px 100% no-repeat;
@@ -1408,10 +1486,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
       &:is(:hover,:focus-visible,.dragging)::after { background:var(--accent); }
     }
   }
-  & #taskReport #taskEditor #reviewSplitter, & #taskReport #editorThumb,
-  & #taskReport:has(.fallback-track.selected) #taskIdentity { display:none; }
-  & #taskReport #taskIdentity { padding:6px 0; }
-  & #taskReport #taskIdentity #taskTitle { font-size:16px; white-space:normal; overflow-wrap:anywhere; }
+  & #taskReport #taskEditor #reviewSplitter { display:none; }
   & #taskReport #previewLine { flex-wrap:wrap; min-height:36px; font-size:15px; }
   & #taskReport #previewLine #compareButton:disabled { display:none; }
   & #taskReport #outputLine #fileSizes { flex-basis:auto; }
@@ -1424,9 +1499,9 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     & #taskReport #artFit .position-controls { flex-wrap:wrap; }
   }
   & #taskReport #taskEditor #taskChoices, & #taskReport #taskEditor #liveArtwork {
-    background:none; overflow:visible; padding:0; border:0; max-height:none; min-width:0;
+    background:none; overflow:auto; overscroll-behavior:contain; padding:0 4px 8px; border:0;
+    min-height:0; max-height:none; min-width:0; scrollbar-width:thin;
   }
-  & #taskReport #taskEditor #liveArtwork { align-self:start; position:sticky; top:68px; }
   & #taskReport #taskEditor #review .selected-frame-shell {
     max-width:min(100%,max(160px,calc(var(--visible-height) - 410px)));
   }
@@ -1436,7 +1511,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #taskReport #taskEditor #candidateGrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(102px,100%),1fr)); }
   & #taskReport #taskEditor #candidateGrid .candidate-card { min-width:0; width:100%; }
   & #taskReport #taskEditor #taskCommit {
-    justify-content:end; margin:0; padding:6px 0; position:sticky; bottom:-16px; background:var(--surface); z-index:4; border-radius:0;
+    justify-content:end; margin:0; padding:8px 0; position:relative; background:var(--surface); z-index:4; border-radius:0;
   }
   & #taskReport #taskEditor #taskCommit #writeButton { min-height:44px; }
   & #taskReport #taskChoices #artTools { position:static; }
@@ -1455,37 +1530,44 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #compDecisionTools .comp-authority-editor summary, & #compDecisionTools .comp-mb-info { font-size:13px; padding:12px 0; }
   & #compDecisionTools .comp-mb-info { background:none; border:0; color:var(--accent); }
   & #taskReport:has(#musicbrainzButton:enabled) .comp-authority-actions > .comp-music-search { display:none; }
-  @container (max-width:760px) {
-    & #taskReport #trackList .fallback-toolbar { gap:4px; position:static; justify-content:start; }
-    & #taskReport #trackList .fallback-toolbar button { padding:4px 9px; font-size:12px; }
-    & #taskReport #trackList .fallback-toolbar .fallback-close { margin:0; }
-    & #taskReport #taskEditor { padding:10px; }
-    & #taskReport #taskEditor #liveArtwork { top:6px; }
+  @container (min-width:891px) {
+    & #taskReport #showTracks { display:none; }
+  }
+  @container (max-width:890px) {
+    & #taskReport:has(#taskEditor:not([hidden])) { grid-template-columns:0 minmax(0,1fr); }
+    & #taskReport:has(#taskEditor:not([hidden])) #trackList { display:none; }
+    & #taskReport.show-tracks:has(#taskEditor:not([hidden])) #trackList { display:flex; grid-column:1/-1; }
+    & #taskReport.show-tracks #taskEditor { display:none; }
+    & #reportHeading { padding:7px 12px; gap:5px 12px; }
+    & #reportActions { margin-left:auto; }
+    & #taskReport #reportActions button { padding:0 10px; font-size:12px; min-height:40px; }
+    & #taskReport #taskEditor { padding:0 10px; }
   }
   @container (max-width:560px) {
-    & #reportHeading { gap:10px; padding:10px 0; }
-    & #reportHeading > div { gap:8px; }
-    & #reportName { font-size:19px; }
-    & #reportThumb { height:38px; width:38px; }
+    & #taskReport { grid-template:"head" auto "feedback" auto "work" auto "list" minmax(0,1fr) / minmax(0,1fr); }
+    & #taskReport:has(#taskEditor:not([hidden])) { grid-template:"head" auto "feedback" auto "work" minmax(0,1fr) / minmax(0,1fr); }
+    & #taskReport.show-tracks:has(#taskEditor:not([hidden])) #trackList { grid-area:work; }
+    & #reportHeading > div { gap:8px; flex-basis:120px; }
+    & #reportHeading section { flex-basis:115px; }
+    & #reportActions { width:100%; }
+    & #reportClose { margin-left:auto; }
+    & #reportName { font-size:17px; }
+    & #reportThumb { width:36px; height:36px; }
     & #reportScope, & #trackProgress { font-size:12px; }
-    & #trackList #fallbackReport .fallback-track { grid-template-columns:44px minmax(0,1fr); gap:3px 9px; }
-    & #trackList .fallback-track :is(.fallback-inline-thumb,.track-cover,.fallback-track-spacer) { grid-row:1/3; }
-    & #trackList .fallback-track .fallback-track-status { grid-area:2/2; }
+    & #reportSummary { padding:8px; }
+    & #reportSummary :is(#summaryMark,#summaryDetail,#reviewNext) { display:none; }
     & #taskReport #taskEditor {
-      grid-template:"identity" auto "live" minmax(0,var(--preview-height,auto)) "resize" auto "choices" auto "commit" auto / minmax(0,1fr);
+      grid-template:"identity" auto "live" minmax(0,var(--preview-height,30dvh)) "resize" auto "choices" minmax(0,1fr) "commit" auto / minmax(0,1fr);
     }
-    & #taskReport #taskEditor #liveArtwork { position:static; }
-    & #taskReport #taskEditor #review .selected-frame-shell { max-width:min(45vw,20dvh); }
+    & #taskReport #taskEditor:has(#selectedFrame:empty) { grid-template-rows:auto 0 0 minmax(0,1fr) auto; }
+    & #taskReport #taskEditor #taskTitle { font-size:16px; }
+    & #taskReport #taskEditor #review .selected-frame-shell { max-width:min(45vw,18dvh); }
     & #taskReport #taskEditor #candidateGrid { grid-template-columns:repeat(3,minmax(0,1fr)); }
   }
-  @container (min-width:320px) and (max-width:560px) {
-    & #taskReport #taskEditor #candidateGrid { grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
-
-  }
   @media (max-height:560px) {
-    & #taskReport #trackList .fallback-toolbar { position:static; }
-    & #taskReport #taskEditor #liveArtwork { top:6px; }
     & #taskReport #taskEditor #review .selected-frame-shell { max-width:min(100%,46dvh); }
+    & #taskReport #taskEditor #taskIdentity { min-height:0; padding:3px 0; }
+    & #reportHeading { padding-block:3px; }
   }
   & .workspace .display-nav, & #taskBody > section, & #taskOverview, & #embedView, & #catalogHome { animation:studio-enter .2s cubic-bezier(.22,.74,.15,1); }
   & .workspace .library-body, & #taskChoices, & #taskOverview, & #artistList { -webkit-overflow-scrolling:touch; }

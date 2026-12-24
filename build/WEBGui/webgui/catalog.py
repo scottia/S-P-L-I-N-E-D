@@ -4994,48 +4994,41 @@ class Catalog:
             if not inside(folder, self.music) or not inside(path, folder) or not path.is_file():
                 raise ValueError("COMP track is outside the configured music library")
             recorded = db.execute(
-                "SELECT 1 FROM compilation_track_artwork WHERE track_path=? "
+                "SELECT artwork_sha256 FROM compilation_track_artwork WHERE track_path=? "
                 "AND outcome IN ('embedded-replaced','embedded-existing')", (str(path),),
-            ).fetchone() is not None
-            artwork = embedded_track_artwork_bytes(path, strict=True)
-            width = height = 0
-            if artwork:
-                try:
-                    with Image.open(BytesIO(artwork)) as opened:
-                        width, height = opened.size
-                        opened.verify()
-                except (OSError, ValueError):
-                    width = height = 0
-            return {"status": states["pending_artwork"], "repairable": False,
-                    "artwork_present": bool(width and height), "width": width, "height": height,
-                    "save_existing_sha256": (
-                        hashlib.sha256(artwork).hexdigest()
-                        if width == height == self.comp_thumbnail_side and artwork else ""
-                    ),
-                    "side": self.comp_thumbnail_side}
-        if expected_artwork_sha256 and (not artwork or hashlib.sha256(artwork).hexdigest() != expected_artwork_sha256):
-            return {"status": "checking", "repairable": False, "width": 0, "height": 0,
-                    "side": self.comp_thumbnail_side}
+            ).fetchone()
+
+        artwork = embedded_track_artwork_bytes(path, strict=True)
+        digest = hashlib.sha256(artwork).hexdigest() if artwork else ""
         width = height = 0
         if artwork:
             try:
                 with Image.open(BytesIO(artwork)) as opened:
+                    opened.verify()
                     width, height = opened.size
-            except (OSError, ValueError):
+            except (OSError, ValueError, SyntaxError):
                 pass
-        condition = "verified_complete_at_preferred_size" if width == height == self.comp_thumbnail_side else "embedding_issues"
+        side = self.comp_thumbnail_side
+        preferred = width == height == side
+        if not recorded:
+            return {"status": states["pending_artwork"], "completed": False, "repairable": False,
+                    "artwork_present": bool(width and height), "width": width, "height": height,
+                    "save_existing_sha256": digest if preferred else "", "side": side}
+
+        # A repair verifies the newly written bytes before updating the saved
+        # digest. Ordinary report reads must match the existing verified cover.
+        matches = bool(digest and digest == (expected_artwork_sha256 or recorded["artwork_sha256"]))
+        condition = "verified_complete_at_preferred_size" if preferred and matches else "embedding_issues"
         if stamp_columns:
             self._remember_classification(WEB_COMP_CLASSIFICATION, track_key, {
                 "path": str(path), "file_size": row["file_size"], "file_mtime_ns": row["file_mtime_ns"],
                 "status": states[condition], "width": width, "height": height, "side": self.comp_thumbnail_side,
             }, album_id)
-        if not (width and height):
-            return {"status": states[condition], "repairable": False, "width": 0, "height": 0,
-                    "side": self.comp_thumbnail_side}
-        return {"status": states[condition],
-                "repairable": width != self.comp_thumbnail_side or height != self.comp_thumbnail_side,
-                "width": width, "height": height, "side": self.comp_thumbnail_side,
-                "thumbnail": self.fallback_thumbnail_url(album_id, track_key)}
+        return {"status": states[condition], "completed": True,
+                "repairable": bool(matches and width and height and not preferred),
+                "width": width, "height": height, "side": side,
+                "artwork_present": bool(width and height), "save_existing_sha256": "",
+                "thumbnail": self.fallback_thumbnail_url(album_id, track_key) if width and height else None}
 
     def repair_comp_track(
         self,

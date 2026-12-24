@@ -1,4 +1,6 @@
 import base64
+import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -12,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from mutagen.id3 import ID3, TPE1, TIT2, TXXX, UFID
+from mutagen.id3 import APIC, ID3, TPE1, TIT2, TXXX, UFID
 from PIL import Image
 import psycopg
 
@@ -351,6 +353,71 @@ class Postgres(unittest.TestCase):
             self.assertIn("nd:house:1:Sampler", catalog.artist_comp_album_ids("A"))
             catalog.set_album_category("nd:house:1:Sampler", "")
             self.assertEqual(albums("albums"), both)
+
+    def test_comp_report_reads_back_verified_artwork(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        store = connected_categories(root)
+        disposable_postgres(self, store)
+        app = create_app(store, token=TOKEN, start_worker=False)
+        with TestClient(app) as client:
+            enroll(client)
+            client.headers["X-Splined"] = "review"
+            self.assertEqual(client.post("/refresh").json(), {"tracks": 4})
+            catalog = app.state.context.require().catalog
+            group = client.get("/api/artist/comp-report?id=A").json()[0]
+            key = group["tracks"][0]["key"]
+            path = root / "music/Collections/Charts/track.mp3"
+
+            def status():
+                response = client.get("/api/fallback/track-status", params={"id": group["id"], "key": key})
+                self.assertEqual(response.status_code, 200)
+                return response.json()
+
+            def artwork(side, color):
+                image = BytesIO()
+                Image.new("RGB", (side, side), color).save(image, format="PNG")
+                tags = ID3(path)
+                tags.setall("APIC", [APIC(mime="image/png", type=3, data=image.getvalue())])
+                tags.save(path)
+                return hashlib.sha256(image.getvalue()).hexdigest()
+
+            self.assertEqual(status()["status"], "blue")
+            side = catalog.comp_thumbnail_side
+            digest = artwork(side, "blue")
+            self.assertEqual(status()["save_existing_sha256"], digest)
+            # A local album confirms this recording/artist pair. Exercise
+            # the real save path, then reopen the report from PostgreSQL.
+            with catalog.connect() as db:
+                db.execute("UPDATE albums SET musicbrainz_albumid=? WHERE album_key=?",
+                           ("cccccccc-cccc-4ccc-accc-cccccccccccc", "nd:house:1:Record"))
+                db.execute("UPDATE tracks SET musicbrainz_artistid=? WHERE album_key=?",
+                           (ARTIST, "nd:house:1:Record"))
+            target = {"album_id": group["id"], "track_key": key, "sha256": digest}
+            with patch("webgui.services.compilation.lookup_recording_artist_ids",
+                       side_effect=AssertionError("unexpected remote lookup")):
+                response = client.post("/api/fallback/save-existing-artwork",
+                                       json={"artist_id": "A", "tracks": [target]})
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.json()[0]["saved"])
+            verified = status()
+            self.assertEqual(verified["status"], "green")
+            self.assertFalse(verified["save_existing_sha256"])
+            self.assertEqual(client.get(verified["thumbnail"]).status_code, 200)
+            self.assertEqual(client.get("/api/artist/comp-report?id=A").json()[0]["tracks"][0]["status"], "green")
+            changed = artwork(side, "red")
+            self.assertEqual(status()["status"], "purple")
+            self.assertFalse(status()["repairable"])
+            self.assertEqual(catalog.comp_track_status(group["id"], key, expected_artwork_sha256=changed)["status"], "green")
+            small = artwork(side // 2, "green")
+            with catalog.connect() as db:
+                db.execute("UPDATE compilation_track_artwork SET outcome='embedded-replaced',artwork_sha256=? "
+                           "WHERE track_path=?", (small, str(path)))
+            self.assertTrue(status()["repairable"])
+            with catalog.connect() as db:
+                db.execute("UPDATE compilation_track_artwork SET outcome='embedded-unresolved' WHERE track_path=?", (str(path),))
+            self.assertEqual(status()["status"], "blue")
 
     def test_connected_directory(self):
         tmp = tempfile.TemporaryDirectory()
