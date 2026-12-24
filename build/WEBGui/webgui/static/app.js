@@ -1315,6 +1315,8 @@ function refreshLibraryArtistRow(artistId, {statusOnly = false} = {}) {
     if (statusOnly) renderMediaStatusChips();
     return false;
   }
+  const label = row.querySelector(".row-copy strong");
+  if (label && label.textContent !== artist.name) label.textContent = artist.name;
   applyArtistFileListName(row, artist);
   if (statusOnly) {
     if (state.artist?.id === artist.id) {

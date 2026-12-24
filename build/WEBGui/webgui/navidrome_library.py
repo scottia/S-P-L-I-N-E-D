@@ -176,12 +176,27 @@ class Directory:
                                     t.artist, t.recording, data.get("mbz_artist_id") or "",
                                     data.get("size") or 0, 0, now, "4.0.0"))
             for table, key, fields in (
-                ("artists", "artist_key", "artist_name musicbrainz_artistid primary_path album_count navidrome_sort_name navidrome_roles navidrome_cover"),
+                ("artists", "artist_key", "artist_name musicbrainz_artistid primary_path album_count navidrome_sort_name navidrome_roles navidrome_cover navidrome_artist_id"),
                 ("albums", "album_key", "artist_key album_name musicbrainz_albumid musicbrainz_releasegroupid release_year compilation path representative_file tag_signature track_count cover_found cover_path"),
                 ("tracks", "track_key", "album_key path title artist_name musicbrainz_recordingid musicbrainz_artistid file_size"),
             ):
                 update = ", ".join(f"{f}=excluded.{f}" for f in fields.split())
                 cur.execute(f"INSERT INTO {table} SELECT * FROM nd_{table} ON CONFLICT({key}) DO UPDATE SET {update}, updated_at=excluded.updated_at")
+            # Retire the temporary provider mapping when the full inventory
+            # adopts the new ID. Carry forward only unambiguous, absent settings.
+            for table in ("artist_search_queries", "artist_profiles"):
+                cur.execute(f"""
+                    UPDATE {table} p SET artist_key=changed.new_key
+                    FROM (
+                        SELECT min(a.artist_key) AS old_key, n.artist_key AS new_key
+                        FROM artists a JOIN nd_artists n ON n.artist_key=a.navidrome_artist_id
+                        WHERE a.artist_key<>n.artist_key
+                          AND NOT EXISTS (SELECT FROM nd_artists x WHERE x.artist_key=a.artist_key)
+                        GROUP BY n.artist_key HAVING count(*)=1
+                    ) changed
+                    WHERE p.artist_key=changed.old_key
+                      AND NOT EXISTS (SELECT FROM {table} saved WHERE saved.artist_key=changed.new_key)
+                """)
             for table, key in (("tracks", "track_key"), ("albums", "album_key"), ("artists", "artist_key")):
                 cur.execute(f"DELETE FROM {table} t WHERE NOT EXISTS (SELECT 1 FROM nd_{table} n WHERE n.{key}=t.{key})")
         db.execute("""UPDATE catalog_index_state SET active_generation_id=%s,
@@ -202,9 +217,10 @@ def saved_directory(db, cfg):
     if not saved or saved["scope"] != cfg["navidrome"] or saved["music"] != str(Path(cfg["music"])):
         return None
     artists = {row["artist_key"]: dict(name=row["artist_name"], musicBrainzId=row["musicbrainz_artistid"],
-                sortName=row["navidrome_sort_name"], roles=row["navidrome_roles"], coverArt=row["navidrome_cover"])
+                sortName=row["navidrome_sort_name"], roles=row["navidrome_roles"], coverArt=row["navidrome_cover"],
+                navidrome_id=row["navidrome_artist_id"])
                for row in db.execute("""SELECT artist_key,artist_name,musicbrainz_artistid,navidrome_sort_name,
-                    navidrome_roles,navidrome_cover FROM splined_workspace.artists""")}
+                    navidrome_roles,navidrome_cover,navidrome_artist_id FROM splined_workspace.artists""")}
     tracks = []
     for row in db.execute("SELECT * FROM public.tracks ORDER BY source_track"):
         credits = [c["id"] for c in json.loads(row["participants"])["roles"]["artist"]]

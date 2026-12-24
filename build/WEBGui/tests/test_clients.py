@@ -84,7 +84,7 @@ def projection(storage, *, connected=False):
     return export(original, "house", 1, storage.config_file.parent, artists=artists)
 
 
-def navidrome_api(test, store, *, categories=False):
+def navidrome_api(test, store, *, categories=False, artists=None):
     """Generated library with real relative paths and a separate album owner."""
     rows = []
     for key, path, title in [
@@ -97,7 +97,7 @@ def navidrome_api(test, store, *, categories=False):
             albumId=key, album=title, artist="Artist", artistId="A", albumArtistId="Owner",
             mbzRecordingID=RECORDING, compilation=key in ("Sampler", "Film"),
             participants={"artist":[{"id":"A"},{"id":"Guest"}],"albumartist":[{"id":"Owner"}]}))
-    artists = [dict(id="A",name="Signal & Noise" if categories else "A",sortName="Noise, Signal",roles=["artist"]),
+    artists = artists or [dict(id="A",name="Signal & Noise" if categories else "A",sortName="Noise, Signal",roles=["artist"]),
                dict(id="Owner",name="Collection",roles=["albumartist"]),
                dict(id="Guest",name="Guest",roles=["artist"])]
 
@@ -573,6 +573,82 @@ class Postgres(unittest.TestCase):
             self.assertFalse(imports.claim_scan())
             self.assertEqual(path.read_bytes(), before)
             self.assertEqual((path.parent / "cover.png").read_bytes(), art)
+
+    def test_refresh_renamed_navidrome_artist(self):
+        from webgui.catalog import Catalog
+        request = Catalog._navidrome_call
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fixture(root / "music")
+        store = setup(root/"v4_common", root/"music", "Compilations", 64)
+        disposable_postgres(self, store)
+        artists = [dict(id="A", name="Original", roles=["artist"], musicBrainzId=ARTIST),
+                   dict(id="Owner", name="Collection", roles=["albumartist"]),
+                   dict(id="Guest", name="Guest", roles=["artist"])]
+        rows = navidrome_api(self, store, artists=artists)
+        rows[1]["participants"]["artist"] = [{"id":"A"}]
+        app = create_app(store, token=TOKEN, start_worker=False)
+        client = self.enterContext(TestClient(app))
+        enroll(client)
+        imports = app.state.context.navidrome_imports
+        imports.refresh(manual=True)
+        catalog = app.state.context.require().catalog
+        self.assertEqual(catalog.artist_list("")[0][0]["albums"], 0)
+        before = catalog.navidrome_directory.appearance("A")
+        updated = dict(artists[0], id="B", name="New credit", coverArt="ar-B")
+        calls = []
+        answers = {
+            ("getArtist","A"): dict(status="failed", error={"code":70}),
+            ("getSong","Record1"): dict(song=dict(id="Record1",musicBrainzId=RECORDING,artists=[{"id":"Guest"},{"id":"B"}])),
+            ("getSong","Compilations1"): dict(song=dict(id="Compilations1",musicBrainzId=RECORDING,artists=[{"id":"B"}])),
+            ("getArtist","B"): dict(artist=updated),
+            ("getArtistInfo2","B"): dict(artistInfo2={"biography":"New biography"}),
+        }
+        def get(url, *, params, **kwargs):
+            method = url.split("/")[-1].split(".")[0]
+            calls.append((method, params["id"]))
+            envelope = {"status":"ok", **answers[calls[-1]]}
+            return Mock(status_code=200, json=lambda: {"subsonic-response":envelope})
+        def refresh():
+            calls.clear()
+            return client.post("/api/artist/navidrome", json={"id":"A"})
+        with patch.object(catalog, "_navidrome_call", request.__get__(catalog)), \
+             patch("webgui.catalog.requests.get", side_effect=get), \
+             patch.object(catalog, "_navidrome_cover_response", return_value=Mock(
+                 status_code=200, content=(root/"music/Record/cover.png").read_bytes())) as cover:
+            answers["getArtist","A"]["error"]["code"] = 40
+            self.assertIn("Check Connections", refresh().text)
+            self.assertEqual(calls, [("getArtist","A")])
+            answers["getArtist","A"]["error"]["code"] = 70
+            answers["getSong","Compilations1"]["song"]["artists"] = [{"id":"Other"}]
+            result = refresh()
+            self.assertTrue(result.is_error)
+            self.assertNotIn("Check Connections", result.text)
+            answers["getSong","Compilations1"]["song"]["artists"] = [{"id":"B"}]
+            updated["musicBrainzId"] = RECORDING
+            self.assertTrue(refresh().is_error)
+            self.assertEqual(catalog.artist_query("A")["name"], "Original")
+            cover.assert_not_called()
+            updated["musicBrainzId"] = ARTIST
+            result = refresh()
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json()["name"], "New credit")
+            self.assertEqual(len(result.json()["candidates"]), 1)
+            self.assertEqual(cover.call_args.args[1], "ar-B")
+            self.assertEqual(catalog.artist_query("A")["search_name"], "New credit")
+            self.assertEqual(catalog.navidrome_directory.appearance("A"), before)
+            self.assertTrue(imports.restore())
+            self.assertEqual(catalog._navidrome_artist("A", "New credit")["id"], "B")
+            self.assertEqual(refresh().status_code, 200)
+            self.assertEqual(calls, [("getArtist","B"), ("getArtistInfo2","B")])
+        catalog.artist_query("A", dict(search_name="My query", search_mbid=ARTIST))
+        artists[0] = updated
+        for row in rows:
+            row.update(artistId="B", artist="New credit")
+            row["participants"]["artist"][0]["id"] = "B"
+        imports.refresh(manual=True)
+        self.assertEqual(catalog.navidrome_directory.primary, {"B"})
+        self.assertEqual(catalog.artist_query("B")["search_name"], "My query")
+        self.assertEqual(catalog.artist_query("B")["biography"], "New biography")
 
     def test_connected_directory(self):
         tmp = tempfile.TemporaryDirectory()

@@ -112,7 +112,9 @@ Save the Navidrome username and password in **Settings → Connections → Navid
 
 After the connection and library access check succeeds, choose **Navidrome scan schedule**. The default is **Off**. Selecting a frequency starts the first scan, then repeats every 30 minutes, hourly, every six hours or daily while WebGUI is running. Use an account with scan permission. WebGUI waits for a running scan to finish before importing the selected library. An incomplete import leaves the previous library available. **Refresh library** under **Tracks and local matches** reads the current Navidrome index without starting another scan.
 
-In **Artist Art**, **Refresh Artist** queries the selected Navidrome ID for current details and a portrait candidate. **Edit Artist** shows the artist information and MusicBrainz link. Change the search name or paste an artist ID or link. **Save & Find Images** runs the search with those values. **Use library values** followed by **Save** restores the defaults. Search edits stay in this WebGUI installation and leave file tags, saved artwork and Navidrome identities intact.
+In **Artist Art**, **Refresh Artist** asks Navidrome for the selected artist's current details and a portrait candidate. After Navidrome has scanned a tag change, the artist may have a new ID. If the previous ID is gone, WebGUI checks up to three of that artist's indexed songs, including compilation appearances. It accepts a single consistent replacement and checks the MusicBrainz artist ID when available. The next library import updates the full set of credits. Refreshing one artist leaves the saved artwork and file tags untouched.
+
+**Edit Artist** shows the artist information and MusicBrainz link. Change the search name or paste an artist ID or link. **Save & Find Images** runs the search with those values. **Use library values** followed by **Save** restores the defaults. Search edits stay in this WebGUI installation and leave file tags, saved artwork and Navidrome identities intact.
 
 ### Windows
 

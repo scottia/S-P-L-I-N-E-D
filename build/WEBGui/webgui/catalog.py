@@ -79,6 +79,10 @@ class ArtistProjectionPending(RuntimeError):
     """The requested inventory's local Artist projection is still warming."""
 
 
+class NavidromeNotFound(ValueError):
+    """Navidrome answered but no longer has the requested ID."""
+
+
 def _artist_credit_pattern(separator_regex: str) -> re.Pattern[str]:
     try:
         return re.compile(separator_regex)
@@ -2390,6 +2394,8 @@ class Catalog:
             raise ValueError("Navidrome did not return library metadata")
         envelope = response.json().get("subsonic-response", {})
         if envelope.get("status") != "ok":
+            if str((envelope.get("error") or {}).get("code")) == "70":
+                raise NavidromeNotFound("Navidrome item not found")
             raise ValueError("Navidrome did not return library metadata")
         return envelope
 
@@ -2806,7 +2812,7 @@ class Catalog:
     def _navidrome_artist(self, key, name):
         if directory := self.navidrome_directory:
             item = directory.artists.get(key)
-            return dict(item, id=key) if item and item.get("coverArt") else None
+            return dict(item, id=item.get("navidrome_id") or key) if item and item.get("coverArt") else None
         return self._navidrome_artists_by_name().get(normalized_artist_identity(name))
 
     def _navidrome_artists_by_name(self) -> dict[str, dict[str, object]]:
@@ -5746,29 +5752,85 @@ class Catalog:
                     search_name=query["search_name"] if query and query["search_name"] else name,
                     search_mbid=query["search_mbid"] if query and query["search_mbid"] is not None else mbid)
 
+    def _rediscover_navidrome_artist(self, credential, directory, artist_id):
+        # A rename can replace the provider ID. Follow the selected artist's
+        # songs, including appearances where the album owner is someone else.
+        with closing(self._connect_artist_catalog()) as db:
+            tracks = db.execute("""
+                SELECT t.source_track, t.recording, t.album_key, array_agg(c.artist_id) AS credits
+                FROM public.credits selected JOIN public.tracks t USING(path)
+                JOIN public.credits c USING(path)
+                WHERE selected.artist_id=?
+                GROUP BY t.path
+                ORDER BY count(*), (t.recording <> '') DESC, t.path LIMIT 3
+            """, (artist_id,)).fetchall()
+        candidates = set()
+        for track in tracks:
+            try:
+                song = self._navidrome_call(credential, "getSong", {"id": track["source_track"]})["song"]
+            except NavidromeNotFound:
+                continue
+            if song.get("id") != track["source_track"]:
+                continue
+            recording = valid_mbid(track["recording"])
+            if recording:
+                if valid_mbid(song.get("musicBrainzId")) != recording:
+                    continue
+            elif track["album_key"] != f"nd:{directory.scope}:{song.get('albumId')}":
+                continue
+            # Credit order can change. Require a single replacement with
+            # every other participant still accounted for.
+            before = set(track["credits"])
+            after = {entry["id"] for entry in song.get("artists") or []}
+            if before - after != {artist_id} or len(after - before) != 1:
+                return None
+            candidates.update(after - before)
+        if len(candidates) != 1:
+            return None
+        key = candidates.pop()
+        if not key or key in directory.primary:
+            return None
+        remote = self._navidrome_call(credential, "getArtist", {"id": key})["artist"]
+        expected = valid_mbid(directory.artists[artist_id].get("musicBrainzId"))
+        if remote.get("id") != key or (expected and valid_mbid(remote.get("musicBrainzId")) != expected):
+            return None
+        return remote
+
     def refresh_navidrome_artist(self, artist_id):
         directory = self.navidrome_directory
         if directory is None or artist_id not in directory.artists:
             raise ValueError("Select a connected Navidrome artist")
         credential = self._read_thumbnail_credential()
+        old = directory.artists[artist_id]
+        previous_id = remote_id = old.get("navidrome_id") or artist_id
         try:
-            remote = self._navidrome_call(credential, "getArtist", {"id": artist_id})["artist"]
-            if remote.get("id") != artist_id or not str(remote.get("name") or "").strip():
-                raise ValueError()
-        except (requests.RequestException, KeyError, TypeError, AttributeError, ValueError):
-            raise ValueError("Could not refresh this artist from Navidrome. Check Connections.") from None
+            try:
+                remote = self._navidrome_call(credential, "getArtist", {"id": remote_id})["artist"]
+            except NavidromeNotFound:
+                remote = self._rediscover_navidrome_artist(credential, directory, artist_id)
+                if not remote:
+                    raise NavidromeNotFound()
+                remote_id = remote["id"]
+                LOGGER.info("Navidrome artist refresh resolved a changed ID through imported track credits")
+        except NavidromeNotFound:
+            LOGGER.info("Navidrome artist refresh could not resolve the missing artist ID")
+            raise ValueError("Navidrome no longer has this artist ID. Refresh the library to update its credits.") from None
+        except (requests.RequestException, KeyError, TypeError, AttributeError, ValueError) as exc:
+            LOGGER.warning("Navidrome artist request failed (%s)", type(exc).__name__)
+            raise ValueError("Navidrome artist request failed. Check Connections.") from None
+        if not isinstance(remote, dict) or remote.get("id") != remote_id or not str(remote.get("name") or "").strip():
+            raise ValueError("Navidrome returned an incomplete or different artist. Try refreshing the library.")
         try:
             info = self._navidrome_call(credential, "getArtistInfo2",
-                {"id": artist_id, "count": "0", "includeNotPresent": "false"}).get("artistInfo2") or {}
+                {"id": remote_id, "count": "0", "includeNotPresent": "false"}).get("artistInfo2") or {}
         except (requests.RequestException, ValueError):
             info = {}
         biography = " ".join(unescape(re.sub(r"<[^>]+>", " ", str(info.get("biography") or ""))).split())
-        old = directory.artists[artist_id]
         mbid = (valid_mbid(remote.get("musicBrainzId")) or valid_mbid(info.get("musicBrainzId"))
                 or valid_mbid(old.get("musicBrainzId")) or "")
-        item = dict(old, name=remote["name"], musicBrainzId=mbid,
-                    sortName=remote.get("sortName", old.get("sortName", "")),
-                    coverArt=remote.get("coverArt", old.get("coverArt", "")))
+        item = dict(old, name=remote["name"], musicBrainzId=mbid, navidrome_id=remote_id,
+                    sortName=remote.get("sortName") or remote["name"],
+                    coverArt=remote.get("coverArt") or (old.get("coverArt", "") if remote_id == previous_id else ""))
         # Fetch fresh pixels only as a selectable candidate. Keep the current
         # portrait, banner and any in-progress adjustments in place.
         candidates = []
@@ -5783,9 +5845,11 @@ class Catalog:
             db.execute("SELECT pg_advisory_xact_lock(741520205)")
             if self.navidrome_directory is not directory:
                 raise ValueError("The library changed. Refresh this artist again.")
-            db.execute("""UPDATE artists SET artist_name=?,musicbrainz_artistid=?,navidrome_sort_name=?,
-                          navidrome_cover=? WHERE artist_key=?""",
-                       (item["name"], mbid, item["sortName"], item["coverArt"], artist_id))
+            updated = db.execute("""UPDATE artists SET artist_name=?,musicbrainz_artistid=?,navidrome_sort_name=?,
+                          navidrome_cover=?,navidrome_artist_id=? WHERE artist_key=?""",
+                       (item["name"], mbid, item["sortName"], item["coverArt"], remote_id, artist_id))
+            if updated.rowcount != 1:
+                raise ValueError("The library changed. Refresh this artist again.")
             if biography:
                 self._save_artist_profile(artist_id, dict(lookup_name=item["name"], biography=biography,
                     musicbrainz_id=mbid, source="Navidrome"), connection=db)
