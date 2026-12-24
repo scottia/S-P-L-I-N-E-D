@@ -105,7 +105,9 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           rustup toolchain install "$env:RUST_TOOLCHAIN" --profile minimal --no-self-update
           $env:RUSTUP_TOOLCHAIN = $env:RUST_TOOLCHAIN
-          cargo test --locked --release --manifest-path build/Windows/Cargo.toml
+          # Scan controller tests share a process-wide cancellation flag. Each
+          # test still runs its own worker threads and verifies the same races.
+          cargo test --locked --release --manifest-path build/Windows/Cargo.toml -- --test-threads=1
           cargo build --locked --release --manifest-path build/Windows/Cargo.toml
           New-Item -ItemType Directory -Path quick-portable | Out-Null
           Copy-Item build/Windows/target/release/splined.exe quick-portable/
