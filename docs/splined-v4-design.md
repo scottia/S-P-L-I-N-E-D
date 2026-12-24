@@ -73,11 +73,11 @@ GitHub requires [manual workflow registration](https://docs.github.com/en/action
 - To test a proposed merge, select **PR EVALUATION** and enter the open v4 PR number and the source version, such as `4.0.0` for `4.0.0-dev`. Before the first client integration, use PR evaluation because the initial v4 branch has no application files.
 - For a plan and Windows cache lookup only, clear **TEST BUILD** and select **BUILD ONLY, REPORT**. Development builds produce fresh packages. **FRESH TEST BUILD** also skips the Windows dependency cache.
 
-Each successful test build includes the selected packages and a `splined-workflow21-candidate-report` with the tested commit, Git tree and artifact IDs. The packages are for evaluation only.
+Automatic validation runs the client tests and smoke checks. Workflow 21 only builds and packages the selected clients. Its `splined-workflow21-candidate-report` records the source commit, Git tree and artifact IDs. The packages are for evaluation only.
 
 **Windows.** Extract `splined-quick-portable-windows`. Compare `Get-FileHash .\splined.exe` with `SHA256SUMS.txt` and start the executable. Use the Windows instructions above to select an isolated music folder.
 
-**WebGUI.** Extract `splined-webgui-release` into an empty directory on the Docker host. From that directory, load the tested image and unpack the Compose files. The standalone test below needs an unused `_splined_dev` folder, a free container name `splined-dev-v4` and an available host port. Use a fresh `DOWNLOADSDIR` for this test.
+**WebGUI.** Extract `splined-webgui-release` into an empty directory on the Docker host. From that directory, load the packaged image and unpack the Compose files. The standalone test below needs an unused `_splined_dev` folder, a free container name `splined-dev-v4` and an available host port. Use a fresh `DOWNLOADSDIR` for this test.
 
 ```sh
 export DOWNLOADSDIR=/absolute/path/to/downloads MEDIADIR3=/absolute/path/to/test-music
@@ -94,7 +94,7 @@ python3 -m webgui.setup --root "$DOWNLOADSDIR/0_backups/splined/v4_common" --mus
 docker compose -p splined-v4-dev -f compose.splined-dev.yaml --profile media up -d --no-build
 ```
 
-Run setup only once. The [standalone Compose file](../build/WEBGui/compose.splined-dev.yaml) uses `dev-splined-v4:candidate` for the `splined-dev-v4` service, a private `splined-dev-postgres` service and the `media` or `all` profile. Only PostgreSQL mounts its data directory. Use Create Admin on first access. This service maps host port `9757` to container port `8080` on all interfaces by default. For local-only access set `SPLINEDEV4_PORT=127.0.0.1:9757`. Use HTTPS through a reverse proxy for remote access. The ZIP contains the tested image. Check its tag and image ID against `webgui-build-manifest.json` with `docker image inspect dev-splined-v4:candidate`. Keep this standalone evaluation separate from any existing development installation.
+Run setup only once. The [standalone Compose file](../build/WEBGui/compose.splined-dev.yaml) uses `dev-splined-v4:candidate` for the `splined-dev-v4` service, a private `splined-dev-postgres` service and the `media` or `all` profile. Only PostgreSQL mounts its data directory. Use Create Admin on first access. This service maps host port `9757` to container port `8080` on all interfaces by default. For local-only access set `SPLINEDEV4_PORT=127.0.0.1:9757`. Use HTTPS through a reverse proxy for remote access. The ZIP contains the built image. Check its tag and image ID against `webgui-build-manifest.json` with `docker image inspect dev-splined-v4:candidate`. Keep this standalone evaluation separate from any existing development installation.
 
 **Existing PostgreSQL server.** The single-service development build uses the existing server and login from `PGHOST`, `PGPORT`, `PGUSER` and `PGPASSWORD`. Set `SPLINEDEV4_POSTGRES_DB=splined_dev4` in the host Compose environment for `PGDATABASE`. On first start the development wrapper creates only that database if the login has `CREATEDB`. Otherwise a server administrator can create it empty with the existing login as owner. No role creation or password change is needed. Keep the same login available on restarts. The WebGUI installation ID and empty-database checks still apply. Pass `SPLINED_WEB_TOKEN` through to the service. Existing evaluation installations keep their installation identity. Use Create Admin to enroll the first account. The WebGUI needs write access to its configuration and credential folders. It needs no SQLite mounts.
 

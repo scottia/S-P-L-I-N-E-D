@@ -89,7 +89,7 @@ def package(kind):
         manifest.update(architecture="x86_64-pc-windows-msvc", sha256=hashes["splined.exe"])
     else:
         tag = env["WEBGUI_IMAGE"]
-        image_id = env["TESTED_IMAGE"]
+        image_id = env["BUILT_IMAGE"]
         # Check the serialized image that will actually ship in the ZIP.
         with tarfile.open(root/"release-assets/splined-webgui-container-image.tar.gz", "r:gz") as archive:
             entries = json.load(archive.extractfile("manifest.json"))
@@ -97,7 +97,7 @@ def package(kind):
                     "Saved WebGUI image has unexpected tags")
             with archive.extractfile(entries[0]["Config"]) as config:
                 digest = hashlib.file_digest(config, "sha256").hexdigest()
-            require("sha256:" + digest == image_id, "Saved WebGUI image differs from the tested image")
+            require("sha256:" + digest == image_id, "Saved WebGUI image differs from the built image")
         manifest.update(image=tag, image_id=image_id)
     filename = "quick-portable-manifest.json" if windows else "webgui-build-manifest.json"
     (root/filename).write_text(json.dumps(manifest, indent=2)+"\n", encoding="utf-8")
