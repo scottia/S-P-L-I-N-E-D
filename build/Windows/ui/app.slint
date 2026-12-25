@@ -1,74 +1,13 @@
 import { Button, ComboBox, LineEdit, ListView, Palette, ScrollView, TextEdit } from "std-widgets.slint";
 
-export struct UiLibraryRow { key: string, track-album-key: string, primary: string, secondary: string, status: string, icon: string, artwork: image, has-artwork: bool, status-color: color, count-color: color, kind: string, depth: int, expanded: bool, selected: bool, eligible: bool, queue-locked: bool }
-export struct UiStateLegendRule { label: string, detail: string, primary: color, secondary-label: string, secondary: color, count: int, control: bool, banner: bool, banner-background: color, banner-frame: color }
-export struct UiStatusKeyColumn { title: string, rows: [UiStateLegendRule] }
-export struct UiAlbumStatusBullet { key: string, color: color, secondary: color, blinking: bool, tip: string }
-export struct UiArtistAlbumRow { key: string, title: string, display-title: string, year: string, artwork: image, has-artwork: bool, status-color: color, state-key: string, key-indicator: string, unprocessed-inventory: bool, selected: bool, bullets: [UiAlbumStatusBullet], check-embedded: bool, validating: bool, comp-loading: bool, processed: bool, fully-complete: bool, fallback: bool, fallback-complete: bool, featured: bool, soundtrack: bool, various-artists: bool, separator-before: bool, banner-key: string, banner-display: string, banner-background: color, banner-frame: color, banner-letters: color, frame-condition: string, frame-primary: color, frame-secondary: color, complete-frame: color, pending-frame: color, attention-frame: color, queue-locked: bool, queue-state: string }
-export struct UiAdjustmentPresetRow { index: int, name: string, summary: string, saved: bool }
-export struct UiBannerThemeRow { key: string, name: string, background: color, frame: color, letters: color, at-baseline: bool }
-export struct UiAlbumFrameThemeRow { key: string, name: string, color: color, at-baseline: bool }
-export struct UiMediaClassificationRow { key: string, label: string, indicator-type: string, rank: int, rankable: bool, enabled: bool, primary: color, secondary: color, has-secondary: bool, webp-supported: bool, webp-enabled: bool }
-export struct UiMediaClassificationGroup { key: string, label: string, definition-label: string, disable-label: string, disabled: bool, has-webp: bool, rows: [UiMediaClassificationRow] }
-export struct UiArtistOverviewLegendCounts { shown: int, completed: int, in-process: int, validating: int }
-export struct UiSimilarArtistRow { name: string, artwork: image, available: bool }
-export struct UiBiographyWord { text: string, x: float, width: float }
-export struct UiBiographyLine { words: [UiBiographyWord], justified: bool, extent: float }
-export struct UiCompilationTrackRow { album-key: string, path: string, file-name: string, status-color: color, classification: string, key-indicator: string, completed: bool, selected: bool }
-export struct UiCompilationReportRow { album-key: string, album-title: string, path: string, file-name: string, status: string, name-color: color, error-color: color, album-header: bool, expanded: bool, recorded: bool }
-export struct UiSourceRow { name: string, label: string, icon: string, count: int, artist-count: int, cover-count: int, status: string, mode: string, enabled: bool, artist-enabled: bool }
-export struct UiCandidateRow { index: int, other-sources: string, source: string, dimensions: string, range-class: string, policy: string, image-type: string, selected: bool, recommended: bool, compared: bool, portrait-available: bool, portrait-active: bool, banner-available: bool, banner-active: bool, preview: image }
-export struct UiCandidateResultSource { key: string, label: string }
-export struct UiEmbedQueueRow { id: int, label: string, status: string, detail: string, progress: string, cover-resolution: string, preview: image, retryable: bool, preferred-size: bool }
-export struct UiMusicBrainzRow { index: int, title: string, artist: string, detail: string, section: string, group: string, group-start: bool, current: bool, visited: bool, selected: bool, score: int, linked-artwork: bool, verified-recording: string }
-export struct UiExistingArtworkRow { index: int, title: string, detail: string, source-path: string, preview: image, loaded: bool, selected: bool, can-prefer: bool, preferred: bool }
-export struct UiAdjustmentRow { name: string, value: int, minimum: int, maximum: int, unit: string, primary: bool }
-export struct UiCandidateFilterRow { dimension: string, key: string, label: string, count: int, state: string }
-export struct UiStatusFilterRow { key: string, label: string, indicator-type: string, count: int, enabled: bool, semantic-color: color }
-export struct UiWindowsEventRow { severity: string, text: string }
-
-export global AppTheme {
-    in-out property <string> appearance: "Default";
-    // Application UI scale is independent of Windows' PerMonitorV2 DPI.  All
-    // logical geometry uses this multiplier; native DPI scaling remains owned
-    // by Slint/winit for the active monitor.
-    in-out property <float> ui-scale: 1.0;
-    // Narrow-window font reflow is separate from the persisted UI scale.
-    in-out property <float> font-scale: 1.0;
-    // Keep one-device-pixel surface outlines visible below 100% UI scale.
-    // Album-card frames remain independently styled at their established
-    // widths; this hairline is for controls, filters, cards, and thumbnails.
-    out property <length> hairline: max(1px, (1px * root.ui-scale));
-    out property <bool> chalk: root.appearance == "Chalk";
-    // "System" remains accepted only as a saved-preference migration alias.
-    out property <bool> system: root.appearance == "Default" || root.appearance == "System";
-    out property <bool> light: root.appearance == "Light";
-    // Default uses SPLINED's logo palette instead of inheriting one Windows
-    // accent for every control. Dark intentionally matches the WebGUI Dark
-    // palette; neither theme is applied to image pixels.
-    out property <color> window-background: root.system ? #111719 : (root.chalk ? #17131b : (root.light ? #ecebea : #18191b));
-    out property <color> panel-background: root.system ? #1b2326 : (root.chalk ? #25202a : (root.light ? #f8f7f4 : #252729));
-    out property <color> header-background: root.system ? #121b1e : (root.chalk ? #211b25 : (root.light ? #f1f0ed : #18191b));
-    out property <color> foreground: root.light ? #18252d : #ffffff;
-    out property <color> secondary-foreground: root.system ? #afbdba : (root.chalk ? #cbc2ce : (root.light ? #52616a : #b7c0c5));
-    out property <color> border: root.system ? #2f8ca0 : (root.chalk ? #817488 : (root.light ? #b9bfc2 : #4a5055));
-    out property <color> card: root.system ? #252e31 : (root.chalk ? #302a35 : (root.light ? #f1f0ed : #292c2e));
-    out property <color> card-hover: root.system ? #314044 : (root.chalk ? #3c3442 : (root.light ? #e1e8e8 : #34383a));
-    out property <color> selected-surface: root.system ? #244752 : (root.chalk ? #493e50 : (root.light ? #d9e8e8 : #34464a));
-    out property <color> recessed-surface: root.system ? #0d1315 : (root.chalk ? #151118 : (root.light ? #ecebea : #18191b));
-    out property <color> quiet-surface: root.system ? #172124 : (root.chalk ? #211b25 : (root.light ? #f8f7f4 : #202325));
-    out property <color> image-surface: #020913;
-    out property <color> cyan: root.system ? #27c8df : (root.chalk ? #9fcbd1 : (root.light ? #007c94 : #79d0de));
-    out property <color> blue: root.system ? #428be8 : (root.light ? #285fba : #3288e8);
-    out property <color> violet: root.system ? #6d7fda : (root.chalk ? #b4a2c4 : (root.light ? #6443a3 : #9a72d2));
-    // Default deliberately maps the historical magenta semantic slot to logo gold.
-    out property <color> magenta: root.system ? #e7a13f : (root.chalk ? #d5a2be : (root.light ? #a12475 : #d58ab4));
-    out property <color> green: root.system ? #45c486 : (root.chalk ? #a6cdb0 : (root.light ? #227a56 : #84c99c));
-    out property <color> yellow: root.system ? #e7c64b : (root.chalk ? #d5c27c : (root.light ? #6f5108 : #e8c068));
-    out property <color> orange: root.system ? #ed843c : (root.chalk ? #c99b77 : (root.light ? #9b4c12 : #d78a4d));
-    out property <color> danger: root.system ? #dd5555 : (root.chalk ? #d28a83 : (root.light ? #9b2637 : #d97482));
-}
-
+import { DesktopLibrary } from "screens/library.slint";
+import { DesktopOverview } from "screens/overview.slint";
+import { DesktopReport } from "screens/comp-report.slint";
+import { Action } from "components/action.slint";
+import { AppTheme } from "theme.slint";
+export { AppTheme } from "theme.slint";
+import { UiLibraryRow, UiStateLegendRule, UiStatusKeyColumn, UiAlbumStatusBullet, UiArtistAlbumRow, UiAdjustmentPresetRow, UiBannerThemeRow, UiAlbumFrameThemeRow, UiMediaClassificationRow, UiMediaClassificationGroup, UiArtistOverviewLegendCounts, UiSimilarArtistRow, UiBiographyWord, UiBiographyLine, UiCompilationTrackRow, UiCompilationReportRow, UiSourceRow, UiCandidateRow, UiCandidateResultSource, UiEmbedQueueRow, UiMusicBrainzRow, UiExistingArtworkRow, UiAdjustmentRow, UiCandidateFilterRow, UiStatusFilterRow, UiWindowsEventRow } from "models.slint";
+export { UiLibraryRow, UiStateLegendRule, UiStatusKeyColumn, UiAlbumStatusBullet, UiArtistAlbumRow, UiAdjustmentPresetRow, UiBannerThemeRow, UiAlbumFrameThemeRow, UiMediaClassificationRow, UiMediaClassificationGroup, UiArtistOverviewLegendCounts, UiSimilarArtistRow, UiBiographyWord, UiBiographyLine, UiCompilationTrackRow, UiCompilationReportRow, UiSourceRow, UiCandidateRow, UiCandidateResultSource, UiEmbedQueueRow, UiMusicBrainzRow, UiExistingArtworkRow, UiAdjustmentRow, UiCandidateFilterRow, UiStatusFilterRow, UiWindowsEventRow } from "models.slint";
 component Panel inherits Rectangle {
     background: AppTheme.panel-background; border-color: AppTheme.border; border-width: AppTheme.hairline; border-radius: (9px * AppTheme.ui-scale); clip: true;
     drop-shadow-color: AppTheme.chalk ? #c8b6ce24 : transparent; drop-shadow-blur: AppTheme.chalk ? (10px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale); drop-shadow-spread: AppTheme.chalk ? (1px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale);
@@ -2078,6 +2017,30 @@ export component StartupWindow inherits Window {
 
 
 export component AppWindow inherits Window {
+    in property <bool> desktop-enabled;
+    in-out property <bool> desktop-tools;
+    in-out property <length> desktop-scroll;
+    in-out property <int> desktop-album-view;
+    in-out property <int> desktop-sort;
+    in-out property <string> desktop-initial;
+    in-out property <string> desktop-track-query;
+    in property <int> desktop-count;
+    in property <int> desktop-report-total;
+    in-out property <int> desktop-width: 220;
+    in-out property <int> desktop-banner: 43;
+    in-out property <string> desktop-path;
+    in property <string> desktop-message;
+    in property <bool> desktop-loading;
+    callback desktop-profile(int);
+    callback desktop-thumbnail(string);
+    callback desktop-project();
+    callback desktop-batch();
+    callback desktop-open-album(string);
+    property <bool> desktop-active: root.desktop-enabled && !root.desktop-tools && root.page-index == 0
+        && root.workspace-mode == 0 && !root.setup-required
+        && !root.awaiting-musicbrainz && !root.awaiting-candidate && !root.running
+        && !root.confirm-artist-embed && !root.confirm-artist-art-write && !root.confirm-compilation-repair;
+
     title: "S:P:L:I:N:E:D — Artwork Workspace";
     icon: @image-url("../gui/splined-app-icon.png");
     preferred-width: 1680px; preferred-height: 945px;
@@ -2880,6 +2843,10 @@ export component AppWindow inherits Window {
                     rail-position: root.status-display-editing ? root.settings-status-bar-position : root.status-bar-position;
                     active: root.operation-active; progress: root.status-index-progress;
                 }
+                if root.desktop-enabled && !root.desktop-active && !root.setup-required && root.page-index == 0 && !root.intro-active && !root.running: HeaderAction {
+                    label: "‹ Desktop"; width: 98px;
+                    clicked => { root.desktop-tools = false; root.workspace-mode = 0; root.artist-workspace-changed(0); }
+                }
                 if root.review-outside-workspace: HeaderAction {
                     label: "Open Review"; width: 110px * AppTheme.ui-scale; emphasized: true;
                     clicked => { root.page-index = 0; root.workspace-mode = 0; }
@@ -2887,7 +2854,7 @@ export component AppWindow inherits Window {
                 if root.page-index == 1 || root.page-index == 2 || root.page-index == 4: HeaderAction { label: "⌂  Home"; width: (88px * AppTheme.ui-scale); enabled: !root.setup-required; clicked => { root.help-menu-visible = false; root.theme-menu-visible = false; root.page-index = 0; } }
                 if root.media-refresh-running: NeonAction { label: root.media-refresh-cancel-requested ? "STOPPING…" : "STOP INDEX"; width: (116px * AppTheme.ui-scale); height: (34px * AppTheme.ui-scale); tone: "red"; enabled: !root.media-refresh-cancel-requested; clicked => root.cancel-media-refresh(); }
                 HeaderAction { label: root.native-fullscreen ? "Exit Full Screen" : "Full Screen"; width: (120px * AppTheme.ui-scale); clicked => root.toggle-fullscreen(); }
-                HeaderAction { label: "🎬 Theme ▾"; width: (112px * AppTheme.ui-scale); emphasized: root.theme-menu-visible; clicked => { root.help-menu-visible = false; root.theme-menu-visible = !root.theme-menu-visible; } }
+                if !root.desktop-enabled || root.desktop-active || root.page-index != 0: HeaderAction { label: "🎬 Theme ▾"; width: (112px * AppTheme.ui-scale); emphasized: root.theme-menu-visible; clicked => { root.help-menu-visible = false; root.theme-menu-visible = !root.theme-menu-visible; } }
                 HeaderAction { label: "⚙  Settings"; width: (104px * AppTheme.ui-scale); emphasized: root.page-index == 1 || root.page-index == 2; enabled: !root.setup-required; clicked => {
                     root.help-menu-visible = false;
                     root.theme-menu-visible = false;
@@ -3022,8 +2989,126 @@ export component AppWindow inherits Window {
                 NeonAction { width: (238px * AppTheme.ui-scale); height: (34px * AppTheme.ui-scale); label: root.media-refresh-running ? "Applying Library Changes…" : "Apply Library Changes (" + root.new-media-warning-count + ")"; tone: "yellow"; enabled: !root.media-refresh-running && !root.running && !root.operation-busy; clicked => root.refresh-library(false); }
             }
         }
+        if root.desktop-active: HorizontalLayout {
+            height: root.viewport-height * 1px - 65px * AppTheme.ui-scale - (root.new-media-warning-visible ? 54px * AppTheme.ui-scale : 0px);
+            spacing: 0px;
+            if !root.compilation-report-visible && root.media-selector-expanded: DesktopLibrary {
+                width: clamp(root.media-pane-width * 1px, 290px, 550px);
+                rows: root.library-rows; count: root.desktop-count;
+                mode: root.show-tracks ? "Fallback" : root.library-view-label;
+                scroll-y <=> root.desktop-scroll;
+                artist-query: root.artist-filter-text; album-query: root.album-filter-text;
+                letter: root.desktop-initial; album-view: root.desktop-album-view; sort-order: root.desktop-sort;
+                locked: root.media-filter-locked; filters: root.status-filter-rows;
+                change-mode(n) => {
+                    root.set-show-tracks(n == 2);
+                    if n != 2 { root.change-library-view(n); }
+                }
+                filter(key) => { if !root.media-filter-locked { root.status-filter-toggled(key); } }
+                lock-filter(locked) => { root.media-filter-locked = locked; root.filter-lock-changed("media",locked); }
+                search(album,query) => {
+                    if album { root.album-filter-text = query; root.album-filter-edited(query); }
+                    else { root.artist-filter-text = query; root.artist-filter-edited(query); }
+                }
+                pick(value) => { root.desktop-initial = value; root.desktop-scroll = 0px; root.desktop-project(); }
+                view(value) => { root.desktop-album-view = value; root.desktop-project(); }
+                sort(value) => { root.desktop-sort = value; root.desktop-scroll = 0px; root.desktop-project(); }
+                activate(row) => {
+                    if row.kind == "compilation-track" { root.compilation-track-activated(row.track-album-key,row.key,root.include-bypassed); }
+                    else if row.kind == "album-child" || row.kind == "album" { root.desktop-open-album(row.key); }
+                    else { root.library-row-activated(row.key,root.include-bypassed); }
+                }
+                select(key) => { root.library-row-selection-activated(key,root.include-bypassed); }
+                expand(key) => {
+                    if root.library-view-label == "Artists" && !root.show-tracks && root.desktop-album-view == 0 {
+                        root.desktop-album-view = 1;
+                        root.library-row-activated(key,root.include-bypassed);
+                    } else { root.library-row-expansion-activated(key); }
+                }
+                category(key) => { root.album-category-requested(key); }
+                hydrate(key,kind) => { root.library-thumbnail-needed(key,kind); }
+                settings => { root.load-settings(); root.load-credential(root.credential-provider); root.page-index = 1; }
+                theme => { root.theme-menu-visible = !root.theme-menu-visible; }
+                help => { root.help-menu-visible = !root.help-menu-visible; }
+            }
+            if !root.compilation-report-visible && root.media-selector-expanded: ColumnSplitter {
+                width: 5px; position: root.media-pane-width; minimum: 290; maximum: root.width / 1px * 0.38;
+                resized(value) => { root.media-pane-width = value; root.pane-resized("media",value); }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                HorizontalLayout { height: 49px; padding-left: 15px; padding-right: 15px; padding-top: 7px; padding-bottom: 7px; spacing: 12px;
+                    if !root.compilation-report-visible: Action {
+                        label: root.media-selector-expanded ? "‹ Library" : "Library ›";
+                        pressed => { root.set-region-expanded("media",!root.media-selector-expanded); }
+                    }
+                    Text { text: root.compilation-report-visible ? "Comp Report" : root.artist-overview-name == "" ? "Media Library" : "Artist Overview";
+                        font-size: 17px; color: AppTheme.foreground; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                    Action { label: "Artwork tools"; pressed => { root.desktop-tools = true; root.desktop-project(); } }
+                    Text { text: "SQLite"; color: AppTheme.green; font-size: 12px; vertical-alignment: center; }
+                }
+                Rectangle { height: 1px; background: AppTheme.border; }
+                if !root.compilation-report-visible: DesktopOverview {
+                    vertical-stretch: 1; artist: root.overview-mode == "Artist" ? root.artist-overview-name : "";
+                    tile: root.desktop-width * 1px; hero-fraction: root.desktop-banner / 100.0;
+                    banner: root.artist-overview-banner; portrait: root.artist-overview-artwork;
+                    genres: root.artist-overview-genres; biography: root.artist-overview-biography;
+                    albums: root.artist-overview-albums; counts: root.artist-overview-legend-counts;
+                    similar: root.artist-overview-similar-artists; busy: root.operation-busy;
+                    staged: root.embed-panel-has-work || root.embed-panel-staging-count > 0;
+                    visit(name) => { root.artist-overview-similar-selected(name); }
+                    open-album(key) => { root.desktop-open-album(key); }
+                    stage(key) => { root.queue-album-card(key); }
+                    artist-art => { root.enter-artist-artwork(); root.workspace-mode = 2; }
+                    artist-albums => { root.desktop-batch(); }
+                    staging => { root.workspace-mode = 3; root.artist-workspace-changed(3); root.show-embed-queue(); }
+                    report => { root.prepare-artist-compilation-repair(); }
+                    refresh => { root.refresh-artist-info(); }
+                    edit => {
+                        root.artist-edit-name = root.artist-edit-saved-name != "" ? root.artist-edit-saved-name : root.artist-overview-name;
+                        root.artist-edit-id = root.artist-edit-saved-id != "" ? root.artist-edit-saved-id : root.artist-edit-indexed-id;
+                        root.artist-edit-visible = true;
+                    }
+                }
+                if root.compilation-report-visible: DesktopReport {
+                    vertical-stretch: 1;
+                    artist: root.overview-mode == "Fallback" ? root.current-album : root.artist-overview-name;
+                    rows: root.compilation-report-rows;
+                    search-text: root.desktop-track-query;
+                    verified: root.compilation-report-green-count;
+                    total: root.desktop-report-total;
+                    locked: root.operation-busy || root.compilation-report-checking-count > 0;
+                    can-launch: root.compilation-report-launchable;
+                    can-save: root.compilation-report-existing-can-save || (!root.compilation-report-artist-album && root.compilation-report-needs-save);
+                    pending: root.compilation-report-pending-only;
+                    selected: root.compilation-report-preview-track-path;
+                    has-preview: root.selected-artwork-has-track-preview;
+                    preview: root.original-preview;
+                    close-report => {
+                        if root.compilation-report-artist-album { root.artist-overview-album-selected(root.overview-album-key); }
+                        else if root.overview-mode == "Fallback" { root.library-row-expansion-activated(root.overview-album-key); }
+                        else { root.close-compilation-report(); }
+                    }
+                    toggle-album(key) => { root.compilation-report-album-toggled(key); }
+                    toggle-pending => { root.toggle-compilation-report-pending-filter(); }
+                    inspect(key,path) => {
+                        root.set-compilation-report-preview(true);
+                        root.compilation-report-track-activated(key,path,root.include-bypassed);
+                    }
+                    find(key,path) => {
+                        root.set-compilation-report-preview(false);
+                        if root.compilation-report-artist-album { root.compilation-track-activated(key,path,root.include-bypassed); }
+                        else { root.compilation-report-track-activated(key,path,root.include-bypassed); }
+                    }
+                    review => { root.set-compilation-report-preview(false); root.launch(); }
+                    save => { root.save-compilation-report(); }
+                    query(q) => { root.desktop-track-query = q; root.compilation-report-filter-changed(); }
+                    thumbnail(path) => { root.desktop-thumbnail(path); }
+                }
+            }
+        }
         workspace-page := Rectangle {
-            visible: !root.setup-required && root.page-index == 0;
+            visible: !root.desktop-active && !root.setup-required && root.page-index == 0;
             horizontal-stretch: 1;
             max-width: (10000px * AppTheme.ui-scale);
             height: self.visible ? root.viewport-height * 1px - (65px * AppTheme.ui-scale) - (root.new-media-warning-visible ? (54px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale)) : (0px * AppTheme.ui-scale);
@@ -4496,6 +4581,19 @@ export component AppWindow inherits Window {
                                     SettingField { label: "History Retention (Days; 0 = All)"; value <=> root.settings-history-retention; hint: "14"; }
                                     SettingsHelpTip { summary: "How do run controls differ from saved settings?"; detail: "Scope and LIVE WRITE/READ below affect the next launch in this workspace. Processing Mode above is the saved default. A run begins only after you select work and press LAUNCH."; }
                                     SettingsHeading { text: "Display"; height: (29px * AppTheme.ui-scale); }
+                                    if root.desktop-enabled: HorizontalLayout { height: 38px * AppTheme.ui-scale; spacing: 8px;
+                                        SettingsLabel { text: "Desktop profile"; width: 208px * AppTheme.ui-scale; }
+                                        NeonAction { label: "Browse…"; enabled: !root.desktop-loading; clicked => root.desktop-profile(1); }
+                                        NeonAction { label: "Reload"; enabled: !root.desktop-loading && root.desktop-path != ""; clicked => root.desktop-profile(2); }
+                                        NeonAction { label: "Reset"; enabled: !root.desktop-loading; clicked => root.desktop-profile(0); }
+                                    }
+                                    if root.desktop-enabled: Text {
+                                        text: root.desktop-path == "" ? "Album width and banner height · TOML" : root.desktop-path;
+                                        overflow: elide; color: AppTheme.foreground; font-size: 13px * AppTheme.ui-scale;
+                                    }
+                                    if root.desktop-enabled && root.desktop-message != "": Text {
+                                        text: root.desktop-message; color: AppTheme.secondary-foreground; font-size: 13px * AppTheme.ui-scale;
+                                    }
                                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                         SettingsLabel { text: "UI Scale"; width: (208px * AppTheme.ui-scale); }
                                         ComboBox { horizontal-stretch: 1; model: ["80%", "90%", "100%", "110%", "125%"]; current-value <=> root.settings-display-scale; }

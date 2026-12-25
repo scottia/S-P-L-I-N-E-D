@@ -173,7 +173,7 @@ fn materialized_overview_render_timings() {
         .args([
             "--ignored",
             "--exact",
-            "artist_overview_render_tests::benchmark::materialized_overview_render_timings",
+            "workspace::artist_overview_render_tests::benchmark::materialized_overview_render_timings",
             "--nocapture",
             "--test-threads=1",
         ])

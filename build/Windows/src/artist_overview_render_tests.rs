@@ -14,6 +14,9 @@ pub(super) static ALBUM_DISCOVERY: AtomicU64 = AtomicU64::new(0);
 pub(super) static ARTIST_DISCOVERY: AtomicU64 = AtomicU64::new(0);
 pub(super) static ROW_MODELS: AtomicU64 = AtomicU64::new(0);
 
+#[path = "desktop_render_tests.rs"]
+mod desktop;
+
 struct TestPlatform(Rc<MinimalSoftwareWindow>, mpsc::Sender<GuiEvent>);
 
 struct EventProxy(mpsc::Sender<GuiEvent>);
@@ -366,6 +369,8 @@ fn in_gui_fixture_process(test: &str) -> bool {
 
 pub(super) fn isolated_gui_fixture(test: &str) -> bool {
     // Each GUI fixture needs its own Slint platform instance.
+    let qualified = format!("workspace::{test}");
+    let test = qualified.as_str();
     const CHILD: &str = "SPLINED_NATIVE_GUI_FIXTURE";
     if std::env::var(CHILD).is_ok_and(|name| name == test) {
         return true;

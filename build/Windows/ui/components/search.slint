@@ -1,0 +1,29 @@
+import { AppTheme } from "../theme.slint";
+
+export component DesktopSearch inherits Rectangle {
+    in property <string> placeholder-text;
+    in property <bool> enabled: true;
+    in property <string> text;
+    callback edited(string);
+    background: AppTheme.quiet-surface;
+    border-color: field.has-focus ? AppTheme.cyan : AppTheme.border;
+    border-radius: 15px; border-width: 1px;
+    height: 35px; horizontal-stretch: 1;
+    if field.text == "": Text {
+        x: 13px; width: parent.width - 26px;
+        text: root.placeholder-text; font-size: 14px * AppTheme.ui-scale;
+        color: AppTheme.secondary-foreground; vertical-alignment: center; overflow: elide;
+    }
+    field := TextInput {
+        x: 13px; width: parent.width - 42px; height: parent.height;
+        accessible-label: root.placeholder-text; enabled: root.enabled;
+        vertical-alignment: center; single-line: true; color: AppTheme.foreground;
+        text: root.text; font-size: 14px * AppTheme.ui-scale;
+        edited => { root.edited(self.text); }
+    }
+    if field.text != "" && root.enabled: Rectangle {
+        x: parent.width - 32px; width: 32px;
+        Text { text: "×"; font-size: 19px; color: AppTheme.secondary-foreground; horizontal-alignment: center; vertical-alignment: center; }
+        TouchArea { mouse-cursor: pointer; clicked => { root.edited(""); field.focus(); } }
+    }
+}

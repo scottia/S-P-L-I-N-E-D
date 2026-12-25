@@ -1,0 +1,150 @@
+import { DesktopSearch } from "../components/search.slint";
+import { ListView } from "std-widgets.slint";
+import { Action } from "../components/action.slint";
+import { AppTheme } from "../theme.slint";
+import { UiLibraryRow, UiStatusFilterRow } from "../models.slint";
+
+export component DesktopLibrary inherits Rectangle {
+    in property <[UiLibraryRow]> rows;
+    in property <[UiStatusFilterRow]> filters;
+    in property <string> mode;
+    in property <string> letter;
+    in property <int> count;
+    in property <int> album-view;
+    in property <int> sort-order;
+    in property <bool> locked;
+    in property <string> artist-query;
+    in property <string> album-query;
+    in-out property <length> scroll-y;
+    private property <bool> album-search: root.album-query != "";
+    private property <bool> letters;
+    private property <bool> show-filters;
+    private property <bool> by-artist: root.mode == "Artists";
+    private property <bool> by-album: !root.by-artist || root.album-search;
+    callback change-mode(int);
+    callback filter(string);
+    callback lock-filter(bool);
+    callback search(bool, string);
+    callback view(int);
+    callback sort(int);
+    callback pick(string);
+    callback activate(UiLibraryRow);
+    callback select(string);
+    callback expand(string);
+    callback category(string);
+    callback hydrate(string, string);
+    callback settings();
+    callback theme();
+    callback help();
+    background: AppTheme.panel-background;
+    clip: true;
+    VerticalLayout {
+        padding-left: 13px; padding-right: 13px; padding-top: 10px; padding-bottom: 8px; spacing: 9px;
+        HorizontalLayout { height: 32px;
+            Text { text: "Media Library"; color: AppTheme.foreground; font-size: 21px * AppTheme.ui-scale; font-weight: 700; vertical-alignment: center; overflow: elide; }
+            Action { label: root.locked ? "Locked" : "Filters"; active: root.show-filters; pressed => { root.show-filters = !root.show-filters; root.letters = false; } }
+        }
+        HorizontalLayout { height: 36px; spacing: 5px;
+            DesktopSearch {
+                enabled: !root.locked;
+                placeholder-text: root.by-album ? "Search albums" : "Search artists";
+                text: root.by-album ? root.album-query : root.artist-query;
+                edited(value) => { root.search(root.by-album,value); }
+            }
+            if root.by-artist: Action {
+                label: root.by-album ? "Album" : "Artist"; enabled: !root.locked;
+                pressed => { root.search(root.by-album,""); root.album-search = !root.album-search; }
+            }
+        }
+        HorizontalLayout { height: 36px; spacing: 5px;
+            for label[n] in ["Artists", "V/A OST", "Fallback"]: Action {
+                label: label; horizontal-stretch: 1; preferred-width: 95px;
+                active: root.mode == label; accent: n == 0 ? AppTheme.cyan : n == 1 ? AppTheme.yellow : AppTheme.violet;
+                pressed => { root.letters = false; root.change-mode(n); }
+            }
+        }
+        HorizontalLayout { height: 32px; spacing: 4px;
+            if root.by-artist: Action { label: root.letter == "" ? "A-Z" : root.letter; active: root.letters || root.letter != "";
+                pressed => { root.letters = !root.letters; root.show-filters = false; }
+            }
+            Text { text: root.count; color: AppTheme.secondary-foreground; font-size: 13px; vertical-alignment: center; }
+            if root.by-artist: Action { label: root.sort-order == 0 ? "Sort" : root.sort-order == 1 ? "Name" : "Count";
+                pressed => { root.sort(mod(root.sort-order + 1, 3)); }
+            }
+            if root.by-artist: Action { label: root.album-view == 0 ? "Albums" : root.album-view == 1 ? "Hide 0 Albums" : "Show All";
+                pressed => { root.view(mod(root.album-view + 1, 3)); }
+            }
+        }
+        if root.letters && root.by-artist: Rectangle {
+            height: 142px;
+            for letter[i] in ["A","B","C","D","E","F","G","H","I","J","K","L","M","N","O","P","Q","R","S","T","U","V","W","X","Y","Z","#","All"]: Action {
+                x: mod(i,7) * parent.width / 7; y: floor(i/7) * 35px;
+                width: parent.width / 7 - 2px; height: 32px;
+                label: letter; active: root.letter == letter;
+                pressed => { root.pick(letter == "All" ? "" : letter); root.letters = false; }
+            }
+        }
+        if root.show-filters: VerticalLayout {
+            height: min(230px,root.height * 0.32); spacing: 4px;
+            Action { label: root.locked ? "Unlock Media Filter" : "Lock Media Filter"; active: root.locked; pressed => { root.lock-filter(!root.locked); } }
+            ListView {
+                for rule in root.filters: Action {
+                    label: rule.label + "   " + rule.count; accent: rule.semantic-color == transparent ? AppTheme.cyan : rule.semantic-color;
+                    enabled: !root.locked; active: rule.enabled; height: 31px; pressed => { root.filter(rule.key); }
+                }
+            }
+        }
+        ListView {
+            content-y <=> root.scroll-y;
+            vertical-stretch: 1;
+            for item in root.rows: Rectangle {
+                height: (item.kind == "artist" ? 63px : 55px) * AppTheme.ui-scale;
+                property <string> identity: item.kind + item.key;
+                init => { root.hydrate(item.key,item.kind); }
+                changed identity => { root.hydrate(item.key,item.kind); }
+                border-radius: 9px;
+                background: item.expanded ? AppTheme.selected-surface : hover.has-hover ? AppTheme.card-hover : transparent;
+                accessible-role: button; accessible-label: item.primary;
+                accessible-action-default => { if !item.queue-locked { root.activate(item); } }
+                hover := TouchArea { enabled: !item.queue-locked; mouse-cursor: pointer; clicked => { root.activate(item); } }
+                HorizontalLayout {
+                    padding-left: 5px + min(2,item.depth) * 12px; padding-right: 4px; spacing: 9px;
+                    Rectangle { width: 43px * AppTheme.ui-scale;
+                        Rectangle {
+                            width: parent.width; height: self.width; border-radius: item.kind == "artist" ? self.width / 2 : 6px;
+                            clip: true; background: AppTheme.card;
+                            if item.has-artwork: Image { source: item.artwork; image-fit: cover; }
+                            if !item.has-artwork: Text { text: item.icon; font-size: 18px; color: AppTheme.secondary-foreground; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        Rectangle { x: 0px; y: parent.height - 14px; width: 9px; height: 9px; border-radius: 5px;
+                            background: item.selected ? AppTheme.green : AppTheme.card; border-color: AppTheme.secondary-foreground; border-width: 1px;
+                        }
+                        TouchArea { enabled: !item.queue-locked && item.kind != "compilation-track"; mouse-cursor: pointer; clicked => { root.select(item.key); } }
+                    }
+                    VerticalLayout {
+                        alignment: center; spacing: 4px;
+                        Text { text: item.primary; font-size: 15px * AppTheme.font-scale * AppTheme.ui-scale; font-weight: 600; overflow: elide; color: item.status-color == transparent ? AppTheme.foreground : item.status-color; }
+                        if item.secondary != "": Text { text: item.secondary; font-size: 12px * AppTheme.ui-scale; overflow: elide; color: item.count-color == transparent ? AppTheme.secondary-foreground : item.count-color; }
+                    }
+                    if item.kind != "compilation-track": Rectangle {
+                        width: 27px;
+                        property <bool> can-move: item.kind == "album" || item.kind == "album-child";
+                        Text { text: parent.can-move ? "⇄" : item.expanded ? "−" : "+"; font-weight: 700; font-size: 20px; color: AppTheme.secondary-foreground; vertical-alignment: center; horizontal-alignment: center; }
+                        TouchArea { enabled: !item.queue-locked; mouse-cursor: pointer; clicked => {
+                            if parent.can-move { root.category(item.key); }
+                            else if item.kind == "album-category" { root.activate(item); }
+                            else { root.expand(item.key); }
+                        } }
+                    }
+                }
+                Rectangle { x: 8px; y: parent.height - 1px; width: parent.width - 16px; height: 1px; background: AppTheme.border.with-alpha(0.45); }
+            }
+        }
+        if root.rows.length == 0: Text { text: "No matching entries"; color: AppTheme.secondary-foreground; horizontal-alignment: center; }
+        HorizontalLayout { height: 33px; spacing: 5px; alignment: center;
+            Action { label: "Settings"; pressed => { root.settings(); } }
+            Action { label: "Theme"; pressed => { root.theme(); } }
+            Action { label: "Help"; pressed => { root.help(); } }
+        }
+    }
+}

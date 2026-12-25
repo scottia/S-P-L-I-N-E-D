@@ -1,0 +1,26 @@
+export struct UiLibraryRow { key: string, track-album-key: string, primary: string, secondary: string, status: string, icon: string, artwork: image, has-artwork: bool, status-color: color, count-color: color, kind: string, depth: int, expanded: bool, selected: bool, eligible: bool, queue-locked: bool }
+export struct UiStateLegendRule { label: string, detail: string, primary: color, secondary-label: string, secondary: color, count: int, control: bool, banner: bool, banner-background: color, banner-frame: color }
+export struct UiStatusKeyColumn { title: string, rows: [UiStateLegendRule] }
+export struct UiAlbumStatusBullet { key: string, color: color, secondary: color, blinking: bool, tip: string }
+export struct UiArtistAlbumRow { key: string, title: string, display-title: string, year: string, artwork: image, has-artwork: bool, status-color: color, state-key: string, key-indicator: string, unprocessed-inventory: bool, selected: bool, bullets: [UiAlbumStatusBullet], check-embedded: bool, validating: bool, comp-loading: bool, processed: bool, fully-complete: bool, fallback: bool, fallback-complete: bool, featured: bool, soundtrack: bool, various-artists: bool, separator-before: bool, banner-key: string, banner-display: string, banner-background: color, banner-frame: color, banner-letters: color, frame-condition: string, frame-primary: color, frame-secondary: color, complete-frame: color, pending-frame: color, attention-frame: color, queue-locked: bool, queue-state: string }
+export struct UiAdjustmentPresetRow { index: int, name: string, summary: string, saved: bool }
+export struct UiBannerThemeRow { key: string, name: string, background: color, frame: color, letters: color, at-baseline: bool }
+export struct UiAlbumFrameThemeRow { key: string, name: string, color: color, at-baseline: bool }
+export struct UiMediaClassificationRow { key: string, label: string, indicator-type: string, rank: int, rankable: bool, enabled: bool, primary: color, secondary: color, has-secondary: bool, webp-supported: bool, webp-enabled: bool }
+export struct UiMediaClassificationGroup { key: string, label: string, definition-label: string, disable-label: string, disabled: bool, has-webp: bool, rows: [UiMediaClassificationRow] }
+export struct UiArtistOverviewLegendCounts { shown: int, completed: int, in-process: int, validating: int }
+export struct UiSimilarArtistRow { name: string, artwork: image, available: bool }
+export struct UiBiographyWord { text: string, x: float, width: float }
+export struct UiBiographyLine { words: [UiBiographyWord], justified: bool, extent: float }
+export struct UiCompilationTrackRow { album-key: string, path: string, file-name: string, status-color: color, classification: string, key-indicator: string, completed: bool, selected: bool }
+export struct UiCompilationReportRow { artwork: image, album-key: string, album-title: string, path: string, file-name: string, status: string, name-color: color, error-color: color, album-header: bool, expanded: bool, recorded: bool }
+export struct UiSourceRow { name: string, label: string, icon: string, count: int, artist-count: int, cover-count: int, status: string, mode: string, enabled: bool, artist-enabled: bool }
+export struct UiCandidateRow { index: int, other-sources: string, source: string, dimensions: string, range-class: string, policy: string, image-type: string, selected: bool, recommended: bool, compared: bool, portrait-available: bool, portrait-active: bool, banner-available: bool, banner-active: bool, preview: image }
+export struct UiCandidateResultSource { key: string, label: string }
+export struct UiEmbedQueueRow { id: int, label: string, status: string, detail: string, progress: string, cover-resolution: string, preview: image, retryable: bool, preferred-size: bool }
+export struct UiMusicBrainzRow { index: int, title: string, artist: string, detail: string, section: string, group: string, group-start: bool, current: bool, visited: bool, selected: bool, score: int, linked-artwork: bool, verified-recording: string }
+export struct UiExistingArtworkRow { index: int, title: string, detail: string, source-path: string, preview: image, loaded: bool, selected: bool, can-prefer: bool, preferred: bool }
+export struct UiAdjustmentRow { name: string, value: int, minimum: int, maximum: int, unit: string, primary: bool }
+export struct UiCandidateFilterRow { dimension: string, key: string, label: string, count: int, state: string }
+export struct UiStatusFilterRow { key: string, label: string, indicator-type: string, count: int, enabled: bool, semantic-color: color }
+export struct UiWindowsEventRow { severity: string, text: string }

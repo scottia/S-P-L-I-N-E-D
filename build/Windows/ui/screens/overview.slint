@@ -1,0 +1,132 @@
+import { ScrollView } from "std-widgets.slint";
+import { AppTheme } from "../theme.slint";
+import { UiArtistAlbumRow, UiSimilarArtistRow, UiArtistOverviewLegendCounts } from "../models.slint";
+import { Action } from "../components/action.slint";
+import { AlbumCard } from "../components/album-card.slint";
+
+export component DesktopOverview inherits Rectangle {
+    in property <string> artist;
+    in property <string> genres;
+    in property <string> biography;
+    in property <image> banner;
+    in property <image> portrait;
+    in property <[UiArtistAlbumRow]> albums;
+    in property <[UiSimilarArtistRow]> similar;
+    in property <UiArtistOverviewLegendCounts> counts;
+    in property <bool> busy;
+    in property <bool> staged;
+    in property <length> tile: 220px;
+    in property <float> hero-fraction: 0.43;
+    callback open-album(string);
+    callback stage(string);
+    callback visit(string);
+    callback artist-art();
+    callback artist-albums();
+    callback report();
+    callback staging();
+    callback refresh();
+    callback edit();
+    private property <string> selected-name;
+    private property <bool> info;
+    changed artist => { root.selected-name = ""; root.info = false; content.content-y = 0px; }
+    Timer { running: root.selected-name != ""; interval: 3500ms; triggered => { root.selected-name = ""; } }
+    clip: true; background: AppTheme.window-background;
+    if root.artist == "": VerticalLayout { alignment: center; spacing: 24px;
+        Image { source: @image-url("../../gui/splined-app-icon.png"); height: 144px; image-fit: contain; }
+        Text { text: "Select an Artist"; color: AppTheme.foreground; font-weight: 650; font-size: 25px; horizontal-alignment: center; }
+    }
+    content := ScrollView {
+        visible: root.artist != "";
+        content-width: self.visible-width;
+        VerticalLayout {
+            width: content.visible-width; spacing: 0px;
+            hero := Rectangle {
+                height: max(180px, min(content.visible-width,root.height * 1.16) * root.hero-fraction);
+                clip: true; background: AppTheme.card;
+                if root.banner.width > 0: Image { source: root.banner; image-fit: contain; }
+                Rectangle { background: @linear-gradient(0deg, #02060acc, #02060a00 68%); }
+                portrait := Rectangle {
+                    x: 24px; y: parent.height - self.height - 21px;
+                    width: clamp(hero.width * 0.14, 96px, 170px); height: self.width;
+                    background: AppTheme.card; border-width: 2px; border-color: #fffc; border-radius: self.width/2;
+                    Rectangle { width: parent.width - 4px; height: self.width; clip: true; border-radius: self.width/2;
+                        Image { source: root.portrait; image-fit: cover; }
+                    }
+                    TouchArea { enabled: !root.busy; mouse-cursor: pointer; clicked => { root.artist-art(); } }
+                }
+                VerticalLayout {
+                    x: portrait.x + portrait.width + 20px; y: parent.height - 106px;
+                    width: parent.width - self.x - 24px; height: 74px; spacing: 7px;
+                    Text { text: root.artist; font-size: clamp(hero.width / 28,26px,44px); font-weight: 800; color: #fff; overflow: elide; }
+                    Text { text: root.albums.length + (root.albums.length == 1 ? " album" : " albums") + (root.genres == "" ? "" : "   ·   " + root.genres); font-size: 15px; overflow: elide; color: #fff; }
+                }
+                Action { x: parent.width - self.width - 18px; y: 16px; height: 33px; width: 84px; label: root.info ? "Close" : "Artist info"; accent: #fff; background: #101519dd; pressed => { root.info = !root.info; } }
+            }
+            if root.info: VerticalLayout { padding: 18px; spacing: 9px;
+                Text { text: root.biography != "" ? root.biography : "No biography available"; color: AppTheme.foreground; wrap: word-wrap; font-size: 15px; }
+                HorizontalLayout { spacing: 9px; alignment: start;
+                    Action { label: "Refresh Artist Info"; enabled: !root.busy; pressed => { root.refresh(); } }
+                    Action { label: "Edit Artist"; enabled: !root.busy; pressed => { root.edit(); } }
+                }
+            }
+            ribbon := Rectangle {
+                height: self.width < 855px && root.similar.length > 0 ? 110px : 60px; background: AppTheme.panel-background;
+                Rectangle {
+                    x: 16px; y: 0px; height: 56px;
+                    width: ribbon.height > 60px ? parent.width - 32px : max(0px,parent.width - actions.width - 50px);
+                    for guest[i] in root.similar: Rectangle {
+                        visible: i * 45px + 42px <= parent.width;
+                        property <bool> tagged: root.selected-name == guest.name;
+                        width: self.tagged ? 45px : 38px; height: self.width;
+                        x: i * 45px; border-radius: self.width / 2; clip: true;
+                        background: AppTheme.card;
+                        Image { source: guest.artwork; image-fit: cover; opacity: guest.available ? 1 : 0.55; }
+                        Rectangle { border-radius: self.width/2; border-width: 1px; border-color: guest.available ? AppTheme.green : AppTheme.secondary-foreground; }
+                        TouchArea { mouse-cursor: pointer; clicked => {
+                            if root.selected-name == guest.name && guest.available {
+                                root.selected-name = ""; root.visit(guest.name);
+                            } else { root.selected-name = guest.name; }
+                        } }
+                    }
+                    for guest[i] in root.similar: Rectangle {
+                        visible: guest.name != "" && root.selected-name == guest.name;
+                        width: min(parent.width, name.preferred-width + 16px); height: 22px; x: clamp(i * 45px + 21px - self.width/2,0px,parent.width - self.width);
+                        background: #10151b; border-width: 1px; border-color: #fff; border-radius: 10px;
+                        name := Text { text: guest.name; color: #fff; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+                        TouchArea { clicked => { root.selected-name = ""; if guest.available { root.visit(guest.name); } } }
+                    }
+                }
+                actions := HorizontalLayout {
+                    height: 37px; width: min(parent.width - 24px, 480px * AppTheme.ui-scale); x: parent.width - self.width - 12px; y: parent.height - 48px;
+                    spacing: 7px;
+                    Action { label: "Artist Art"; accent: root.portrait.width > 0 && root.banner.width > 0 ? AppTheme.green : AppTheme.orange; enabled: !root.busy; pressed => { root.artist-art(); } }
+                    Action { label: "Artist Albums"; accent: root.counts.in-process > 0 ? AppTheme.orange : AppTheme.green; enabled: !root.busy; pressed => { root.artist-albums(); } }
+                    Action { label: "Staging"; accent: AppTheme.green; active: root.staged; pressed => { root.staging(); } }
+                    Action { label: "Comp Report"; accent: AppTheme.violet; enabled: !root.busy; pressed => { root.report(); } }
+                }
+            }
+            Rectangle { height: 1px; background: AppTheme.border; }
+            VerticalLayout { padding: 18px; spacing: 13px;
+                HorizontalLayout { height: 29px; spacing: 12px;
+                    Text { text: "Albums"; font-size: 20px; font-weight: 700; color: AppTheme.foreground; vertical-alignment: center; }
+                    Text { text: root.counts.shown + " shown"; color: AppTheme.secondary-foreground; vertical-alignment: center; font-size: 13px; }
+                    Text { text: root.counts.completed + " Completed"; color: AppTheme.green; vertical-alignment: center; font-size: 13px; }
+                    Text { text: root.counts.in-process + " in Process"; color: AppTheme.orange; vertical-alignment: center; font-size: 13px; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                gallery := Rectangle {
+                    property <int> columns: max(1, floor((self.width + 14px) / (root.tile * AppTheme.ui-scale + 14px)));
+                    property <length> edge: (self.width + 14px) / self.columns - 14px;
+                    property <length> step: self.edge + 70px * AppTheme.ui-scale;
+                    height: ceil(root.albums.length / self.columns) * self.step;
+                    for record[i] in root.albums: AlbumCard {
+                        x: mod(i,gallery.columns) * (gallery.edge + 14px); y: floor(i / gallery.columns) * gallery.step;
+                        width: gallery.edge; height: gallery.step - 14px; item: record;
+                        open(key) => { root.open-album(key); }
+                        stage(key) => { root.stage(key); }
+                    }
+                }
+            }
+        }
+    }
+}

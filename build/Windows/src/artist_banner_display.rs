@@ -1,4 +1,4 @@
-use crate::{AppWindow, full_edit_preview_bytes};
+use super::{AppWindow, full_edit_preview_bytes};
 use image::{DynamicImage, ImageReader, RgbaImage, imageops::FilterType};
 use slint::ComponentHandle;
 use std::{

@@ -5,7 +5,7 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=ui/app.slint");
+    println!("cargo:rerun-if-changed=ui");
     println!("cargo:rerun-if-changed=gui/app.ico");
     println!("cargo:rerun-if-changed=gui/app.manifest");
     println!("cargo:rerun-if-env-changed=SPLINED_BUILD_COMMIT");

@@ -1,0 +1,27 @@
+import { AppTheme } from "../theme.slint";
+
+export component Action inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> active;
+    in property <color> accent: AppTheme.cyan;
+    callback pressed();
+    horizontal-stretch: 0;
+    preferred-height: 36px * AppTheme.ui-scale;
+    preferred-width: caption.preferred-width + 25px * AppTheme.ui-scale;
+    min-width: 0px;
+    border-radius: self.height / 2;
+    border-color: root.accent.with-alpha(!root.enabled ? 0.19 : root.active || hit.has-hover ? 0.95 : 0.48);
+    border-width: 1px;
+    background: root.accent.with-alpha(root.active || hit.pressed ? 0.24 : hit.has-hover ? 0.17 : 0.09);
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.pressed(); } }
+    caption := Text {
+        text: root.label; font-size: 13px * AppTheme.ui-scale * AppTheme.font-scale;
+        font-weight: 600; color: root.enabled ? root.accent : AppTheme.secondary-foreground;
+        overflow: elide; horizontal-alignment: center; vertical-alignment: center;
+    }
+    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.pressed(); } }
+}

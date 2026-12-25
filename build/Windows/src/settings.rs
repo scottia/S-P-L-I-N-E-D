@@ -151,6 +151,11 @@ pub type CompReportSwaps = BTreeMap<String, BTreeMap<String, String>>;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPreferences {
+    pub desktop_album_view: u8,
+    pub desktop_profile_path: String,
+    pub desktop_profile_version: String,
+    pub desktop_album_width: i32,
+    pub desktop_banner_percent: i32,
     #[serde(default = "legacy_workspace_layout_revision")]
     pub workspace_layout_revision: u32,
     pub appearance: String,
@@ -264,6 +269,11 @@ pub struct UiPreferences {
 impl Default for UiPreferences {
     fn default() -> Self {
         Self {
+            desktop_album_view: 0,
+            desktop_profile_path: String::new(),
+            desktop_profile_version: String::new(),
+            desktop_album_width: 220,
+            desktop_banner_percent: 43,
             workspace_layout_revision: CURRENT_WORKSPACE_LAYOUT_REVISION,
             appearance: "Default".to_string(),
             status_bar_intensity: "Full".to_string(),

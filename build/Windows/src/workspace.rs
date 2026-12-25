@@ -1,8 +1,12 @@
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#[path = "controllers/mod.rs"]
+mod controllers;
 
+#[path = "biography_layout.rs"]
 mod biography_layout;
+#[path = "artist_art_v351.rs"]
 mod artist_art_v351;
 #[cfg(test)]
+#[path = "single_album_launch_tests.rs"]
 mod single_album_launch_tests;
 
 use futures_util::{StreamExt, stream};
@@ -1829,6 +1833,11 @@ fn capture_ui_preferences(
         }
     };
     Some(UiPreferences {
+        desktop_album_view: ui.get_desktop_album_view().clamp(0,2) as u8,
+        desktop_profile_path: ui.get_desktop_path().to_string(),
+        desktop_profile_version: env!("CARGO_PKG_VERSION").into(),
+        desktop_album_width: ui.get_desktop_width(),
+        desktop_banner_percent: ui.get_desktop_banner(),
         workspace_layout_revision: splined_core::settings::CURRENT_WORKSPACE_LAYOUT_REVISION,
         appearance: appearance.borrow().clone(),
         status_bar_intensity: ui.get_status_bar_intensity().to_string(),
@@ -5435,11 +5444,14 @@ fn dismiss_splash_after_workspace_redraw(
 }
 
 #[cfg(all(test, windows))]
+#[path = "artist_overview_render_tests.rs"]
 mod artist_overview_render_tests;
+#[path = "artist_banner_display.rs"]
 mod artist_banner_display;
 
+#[path = "local_review.rs"]
 mod local_review;
-fn main() -> Result<(), slint::PlatformError> {
+pub(super) fn run() -> Result<(), slint::PlatformError> {
     if std::env::args().nth(1).as_deref() == Some("--local-matches") {
         local_review::open();
         return Ok(());
@@ -5712,6 +5724,14 @@ fn open_workspace(
             || "Config v5 was not found. Complete SPLINED Setup.".to_string(),
         )));
     }
+    ui.set_desktop_enabled(!std::env::args_os().any(|arg| arg == "--classic"));
+    ui.set_desktop_album_view(i32::from(preferences.desktop_album_view.min(2)));
+    if preferences.desktop_profile_version == env!("CARGO_PKG_VERSION") {
+        ui.set_desktop_width(preferences.desktop_album_width.clamp(160,320));
+        ui.set_desktop_banner(preferences.desktop_banner_percent.clamp(25,55));
+        ui.set_desktop_path(preferences.desktop_profile_path.as_str().into());
+    }
+    controllers::bind(&ui, &state, &controller);
     ui.set_include_bypassed(preferences.include_bypassed);
     ui.set_media_filter_expanded(preferences.media_filter_expanded);
     ui.set_settings_animate_webp_preview(preferences.animate_webp_preview);
@@ -14440,7 +14460,8 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         ui.on_artist_workspace_changed(move |mode| {
             if let Ok(mut app) = state.lock() {
-                if mode == 3 || (mode == 0 && app.phase != RunPhase::Idle) {
+                if mode == 3 || (mode == 0 && (app.phase != RunPhase::Idle
+                    || weak.upgrade().is_some_and(|ui| ui.get_desktop_enabled()))) {
                     app.artist_artwork_mode = false;
                     cancel_artist_art_search(&mut app);
                 } else if mode == 2 && app.library.view == LibraryView::Artists && !app.library.show_tracks {
@@ -22996,7 +23017,9 @@ fn refresh_media_filter_weak(
         return;
     };
     sync_media_filter_ui(&ui, &mut state);
-    ui.invoke_restore_media_filter_focus(focus_field.into());
+    if !ui.get_desktop_enabled() || ui.get_desktop_tools() {
+        ui.invoke_restore_media_filter_focus(focus_field.into());
+    }
 }
 
 fn sync_media_filter_ui(
@@ -23035,6 +23058,17 @@ fn sync_media_filter_ui(
         }
         !hidden && !(artist_hidden && row.kind == "album-child")
     });
+    if ui.get_desktop_enabled() && !ui.get_desktop_tools() {
+        let count = if !state.library.show_tracks && state.library.view == LibraryView::Artists {
+            controllers::library::project(
+                &mut library_rows, ui.get_desktop_album_view(), ui.get_desktop_sort(),
+                ui.get_desktop_initial().as_str(), !state.library.album_filter.trim().is_empty(),
+            )
+        } else {
+            library_rows.len()
+        };
+        ui.set_desktop_count(count as i32);
+    }
     ui.set_library_empty_message(if !library_rows.is_empty() {
         ""
     } else if matched_inventory || state.library.status_filters.is_empty() {
@@ -23612,9 +23646,11 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             state.artist_overview_similar_artists.iter().map(|(name, _)| name)
         )
     };
+    let mut seen_similar = HashSet::new();
     let similar_artists = state
             .artist_overview_similar_artists
             .iter()
+            .filter(|(name, _)| !name.trim().is_empty() && seen_similar.insert(name.trim().to_lowercase()))
             .map(|(name, artwork_path)| {
                 let available = indexed_similar.contains(name);
                 let local = available
@@ -23692,14 +23728,22 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     set_artist_state_legend(ui, &state, &legend_counts);
     ui.set_artist_overview_legend_counts(overview_legend);
     let filter_scope = if report_visible { ui.get_overview_scroll_key() } else { SharedString::default() };
+    ui.set_desktop_report_total(report_tracks.len() as i32);
     if ui.get_compilation_report_filter_scope() != filter_scope {
+        ui.set_desktop_track_query(SharedString::default());
         ui.set_compilation_report_pending_scope(SharedString::default());
         ui.set_compilation_report_filter_scope(filter_scope.clone());
     }
-    let report_rows = if !filter_scope.is_empty() && ui.get_compilation_report_pending_scope() == filter_scope {
-        pending_compilation_report_rows(&report_tracks, &state.compilation_report_collapsed_albums)
+    let query = if ui.get_desktop_enabled() && !ui.get_desktop_tools() {
+        ui.get_desktop_track_query()
     } else {
-        group_compilation_report_rows(&report_tracks, &state.compilation_report_collapsed_albums)
+        SharedString::default()
+    };
+    let visible_tracks = controllers::comp_report::matching(&report_tracks, query.as_str());
+    let mut report_rows = if !filter_scope.is_empty() && ui.get_compilation_report_pending_scope() == filter_scope {
+        pending_compilation_report_rows(&visible_tracks, &state.compilation_report_collapsed_albums)
+    } else {
+        group_compilation_report_rows(&visible_tracks, &state.compilation_report_collapsed_albums)
     };
     let fallback_report_summary = if fallback_report_visible {
         format!(
@@ -23721,6 +23765,9 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     } else {
         state.compilation_report_summary.clone()
     };
+    if ui.get_desktop_enabled() && !report_rows.is_empty() {
+        controllers::comp_report::retain_images(ui, &mut report_rows);
+    }
     sync_rows_preserving_delegates(
         ui.get_compilation_report_rows(),
         report_rows,
@@ -28520,6 +28567,7 @@ fn artist_compilation_report_track_ui_rows(app: &ApplicationState) -> Vec<UiComp
             let status = comp_report_visual_status(app, &track.path, track.completed, status);
             let name_color = comp_track_presentation(app, status, error);
             UiCompilationReportRow {
+                artwork: Default::default(),
                 album_key: track.album_key.into(),
                 album_title: track.album_title.into(),
                 file_name: track
@@ -28578,6 +28626,7 @@ fn album_comp_report_track_ui_rows(
             let status = comp_report_visual_status(app, path, track.embedded_artwork_recorded, status);
             let name_color = comp_track_presentation(app, status, error);
             UiCompilationReportRow {
+                artwork: Default::default(),
                 album_key: album.snapshot.album_key.clone().into(),
                 album_title: album.snapshot.title.clone().into(),
                 path: track.path.clone().into(),
@@ -28639,6 +28688,7 @@ fn save_existing_comp_report_artwork(
     config: Config,
     targets: Vec<(ArtistCompReportTrack, (u64, u128))>,
 ) {
+    let owner = state.lock().ok().map(|app| (app.compilation_report_generation, app.library.selection_epoch));
     std::thread::spawn(move || {
         let result = (|| -> Result<_, String> {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all()
@@ -28741,6 +28791,9 @@ fn save_existing_comp_report_artwork(
                                 replace_fallback_tracks_and_invalidate(&mut app, &target.album_key, tracks);
                             }
                         }
+                    }
+                    if errors.is_empty() && count > 0 && let Some((generation, epoch)) = owner {
+                        controllers::comp_report::close_after_save(&mut app, generation, epoch);
                     }
                     app.operation_status = format!("Saved {count} COMP track{}", if count == 1 { "" } else { "s" });
                     app.operation_tone = if errors.is_empty() { "green" } else { "orange" }.into();
@@ -28938,6 +28991,7 @@ fn group_compilation_report_rows(
             .count();
         let expanded = !collapsed_albums.contains(&album_key.to_ascii_lowercase());
         rows.push(UiCompilationReportRow {
+            artwork: Default::default(),
             album_key: album_key.clone(),
             album_title: group[0].album_title.clone(),
             path: SharedString::default(),
@@ -34170,7 +34224,7 @@ mod tests {
 
     #[test]
     fn windows_ui_scale_is_proportional_and_keeps_native_window_geometry() {
-        let source = include_str!("../ui/app.slint");
+        let source = concat!(include_str!("../ui/theme.slint"), include_str!("../ui/app.slint"));
         assert!(source.contains("in-out property <float> ui-scale: 1.0"));
         assert!(source.contains("Label { text: \"UI Scale\""));
         assert!(source.contains("height: (38px * AppTheme.ui-scale)"));

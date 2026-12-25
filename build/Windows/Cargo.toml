@@ -14,7 +14,7 @@ crate-type = ["rlib"]
 
 [[bin]]
 name = "splined"
-path = "src/main.rs"
+path = "src/desktop.rs"
 
 [dependencies]
 base64 = "0.23.1"

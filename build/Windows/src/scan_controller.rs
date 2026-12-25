@@ -477,7 +477,7 @@ impl ScanController {
     }
 
     pub fn start(&self) -> Result<(), String> {
-        self.start_internal(false)
+        self.start_internal(false, None)
     }
 
     pub fn open_musicbrainz(&self) -> Result<(), String> {
@@ -512,10 +512,20 @@ impl ScanController {
                 }
             };
         }
-        self.start_internal(true)
+        self.start_internal(true, None)
     }
 
-    fn start_internal(&self, open_musicbrainz: bool) -> Result<(), String> {
+    /// Restrict Desktop discovery to the exact folders checked by its cover preflight.
+    /// Even with automatic scanning enabled, this path requires a manual decision.
+    pub fn start_desktop_review(&self, folders: &[(String, String)]) -> Result<(), String> {
+        self.start_internal(false, Some(folders))
+    }
+
+    fn start_internal(
+        &self,
+        open_musicbrainz: bool,
+        review: Option<&[(String, String)]>,
+    ) -> Result<(), String> {
         if self
             .running
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -533,7 +543,7 @@ impl ScanController {
                 .state
                 .lock()
                 .map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
-            let queue = if open_musicbrainz {
+            let mut queue = if open_musicbrainz {
                 match musicbrainz_review_target(&state) {
                     Ok(target) => vec![target],
                     Err(error) => {
@@ -544,6 +554,19 @@ impl ScanController {
             } else {
                 state.launch_targets()
             };
+            if let Some(folders) = review {
+                queue.retain(|target| {
+                    target.compilation_track_path.is_none()
+                        && folders.iter().any(|(key, folder)| {
+                            *key == target.album_key && *folder == target.path
+                        })
+                        && state.library.albums.iter().any(|album| {
+                            album.snapshot.album_key == target.album_key
+                                && album.snapshot.path == target.path
+                                && !state.library.is_curated_fallback(album)
+                        })
+                });
+            }
             if queue.is_empty() {
                 self.running.store(false, Ordering::SeqCst);
                 if !open_musicbrainz && state.artist_overview_loading {
@@ -584,7 +607,7 @@ impl ScanController {
                 config,
                 queue,
                 state.launch_mode,
-                !open_musicbrainz && state.auto_scan_enabled,
+                review.is_none() && !open_musicbrainz && state.auto_scan_enabled,
                 CompilationQueueGuard::capture(&state, open_musicbrainz),
             )
         };

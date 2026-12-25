@@ -1,0 +1,99 @@
+import { DesktopSearch } from "../components/search.slint";
+import { ListView } from "std-widgets.slint";
+import { Action } from "../components/action.slint";
+import { UiCompilationReportRow } from "../models.slint";
+import { AppTheme } from "../theme.slint";
+
+export component DesktopReport inherits Rectangle {
+    in property <string> artist;
+    in property <[UiCompilationReportRow]> rows;
+    in property <int> verified;
+    in property <int> total;
+    in property <bool> locked;
+    in property <bool> can-save;
+    in property <bool> pending;
+    in property <bool> can-launch;
+    in property <bool> has-preview;
+    in property <image> preview;
+    in property <string> selected;
+    in property <color> complete-color: AppTheme.green;
+    private property <string> track-name;
+    private property <string> album;
+    callback close-report();
+    callback save();
+    callback review();
+    callback inspect(string, string);
+    callback toggle-album(string);
+    callback toggle-pending();
+    callback find(string, string);
+    callback query(string);
+    callback thumbnail(string);
+    in property <string> search-text;
+    background: AppTheme.window-background;
+    VerticalLayout {
+        HorizontalLayout { padding-left: 18px; padding-right: 18px; spacing: 10px; height: 66px; padding-top: 14px; padding-bottom: 14px;
+            VerticalLayout { alignment: center; spacing: 3px; horizontal-stretch: 1;
+                Text { text: root.artist; font-size: 19px; font-weight: 700; overflow: elide; color: AppTheme.foreground; }
+                Text { text: root.total + " tracks   ·   " + (root.total - root.verified) + " remaining"; font-size: 13px; color: AppTheme.secondary-foreground; }
+            }
+            VerticalLayout { alignment: center; spacing: 7px; width: 145px;
+                Text { text: root.verified + " of " + root.total + " verified"; color: root.complete-color; font-size: 13px; }
+                Rectangle { height: 5px; border-radius: 3px; background: AppTheme.card;
+                    Rectangle { x: 0px; background: root.complete-color; border-radius: 3px; width: parent.width * root.verified / max(root.total,1); }
+                }
+            }
+            if root.can-save: Action { label: "Save COMP"; width: 115px * AppTheme.ui-scale; accent: root.complete-color; active: true; enabled: !root.locked; pressed => { root.save(); } }
+            if root.total > root.verified: Action { label: "Launch Review"; width: 138px * AppTheme.ui-scale; active: true; enabled: root.can-launch && !root.locked; pressed => { root.review(); } }
+            Action { label: "Close report"; width: 118px * AppTheme.ui-scale; enabled: !root.locked; pressed => { root.close-report(); } }
+        }
+        Rectangle { height: 1px; background: AppTheme.border; }
+        HorizontalLayout {
+            VerticalLayout { min-width: 265px; preferred-width: 330px; max-width: 390px; horizontal-stretch: 1; padding: 12px; spacing: 10px;
+                DesktopSearch { text: root.search-text; placeholder-text: "Find a track or album"; edited(q) => { root.query(q); } }
+                HorizontalLayout { height: 34px; spacing: 8px;
+                    Action { label: "All tracks"; active: !root.pending; pressed => { if root.pending { root.toggle-pending(); } } }
+                    Action { label: "Needs work"; active: root.pending; pressed => { if !root.pending { root.toggle-pending(); } } }
+                }
+                ListView {
+                    for track in root.rows: Rectangle {
+                        height: track.album-header ? 42px : 56px; border-radius: 8px;
+                        background: track.album-header ? AppTheme.panel-background : track.path == root.selected ? AppTheme.selected-surface : hit.has-hover ? AppTheme.card-hover : transparent;
+                        HorizontalLayout { padding-left: 9px; padding-right: 6px; spacing: 9px;
+                            if track.album-header: Text { text: track.expanded ? "−" : "+"; color: AppTheme.cyan; width: 13px; vertical-alignment: center; }
+                            if !track.album-header: Rectangle { width: 34px; height: 34px; border-radius: 6px; clip: true; background: AppTheme.card;
+                                property <string> key: track.path + track.status;
+                                init => { root.thumbnail(track.path); }
+                                changed key => { root.thumbnail(track.path); }
+                                property <image> cover: track.path == root.selected && root.has-preview ? root.preview : track.artwork;
+                                if self.cover.width > 0: Image { source: parent.cover; image-fit: contain; }
+                                if self.cover.width == 0: Text { text: track.status == "Green" ? "✓" : "♪"; color: track.status == "Green" ? root.complete-color : AppTheme.cyan; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            VerticalLayout { alignment: center; spacing: 4px;
+                                Text { text: track.album-header ? track.album-title : track.file-name; overflow: elide; font-weight: track.album-header ? 700 : 550; font-size: 14px; color: AppTheme.foreground; }
+                                if !track.album-header: Text { text: track.status == "Green" ? "Verified" : track.status == "Blue" ? "Pending completion" : track.status == "Purple" ? "Needs repair" : track.status;
+                                    color: track.status == "Green" ? root.complete-color : AppTheme.orange; font-size: 12px; }
+                            }
+                        }
+                        hit := TouchArea { enabled: !root.locked; mouse-cursor: pointer; clicked => {
+                            if track.album-header { root.toggle-album(track.album-key); }
+                            else { root.track-name = track.file-name; root.album = track.album-key; root.inspect(track.album-key,track.path); }
+                        } }
+                    }
+                }
+            }
+            Rectangle { width: 1px; background: AppTheme.border; }
+            VerticalLayout { padding: 24px; spacing: 16px; horizontal-stretch: 3;
+                if root.selected != "": Text { text: root.track-name; color: AppTheme.foreground; font-size: 24px; overflow: elide; font-weight: 700; }
+                if root.has-preview && root.selected != "": Image { source: root.preview; image-fit: contain; min-height: 0px; vertical-stretch: 1; }
+                if !root.has-preview || root.selected == "": VerticalLayout { alignment: center; spacing: 14px;
+                    Text { text: root.total > 0 && root.verified == root.total ? "✓" : "♫"; color: root.total == root.verified ? root.complete-color : AppTheme.cyan; font-size: 60px; horizontal-alignment: center; }
+                    Text { text: root.total == 0 ? "Checking tracks…" : root.total == root.verified ? "Report complete" : root.selected != "" ? "No saved preview" : "Select a track"; color: AppTheme.foreground; horizontal-alignment: center; font-size: 25px; font-weight: 700; }
+                    Text { text: "Choose a track to inspect its saved artwork."; color: AppTheme.secondary-foreground; horizontal-alignment: center; font-size: 14px; }
+                }
+                if root.selected != "" && root.album != "": HorizontalLayout { height: 38px; alignment: end;
+                    Action { label: "Find artwork"; enabled: !root.locked; pressed => { root.find(root.album,root.selected); } }
+                }
+            }
+        }
+    }
+}
