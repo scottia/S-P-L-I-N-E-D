@@ -9,7 +9,6 @@ fn desktop_screens_render_offline() {
     let (sender, events) = mpsc::channel();
     slint::platform::set_platform(Box::new(TestPlatform(window.clone(), sender))).unwrap();
     let ui = AppWindow::new().unwrap();
-    ui.set_desktop_enabled(true);
     controllers::profile::bind(&ui);
     let root = tempfile::tempdir().unwrap();
     let layout = root.path().join("profile.toml");
@@ -39,6 +38,7 @@ fn desktop_screens_render_offline() {
     ui.set_overview_mode("Artist".into());
     ui.set_artist_overview_name("The Lanterns".into());
     ui.set_artist_overview_genres("Soul · R&B".into());
+    ui.set_artist_summary_genres("Soul · R&B".into());
     ui.set_artist_overview_biography("An example of the native Desktop artist view.".into());
     let art = slint::Image::load_from_path(Path::new("gui/splined-app-icon.png")).unwrap();
     let portrait = load_round_artist_preview("gui/splined-app-icon.png", 320, (1.0, 0.0, 0.0));
@@ -92,7 +92,10 @@ fn desktop_screens_render_offline() {
                 has_artwork: true,
                 year: "2026".into(),
                 frame_primary: Color::from_rgb_u8(60, 210, 150),
-                banner_display: "ARTIST".into(),
+                banner_display: super::album_badge(["ARTIST", "FEATURED ON", "SOUNDTRACK", "VARIOUS", "COMPILED", "ARTIST"][index - 1]).into(),
+                rating: (index - 1) as i32,
+                has_release: index < 5,
+                fully_complete: index < 5,
                 banner_letters: Color::from_rgb_u8(240, 215, 104),
                 banner_background: Color::from_rgb_u8(12, 70, 32),
                 ..Default::default()
@@ -133,6 +136,18 @@ fn desktop_screens_render_offline() {
     };
     paint("compact", 960, 640);
     let overview = paint("overview", 1366, 810);
+    let wide = paint("wide", 1920, 1080);
+    ui.set_compact_albums(true);
+    assert!(wide != paint("list", 1920, 1080));
+    ui.set_compact_albums(false);
+    ui.set_editing_album_key("1".into());
+    ui.set_overview_album_key("1".into());
+    let editor = paint("album", 1366, 810);
+    assert!(overview != editor);
+    ui.set_editing_album_key("".into());
+    ui.set_overview_album_key("".into());
+    assert_eq!(ui.get_library_rows().row_count(), names.len());
+    assert!(editor != paint("returned", 1366, 810));
     ui.set_compilation_report_visible(true);
     ui.set_desktop_report_total(2);
     ui.set_compilation_report_green_count(1);

@@ -1738,7 +1738,7 @@ fn refine_artist_overview_cards(
         && app.library.focused_artist.is_some()
     {
         let rows = artist_overview_ui_model(&app);
-        sync_ui_rows(ui.get_artist_overview_albums(), rows.iter().collect(), |rows| {
+        sync_ui_rows(ui.get_artist_overview_albums(), ordered_album_cards(ui.get_album_order(), &rows), |rows| {
             ui.set_artist_overview_albums(rows);
         });
     }
@@ -5724,7 +5724,6 @@ fn open_workspace(
             || "Config v5 was not found. Complete SPLINED Setup.".to_string(),
         )));
     }
-    ui.set_desktop_enabled(!std::env::args_os().any(|arg| arg == "--classic"));
     ui.set_desktop_album_view(i32::from(preferences.desktop_album_view.min(2)));
     if preferences.desktop_profile_version == env!("CARGO_PKG_VERSION") {
         ui.set_desktop_width(preferences.desktop_album_width.clamp(160,320));
@@ -13394,7 +13393,7 @@ fn bind_callbacks(
                 TimerMode::SingleShot,
                 Duration::from_millis(180),
                 move || {
-                    refresh_media_filter_weak(&weak, &state, "artist");
+                    refresh_media_filter_weak(&weak, &state);
                 },
             );
         });
@@ -13415,7 +13414,7 @@ fn bind_callbacks(
                 TimerMode::SingleShot,
                 Duration::from_millis(180),
                 move || {
-                    refresh_media_filter_weak(&weak, &state, "album");
+                    refresh_media_filter_weak(&weak, &state);
                 },
             );
         });
@@ -14460,8 +14459,7 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         ui.on_artist_workspace_changed(move |mode| {
             if let Ok(mut app) = state.lock() {
-                if mode == 3 || (mode == 0 && (app.phase != RunPhase::Idle
-                    || weak.upgrade().is_some_and(|ui| ui.get_desktop_enabled()))) {
+                if mode == 3 || mode == 0 {
                     app.artist_artwork_mode = false;
                     cancel_artist_art_search(&mut app);
                 } else if mode == 2 && app.library.view == LibraryView::Artists && !app.library.show_tracks {
@@ -23008,7 +23006,6 @@ fn switch_scroll_context(
 fn refresh_media_filter_weak(
     weak: &slint::Weak<AppWindow>,
     shared: &Arc<Mutex<ApplicationState>>,
-    focus_field: &str,
 ) {
     let Some(ui) = weak.upgrade() else {
         return;
@@ -23017,9 +23014,6 @@ fn refresh_media_filter_weak(
         return;
     };
     sync_media_filter_ui(&ui, &mut state);
-    if !ui.get_desktop_enabled() || ui.get_desktop_tools() {
-        ui.invoke_restore_media_filter_focus(focus_field.into());
-    }
 }
 
 fn sync_media_filter_ui(
@@ -23058,17 +23052,15 @@ fn sync_media_filter_ui(
         }
         !hidden && !(artist_hidden && row.kind == "album-child")
     });
-    if ui.get_desktop_enabled() && !ui.get_desktop_tools() {
-        let count = if !state.library.show_tracks && state.library.view == LibraryView::Artists {
-            controllers::library::project(
-                &mut library_rows, ui.get_desktop_album_view(), ui.get_desktop_sort(),
-                ui.get_desktop_initial().as_str(), !state.library.album_filter.trim().is_empty(),
-            )
-        } else {
-            library_rows.len()
-        };
-        ui.set_desktop_count(count as i32);
-    }
+    let count = if !state.library.show_tracks && state.library.view == LibraryView::Artists {
+        controllers::library::project(
+            &mut library_rows, ui.get_desktop_album_view(), ui.get_desktop_sort(),
+            ui.get_desktop_initial().as_str(), !state.library.album_filter.trim().is_empty(),
+        )
+    } else {
+        library_rows.len()
+    };
+    ui.set_desktop_count(count as i32);
     ui.set_library_empty_message(if !library_rows.is_empty() {
         ""
     } else if matched_inventory || state.library.status_filters.is_empty() {
@@ -23670,7 +23662,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     });
     ui.set_artist_overview_genres(SharedString::from(state.artist_overview_genres.join(" · ")));
     ui.set_artist_summary_genres(SharedString::from(
-        state.artist_overview_genres.iter().take(6).cloned().collect::<Vec<_>>().join(" · ")
+        state.artist_overview_genres.iter().take(2).cloned().collect::<Vec<_>>().join(" · ")
     ));
     ui.set_artist_overview_roles(SharedString::from(state.artist_overview_roles.join(" · ")));
     ui.set_artist_overview_top_songs(SharedString::from(
@@ -23686,7 +23678,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     let overview_albums = artist_overview_ui_model(&state);
     let (overview_legend, mut legend_counts) = artist_overview_classification(&overview_albums);
     legend_counts.extend(comp_report_counts);
-    sync_ui_rows(ui.get_artist_overview_albums(), overview_albums.iter().collect(), |rows| {
+    sync_ui_rows(ui.get_artist_overview_albums(), ordered_album_cards(ui.get_album_order(), &overview_albums), |rows| {
         ui.set_artist_overview_albums(rows);
     });
     ui.set_overview_album_key(
@@ -23734,11 +23726,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         ui.set_compilation_report_pending_scope(SharedString::default());
         ui.set_compilation_report_filter_scope(filter_scope.clone());
     }
-    let query = if ui.get_desktop_enabled() && !ui.get_desktop_tools() {
-        ui.get_desktop_track_query()
-    } else {
-        SharedString::default()
-    };
+    let query = ui.get_desktop_track_query();
     let visible_tracks = controllers::comp_report::matching(&report_tracks, query.as_str());
     let mut report_rows = if !filter_scope.is_empty() && ui.get_compilation_report_pending_scope() == filter_scope {
         pending_compilation_report_rows(&visible_tracks, &state.compilation_report_collapsed_albums)
@@ -23765,7 +23753,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     } else {
         state.compilation_report_summary.clone()
     };
-    if ui.get_desktop_enabled() && !report_rows.is_empty() {
+    if !report_rows.is_empty() {
         controllers::comp_report::retain_images(ui, &mut report_rows);
     }
     sync_rows_preserving_delegates(
@@ -26218,6 +26206,8 @@ fn theme_preview_album_row(
         title: "Album Card".into(),
         display_title: "Album Card".into(),
         year: "2026".into(),
+        rating: 0,
+        has_release: true,
         artwork: slint::Image::default(),
         has_artwork: false,
         status_color: frame_primary,
@@ -26650,6 +26640,21 @@ fn artist_overview_ui_model(state: &ApplicationState) -> ModelRc<UiArtistAlbumRo
     artist_overview_ui_model_with_show_all(state, state.artist_overview_show_all, true)
 }
 
+fn ordered_album_cards(order: i32, albums: &ModelRc<UiArtistAlbumRow>) -> Vec<UiArtistAlbumRow> {
+    let mut rows: Vec<_> = albums.iter().collect();
+    match order {
+        1 => rows.sort_by_key(|row| artist_overview_release_year(row.year.as_str())),
+        2 => rows.sort_by_cached_key(|row| row.title.to_lowercase()),
+        _ => {} // The original order keeps WebGUI's groups and newest releases first.
+    }
+    rows
+}
+
+fn album_badge(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ")
+        .chars().take(splined_core::settings::BANNER_NAME_MAX_CHARS).collect()
+}
+
 fn materialized_album_year<'a>(album: &'a MediaAlbumSnapshot, card: Option<&'a artist_overview::CardAlbum>) -> &'a str {
     if album.release_year.trim().is_empty()
         && let Some(card) = card.filter(|card| card.mbid == album.album_mbid && card.title == album.title)
@@ -26825,17 +26830,12 @@ fn artist_overview_ui_model_with_show_all(
             let frame_key = configured_media_choice(state, &frame_applicable);
             let default_banner_key =
                 ["artist", "featured_on", "soundtrack", "various", "compiled"][usize::from(group)];
-    let banner_key = default_banner_key;
+            let banner_key = default_banner_key;
             let banner_style = state.config.media_classification.banners.get(banner_key);
             let banner_text = banner_style
                 .map(|style| style.name.as_str())
                 .unwrap_or("ARTIST");
-            let banner_display = banner_text
-                .chars()
-                .take(splined_core::settings::BANNER_NAME_MAX_CHARS)
-                .map(|character| character.to_string())
-                .collect::<Vec<_>>()
-                .join("\n");
+            let banner_display = album_badge(banner_text);
             let banner_background = themed_color(
                 banner_style
                     .map(|style| style.background.as_str())
@@ -26925,6 +26925,10 @@ fn artist_overview_ui_model_with_show_all(
                     |card| card.display_title.as_str().into(),
                 ),
                 year: SharedString::from(materialized_album_year(snapshot, card)),
+                rating: state.artist_overview_album_ratings.get(&snapshot.album_key).copied()
+                    .or_else(|| card.and_then(|row| row.rating).map(u32::from))
+                    .unwrap_or_default().min(5) as i32,
+                has_release: is_valid_mbid(&snapshot.album_mbid),
                 has_artwork: artwork.size().width > 0,
                 artwork,
                 status_color: configured_media_color(state, &album_name_key, "key_name", 0),
@@ -33152,7 +33156,8 @@ mod tests {
         assert_eq!(key.get("compiled").copied().unwrap_or(0), 2);
         let compiled = cards.row_data(10).unwrap();
         assert!(compiled.featured, "retain the Featured association");
-        assert_eq!(compiled.banner_display.replace('\n', ""), "COMPILED");
+        assert_eq!(compiled.banner_display.as_str(), "COMPILED");
+        assert_eq!(super::album_badge("FEATURED\n ON"), "FEATURED ON");
         let banners_for = |cards: &slint::ModelRc<super::UiArtistAlbumRow>| {
             (0..cards.row_count())
                 .filter_map(|index| cards.row_data(index))
@@ -34224,12 +34229,12 @@ mod tests {
 
     #[test]
     fn windows_ui_scale_is_proportional_and_keeps_native_window_geometry() {
-        let source = concat!(include_str!("../ui/theme.slint"), include_str!("../ui/app.slint"));
+        let source = concat!(include_str!("../ui/theme.slint"), include_str!("../ui/app.slint"), include_str!("../ui/screens/library.slint"));
         assert!(source.contains("in-out property <float> ui-scale: 1.0"));
         assert!(source.contains("Label { text: \"UI Scale\""));
         assert!(source.contains("height: (38px * AppTheme.ui-scale)"));
         assert!(
-            source.contains("height: (root.item.kind == \"artist\" ? 63px : 61px) * AppTheme.ui-scale;")
+            source.contains("height: (item.kind == \"artist\" ? 63px : 55px) * AppTheme.ui-scale;")
         );
         assert!(source.contains("width: (165px * AppTheme.ui-scale)"));
         assert!(source.contains("preferred-width: 1680px; preferred-height: 945px;"));
@@ -34240,16 +34245,13 @@ mod tests {
     }
 
     #[test]
-    fn windows_biography_expansion_is_a_single_clickable_paragraph() {
-        let source = include_str!("../ui/app.slint");
-        assert!(source.contains("index < (root.artist-biography-expanded ? 10 : 5)"));
-        assert!(
-            source.contains("height: self.visible ? overview-panel.biography-line-height : 0px")
-        );
-        assert!(source.contains("width: biography-copy.width; height: biography-copy.height"));
-        assert!(!source.contains("biography-toggle-reserve"));
-        assert!(!source.contains("biography-toggle-line-index"));
-        assert!(!source.contains("root.artist-biography-expanded ? \"(less…)\""));
+    fn biography_and_artist_details_open_in_the_same_overview() {
+        let source = include_str!("../ui/screens/overview.slint");
+        assert!(source.contains("root.expanded-info = !root.expanded-info"));
+        assert!(source.contains("if root.expanded-info: VerticalLayout"));
+        assert!(source.contains("root.biography != \"\" ? root.biography"));
+        assert!(source.contains("root.artist-link()"));
+        assert!(source.contains("root.edit()"));
     }
 
     #[test]
@@ -34263,13 +34265,15 @@ mod tests {
     fn va_ost_album_overview_keeps_artist_profile_out_of_album_mode() {
         let source = include_str!("../ui/app.slint");
         assert!(source.contains("root.overview-mode == \"Album\" ? \"V/A OST Album Overview\""));
-        assert!(source.contains("if root.overview-mode == \"Artist\": artist-header"));
-        assert!(source.contains("if root.overview-mode == \"Artist\": VerticalLayout"));
+        assert!(source.contains("artist: root.overview-mode == \"Artist\" ? root.artist-overview-name : \"\""));
         assert!(source.contains("if root.overview-mode != \"Album\": NeonAction"));
         assert!(source.contains("root.overview-mode == \"Album\" ? \"EMBED Album\""));
-        assert!(source.contains("🎵 Artist & Featured Artists Top Genres"));
-        assert!(source.contains("color: #ffffff;"));
-        assert!(source.contains("font-weight: 800;"));
+        let overview = include_str!("../ui/screens/overview.slint");
+        assert!(overview.contains("visible: root.artist != \"\""));
+        assert!(overview.contains("Artist & Featured Artists Top Genres"));
+        assert_eq!(source.matches(": DesktopLibrary {").count(), 1);
+        assert_eq!(source.matches(": DesktopOverview {").count(), 1);
+        assert!(!source.contains("desktop-tools"));
     }
 
     #[test]
@@ -36055,6 +36059,8 @@ mod tests {
         ));
         let clicks = Rc::new(Cell::new(0));
         let clicked = clicks.clone();
+        let album_clicks = clicks.clone();
+        ui.on_desktop_open_album(move |_| album_clicks.set(album_clicks.get() + 1));
         ui.on_library_row_activated(move |_, _| clicked.set(clicked.get() + 1));
         let position = LogicalPosition::new(150.0, 345.0);
         for (index, (fallback, kind)) in

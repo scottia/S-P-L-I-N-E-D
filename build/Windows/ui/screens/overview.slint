@@ -8,7 +8,16 @@ export component DesktopOverview inherits Rectangle {
     in property <string> artist;
     in property <string> genres;
     in property <string> biography;
-    in property <image> banner;
+    in property <bool> has-banner;
+    in property <string> short-genres;
+    in property <string> songs;
+    in property <int> album-order;
+    in-out property <bool> show-key;
+    in-out property <bool> compact;
+    in-out property <length> scroll-y;
+    in-out property <bool> expanded-info;
+    callback change-order(int);
+    callback artist-link();
     in property <image> portrait;
     in property <[UiArtistAlbumRow]> albums;
     in property <[UiSimilarArtistRow]> similar;
@@ -27,8 +36,7 @@ export component DesktopOverview inherits Rectangle {
     callback refresh();
     callback edit();
     private property <string> selected-name;
-    private property <bool> info;
-    changed artist => { root.selected-name = ""; root.info = false; content.content-y = 0px; }
+    changed artist => { root.selected-name = ""; root.expanded-info = false; }
     Timer { running: root.selected-name != ""; interval: 3500ms; triggered => { root.selected-name = ""; } }
     clip: true; background: AppTheme.window-background;
     if root.artist == "": VerticalLayout { alignment: center; spacing: 24px;
@@ -38,16 +46,19 @@ export component DesktopOverview inherits Rectangle {
     content := ScrollView {
         visible: root.artist != "";
         content-width: self.visible-width;
+        content-y <=> root.scroll-y;
         VerticalLayout {
             width: content.visible-width; spacing: 0px;
             hero := Rectangle {
-                height: max(180px, min(content.visible-width,root.height * 1.16) * root.hero-fraction);
+                // Reserve the album heading and a full first row when the window allows it.
+                height: max(180px, min(content.visible-width * root.hero-fraction, root.height * 0.60,
+                    root.height - ribbon.height - 61px - gallery.step));
                 clip: true; background: AppTheme.card;
-                if root.banner.width > 0: Image { width: parent.width; height: parent.height; source: root.banner; image-fit: contain; }
+                @children
                 Rectangle { background: @linear-gradient(0deg, #02060acc, #02060a00 68%); }
                 portrait := Rectangle {
-                    x: 24px; y: parent.height - self.height - 21px;
-                    width: clamp(hero.width * 0.14, 96px, 170px); height: self.width;
+                    x: 26px; y: parent.height - self.height - 30px;
+                    width: min(hero.height - 48px, clamp(hero.width * 0.14, 96px, 170px)); height: self.width;
                     background: AppTheme.card; border-width: 2px; border-color: #fffc; border-radius: self.width/2;
                     Rectangle { width: parent.width - 4px; height: self.width; clip: true; border-radius: self.width/2;
                         Image { width: parent.width; height: parent.height; source: root.portrait; image-fit: cover; }
@@ -58,13 +69,14 @@ export component DesktopOverview inherits Rectangle {
                     x: portrait.x + portrait.width + 20px; y: parent.height - 106px;
                     width: parent.width - self.x - 24px; height: 74px; spacing: 7px;
                     Text { text: root.artist; font-size: clamp(hero.width / 28,26px,44px); font-weight: 800; color: #fff; overflow: elide; }
-                    Text { text: root.albums.length + (root.albums.length == 1 ? " album" : " albums") + (root.genres == "" ? "" : "   ·   " + root.genres); font-size: 15px; overflow: elide; color: #fff; }
+                    Text { text: root.albums.length + (root.albums.length == 1 ? " album" : " albums") + (root.short-genres == "" ? "" : "   ·   " + root.short-genres); font-size: 15px; overflow: elide; color: #fff; }
                 }
-                Action { x: parent.width - self.width - 18px; y: 16px; height: 33px; width: 84px; label: root.info ? "Close" : "Artist info"; accent: #fff; background: #101519dd; pressed => { root.info = !root.info; } }
+                Action { x: portrait.x + portrait.width - 18px; y: portrait.y - 4px; height: 25px; width: 25px; label: root.expanded-info ? "×" : "i"; accessible-label: "Artist info"; accent: #fff; background: #101519dd; pressed => { root.expanded-info = !root.expanded-info; } }
             }
-            if root.info: VerticalLayout { padding: 18px; spacing: 9px;
+            if root.expanded-info: VerticalLayout { padding: 18px; spacing: 9px;
                 Text { text: root.biography != "" ? root.biography : "No biography available"; color: AppTheme.foreground; wrap: word-wrap; font-size: 15px; }
                 HorizontalLayout { spacing: 9px; alignment: start;
+                    Action { label: "MusicBrainz Artist"; enabled: !root.busy; pressed => { root.artist-link(); } }
                     Action { label: "Refresh Artist Info"; enabled: !root.busy; pressed => { root.refresh(); } }
                     Action { label: "Edit Artist"; enabled: !root.busy; pressed => { root.edit(); } }
                 }
@@ -99,7 +111,7 @@ export component DesktopOverview inherits Rectangle {
                 actions := HorizontalLayout {
                     height: 37px; width: min(parent.width - 24px, 480px * AppTheme.ui-scale); x: parent.width - self.width - 12px; y: parent.height - 48px;
                     spacing: 7px;
-                    Action { label: "Artist Art"; accent: root.portrait.width > 0 && root.banner.width > 0 ? AppTheme.green : AppTheme.orange; enabled: !root.busy; pressed => { root.artist-art(); } }
+                    Action { label: "Artist Art"; accent: root.portrait.width > 0 && root.has-banner ? AppTheme.green : AppTheme.orange; enabled: !root.busy; pressed => { root.artist-art(); } }
                     Action { label: "Artist Albums"; accent: root.counts.in-process > 0 ? AppTheme.orange : AppTheme.green; enabled: !root.busy; pressed => { root.artist-albums(); } }
                     Action { label: "Staging"; accent: AppTheme.green; active: root.staged; pressed => { root.staging(); } }
                     Action { label: "Comp Report"; accent: AppTheme.violet; enabled: !root.busy; pressed => { root.report(); } }
@@ -107,25 +119,35 @@ export component DesktopOverview inherits Rectangle {
             }
             Rectangle { height: 1px; background: AppTheme.border; }
             VerticalLayout { padding: 18px; spacing: 13px;
-                HorizontalLayout { height: 29px; spacing: 12px;
+                HorizontalLayout { height: 29px; spacing: 6px;
                     Text { text: "Albums"; font-size: 20px; font-weight: 700; color: AppTheme.foreground; vertical-alignment: center; }
                     Text { text: root.counts.shown + " shown"; color: AppTheme.secondary-foreground; vertical-alignment: center; font-size: 13px; }
+                    Text { text: "/"; color: AppTheme.secondary-foreground; vertical-alignment: center; }
                     Text { text: root.counts.completed + " Completed"; color: AppTheme.green; vertical-alignment: center; font-size: 13px; }
+                    Text { text: "/"; color: AppTheme.secondary-foreground; vertical-alignment: center; }
                     Text { text: root.counts.in-process + " in Process"; color: AppTheme.orange; vertical-alignment: center; font-size: 13px; }
                     Rectangle { horizontal-stretch: 1; }
+                    Action { plain: true; label: root.album-order == 0 ? "Newest first ▾" : root.album-order == 1 ? "Oldest first ▾" : "Title A–Z ▾";
+                        pressed => { root.change-order(mod(root.album-order + 1, 3)); } }
+                    Action { plain: true; label: root.compact ? "Grid" : "List"; width: 44px; accessible-label: "Change album layout"; pressed => { root.compact = !root.compact; } }
+                    Action { plain: true; label: "?"; width: 26px; active: root.show-key; accessible-label: "Album status key"; pressed => { root.show-key = !root.show-key; } }
                 }
                 gallery := Rectangle {
-                    property <int> columns: max(1, floor((self.width + 14px) / (root.tile * AppTheme.ui-scale + 14px)));
+                    property <int> columns: root.compact ? 1 : max(1, floor((self.width + 14px) / (root.tile + 14px)));
                     property <length> edge: (self.width + 14px) / self.columns - 14px;
-                    property <length> step: self.edge + 70px * AppTheme.ui-scale;
+                    property <length> step: root.compact ? 90px : self.edge + 66px * AppTheme.ui-scale + 14px;
                     height: ceil(root.albums.length / self.columns) * self.step;
                     for record[i] in root.albums: AlbumCard {
                         x: mod(i,gallery.columns) * (gallery.edge + 14px); y: floor(i / gallery.columns) * gallery.step;
-                        width: gallery.edge; height: gallery.step - 14px; item: record;
+                        width: gallery.edge; height: gallery.step - 14px; item: record; compact: root.compact;
                         open(key) => { root.open-album(key); }
                         stage(key) => { root.stage(key); }
                     }
                 }
+                if root.songs != "": Text { text: "Top Songs"; color: AppTheme.foreground; font-size: 18px; font-weight: 700; }
+                if root.songs != "": Text { text: root.songs; color: AppTheme.secondary-foreground; wrap: word-wrap; }
+                if root.genres != "": Text { text: "Artist & Featured Artists Top Genres"; color: AppTheme.foreground; font-size: 18px; font-weight: 700; }
+                if root.genres != "": Text { text: root.genres; color: AppTheme.secondary-foreground; wrap: word-wrap; }
             }
         }
     }

@@ -13,6 +13,10 @@ pub(super) fn bind(
         if ui.get_operation_busy() {
             return;
         }
+        if ui.get_workspace_mode() != 0 {
+            ui.set_workspace_mode(0);
+            ui.invoke_artist_workspace_changed(0);
+        }
         ui.invoke_artist_overview_album_selected(key.clone());
         let ordinary = shared.lock().is_ok_and(|app| {
             focused_album_entry(&app).is_some_and(|album| {
@@ -23,7 +27,7 @@ pub(super) fn bind(
             })
         });
         if ordinary {
-            ui.set_desktop_tools(true);
+            ui.set_editing_album_key(key.clone());
             discover(&ui, &shared, &worker, Some(key.as_str()));
         }
     });
@@ -124,11 +128,7 @@ fn discover(
             };
             if start {
                 match worker.start_desktop_review(&missing) {
-                    Ok(()) => {
-                        if let Some(ui) = weak.upgrade() {
-                            ui.set_desktop_tools(true);
-                        }
-                    }
+                    Ok(()) => (),
                     Err(error) => record_action_result(&state, Err(error)),
                 }
             }

@@ -2445,6 +2445,12 @@ impl LibraryState {
                     // COMP fallback folders are reviewed by track in the
                     // overview/report, not as Artist albums in the sidebar.
                     let artist_album_indices = self.artist_album_indices(indices);
+                    // Match WebGUI Directory.listing. Appearances remain expandable
+                    // and searchable, but only the primary album artist owns a release.
+                    let album_count = self.navidrome_directory.as_ref().map_or_else(
+                        || artist_album_indices.len(),
+                        |directory| directory.owners.get(artist).map_or(0, BTreeSet::len),
+                    );
                     let partial_timeout = searching_albums
                         && self.status_filters.contains(&StatusFilter::PartialTimeout)
                         && self.artist_inventory_is_partial(&artist_album_indices);
@@ -2473,7 +2479,7 @@ impl LibraryState {
                     rows.push(LibraryRow {
                         key: artist.clone(),
                         primary: artist.clone(),
-                        secondary: format!("( {} Albums )", artist_album_indices.len()),
+                        secondary: format!("({album_count} {})", if album_count == 1 { "Album" } else { "Albums" }),
                         status: self
                             .artist_classification_statuses
                             .get(&artist_projection_identity(artist))
@@ -2489,7 +2495,7 @@ impl LibraryState {
                         eligible: artist_album_indices
                             .iter()
                             .any(|index| self.albums[*index].eligible_by_default()),
-                        album_count: artist_album_indices.len(),
+                        album_count,
                     });
                     if expanded {
                         rows.extend(visible.into_iter().map(|index| {
@@ -7611,6 +7617,8 @@ mod tests {
     fn navidrome_categories_and_search_use_folders_and_native_credits() {
         let mut directory = crate::navidrome_library::Directory::default();
         directory.ids.insert("Signal & Noise".into(), "A".into());
+        directory.ids.insert("Guest".into(), "B".into());
+        directory.owners.insert("Signal & Noise".into(), BTreeSet::from(["nd:house:1:record".into()]));
         directory.sort_names.insert("Signal & Noise".into(), "Noise, Signal".into());
         let mut albums = Vec::new();
         for (id, path, title) in [
@@ -7624,6 +7632,7 @@ mod tests {
             item.path = format!(r"C:\Music\{path}\{title}");
             item.compilation = id != "record";
             directory.albums.entry("Signal & Noise".into()).or_default().insert(key.clone());
+            directory.albums.entry("Guest".into()).or_default().insert(key.clone());
             directory.album_artists.insert(key, vec!["Signal & Noise".into(), "Guest".into()]);
             albums.push(item);
         }
@@ -7645,6 +7654,14 @@ mod tests {
         assert_eq!(state.va_ost_album_inventory_count(), 2);
         assert_eq!(state.fallback_album_inventory_count(), 1);
         state.set_top_level_view(LibraryView::Artists);
+        state.focused_artist = Some("Guest".into());
+        let rows = state.rows();
+        let guest = rows.iter().find(|row| row.key == "Guest").unwrap();
+        assert_eq!((guest.album_count, guest.secondary.as_str()), (0, "(0 Albums)"));
+        let owner = rows.iter().find(|row| row.key == "Signal & Noise").unwrap();
+        assert_eq!((owner.album_count, owner.secondary.as_str()), (1, "(1 Album)"));
+        assert_eq!(rows.iter().filter(|row| row.kind == "album-child").count(), 3);
+        assert_eq!(state.artist_indices("Guest").len(), 4);
         state.set_artist_filter("noise, signal");
         state.set_album_filter("  SAME   title ");
         assert!(state.rows().iter().any(|row| row.primary == "Same title"));
@@ -8473,7 +8490,7 @@ mod tests {
             .into_iter()
             .find(|row| row.primary == "Alpha")
             .unwrap();
-        assert_eq!(artist.secondary, "( 2 Albums )");
+        assert_eq!(artist.secondary, "(2 Albums)");
         assert!(!artist.secondary.contains(r"C:\Music"));
 
         state.artist_classification_statuses.insert(
@@ -8486,7 +8503,7 @@ mod tests {
             .into_iter()
             .find(|row| row.primary == "Alpha")
             .unwrap();
-        assert_eq!(artist.secondary, "( 2 Albums )");
+        assert_eq!(artist.secondary, "(2 Albums)");
         assert_eq!(artist.album_count, 2);
 
         state.set_status_filter(StatusFilter::All);
@@ -8802,7 +8819,7 @@ mod tests {
             .iter()
             .find(|row| row.kind == "artist" && row.primary == "Alpha")
             .unwrap();
-        assert_eq!(alpha.secondary, "( 1 Albums )");
+        assert_eq!(alpha.secondary, "(1 Album)");
         assert_eq!(alpha.album_count, 1);
         assert!(
             rows.iter()

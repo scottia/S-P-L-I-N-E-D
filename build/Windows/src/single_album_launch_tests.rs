@@ -116,6 +116,8 @@ fn single_unresolved_ordinary_album_skips_without_comp() {
     ui.show().unwrap();
     ui.set_setup_required(false);
     ui.set_intro_active(false);
+    // Exercise the expanded sidebar and the grid in the unified workspace.
+    ui.set_desktop_album_view(1);
     let preferences = UiPreferences::default();
     let layout = Rc::new(RefCell::new(WorkspaceLayout::from_preferences(
         &preferences,
@@ -145,6 +147,7 @@ fn single_unresolved_ordinary_album_skips_without_comp() {
         [(false, false), (false, true), (true, false), (true, true)]
     {
         events.lock().unwrap().clear();
+        ui.set_editing_album_key(SharedString::default());
         ui.invoke_select_none();
         assert_eq!(ui.get_library_rows().row_count(), 0);
         ui.invoke_select_all();
@@ -161,6 +164,8 @@ fn single_unresolved_ordinary_album_skips_without_comp() {
             }));
             ui.invoke_library_row_activated(SharedString::from(&album_key), false);
         }
+        // Exercise manual toolbar launch independently of missing-cover discovery.
+        ui.set_editing_album_key(SharedString::from(&album_key));
         assert!(ui.get_can_launch());
         assert_eq!(ui.get_selected_count(), 1);
         assert_eq!(ui.get_current_album(), ALBUM);

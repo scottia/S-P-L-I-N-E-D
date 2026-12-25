@@ -3,38 +3,57 @@ import { UiArtistAlbumRow } from "../models.slint";
 
 export component AlbumCard inherits Rectangle {
     in property <UiArtistAlbumRow> item;
+    in property <bool> compact;
+    private property <length> cover-edge: root.compact ? 76px : root.width;
+    clip: true;
     callback open(string);
     callback stage(string);
     accessible-role: button;
     accessible-label: root.item.title + " " + root.item.year + " " + root.item.banner-display;
     accessible-action-default => { if !root.item.queue-locked { root.open(root.item.key); } }
-    VerticalLayout {
-        spacing: 6px;
+    Rectangle {
+        x: 0px; y: 0px; width: root.cover-edge; height: self.width;
+        border-color: hit.has-hover ? AppTheme.foreground : root.item.frame-primary == transparent ? AppTheme.recessed-surface : root.item.frame-primary;
+        border-width: 2px; border-radius: 10px;
+        background: AppTheme.card;
         Rectangle {
-            height: self.width;
-            border-color: hit.has-hover ? AppTheme.foreground : root.item.frame-primary;
-            border-width: 2px; border-radius: 10px;
-            background: AppTheme.card;
-            Rectangle {
-                x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px;
-                border-radius: 8px; clip: true;
-                if root.item.has-artwork: Image { width: parent.width; height: parent.height; source: root.item.artwork; image-fit: contain; }
-                if !root.item.has-artwork: Text { text: "♫"; font-size: 38px; color: AppTheme.secondary-foreground; horizontal-alignment: center; vertical-alignment: center; }
-            }
-            if root.item.banner-display != "": Rectangle {
-                x: 6px; y: 6px; height: 17px * AppTheme.ui-scale; width: min(parent.width - 32px, badge.preferred-width + 12px);
-                border-radius: 5px; background: root.item.banner-background;
-                border-color: root.item.banner-frame; border-width: 1px;
-                badge := Text { text: root.item.banner-display; color: root.item.banner-letters; font-size: 10px * AppTheme.ui-scale; font-weight: 800; overflow: elide; horizontal-alignment: center; vertical-alignment: center; }
-            }
-            hit := TouchArea { enabled: !root.item.queue-locked; mouse-cursor: pointer; clicked => { root.open(root.item.key); } }
-            Rectangle {
-                x: parent.width - 27px; y: 1px; height: 26px; width: 26px;
-                Rectangle { width: 11px; height: 11px; border-radius: 6px; background: root.item.queue-locked ? AppTheme.violet : root.item.fully-complete ? AppTheme.green : root.item.status-color; }
-                if !root.item.fallback: TouchArea { mouse-cursor: pointer; clicked => { root.stage(root.item.key); } }
-            }
+            x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px;
+            border-radius: 8px; clip: true;
+            if root.item.has-artwork: Image { width: parent.width; height: parent.height; source: root.item.artwork; image-fit: cover; }
+            if !root.item.has-artwork: Text { text: "♫"; font-size: 38px; color: AppTheme.secondary-foreground; horizontal-alignment: center; vertical-alignment: center; }
         }
-        Text { text: root.item.title; overflow: elide; font-size: 15px * AppTheme.ui-scale; font-weight: 600; color: root.item.status-color == transparent ? AppTheme.foreground : root.item.status-color; }
-        Text { text: root.item.year + (root.item.queue-locked ? "    ·    Staged" : ""); overflow: elide; font-size: 13px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; }
+        if !root.compact && root.item.banner-display != "": Rectangle {
+            x: 5px; y: 5px; height: 16px * AppTheme.ui-scale; width: min(parent.width - 34px, badge.preferred-width + 14px);
+            clip: true;
+            border-radius: 5px; background: root.item.banner-background;
+            border-color: root.item.banner-frame; border-width: 1px;
+            badge := Text { text: root.item.banner-display; color: root.item.banner-letters; font-size: 10px * AppTheme.ui-scale; letter-spacing: 0.45px; font-weight: 800; wrap: no-wrap; overflow: elide; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        hit := TouchArea { enabled: !root.item.queue-locked; mouse-cursor: pointer; clicked => { root.open(root.item.key); } }
+        Rectangle {
+            x: parent.width - 24px; y: 0px; height: 24px; width: 24px;
+            Rectangle { width: 11px; height: 11px; border-radius: 6px; border-width: 1px; border-color: #10151988; background: root.item.queue-locked ? AppTheme.violet : root.item.fully-complete ? AppTheme.green : root.item.status-color == transparent ? AppTheme.orange : root.item.status-color; }
+            if !root.item.fallback: TouchArea { mouse-cursor: pointer; clicked => { root.stage(root.item.key); } }
+        }
     }
+    VerticalLayout {
+        x: root.compact ? root.cover-edge + 14px : 0px;
+        y: root.compact ? 10px : root.cover-edge + 6px;
+        width: root.width - self.x; height: 46px * AppTheme.ui-scale;
+        spacing: 4px;
+        Text { text: root.item.title; overflow: elide; wrap: no-wrap; font-size: 15px * AppTheme.ui-scale; font-weight: 500;
+            color: root.item.status-color == transparent ? AppTheme.foreground : root.item.status-color; }
+        HorizontalLayout { spacing: 7px;
+            Text { text: root.item.year == "" ? "—" : root.item.year; font-weight: 700; font-size: 15px * AppTheme.ui-scale;
+                color: AppTheme.secondary-foreground; vertical-alignment: center; }
+            for index in [0,1,2,3,4]: Text {
+                text: index < root.item.rating ? "★" : "☆"; font-family: "Segoe UI Symbol";
+                font-size: 16px * AppTheme.ui-scale; color: root.item.has-release ? AppTheme.yellow : AppTheme.magenta;
+                width: 10px * AppTheme.ui-scale; vertical-alignment: center;
+            }
+            Text { text: root.item.queue-locked ? "Staged" : root.compact ? root.item.banner-display : "";
+                horizontal-stretch: 1; font-size: 12px; color: AppTheme.secondary-foreground; vertical-alignment: center; overflow: elide; }
+        }
+    }
+    if root.compact: TouchArea { x: root.cover-edge; width: parent.width - self.x; enabled: !root.item.queue-locked; mouse-cursor: pointer; clicked => { root.open(root.item.key); } }
 }

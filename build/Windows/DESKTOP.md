@@ -1,8 +1,14 @@
 # Windows Desktop
 
-The default Windows workspace uses native Slint screens for the library, Artist Overview and the COMP report. The screens follow the WebGUI Desktop layout. Windows keeps its own SQLite database, Navidrome connection, queue, settings and verification code. WebGUI can be offline.
+Windows has one native library, Artist Overview and COMP report. Select an artist, then use **Artist Art**, **Artist Albums**, **Staging** or **Comp Report**. Open an album from the grid or sidebar for detailed artwork controls. The back button returns to the current artist or report. Windows keeps its own SQLite library, Navidrome connection, queue and settings. WebGUI can be offline.
 
-Use **Artwork tools** for the existing detailed editor and advanced controls. Return with **‹ Desktop**. Setup, Artist Art, album editing, source review, staging and Settings still use the established native screens. Launch with `--classic` to use the previous workspace for the entire session.
+## Artist and album counts
+
+The Artists list uses the primary album owner supplied by Navidrome. A guest appearance adds an album to the artist's overview without increasing their owned count. A guest can therefore have zero albums in the sidebar and several releases in the overview. Expand the artist to see matching releases. Curated compilations stay in the overview and COMP report.
+
+The sidebar cycles through **Albums → Hide 0 Albums → Show All**. Hide 0 Albums filters the current artist results using the same ownership count as WebGUI. Returning to Show All includes guest-only artists again. The view is saved on exit.
+
+Album cards display the configured category in a single line on the cover. The year and cached rating appear below the title. The rating is read-only. Use the order and list controls beside Albums to change the view.
 
 ## Apply a display update while Windows is open
 
