@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS navidrome_links (
     credits TEXT NOT NULL,
     participants TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_nav_song ON navidrome_links(json_extract(participants, '$.song_key'));
+CREATE INDEX IF NOT EXISTS idx_nav_song_title ON navidrome_links(json_extract(participants, '$.song_key'));
 CREATE INDEX IF NOT EXISTS idx_nav_recording ON navidrome_links(recording);
 CREATE INDEX IF NOT EXISTS idx_workspace_track_path ON tracks(path COLLATE NOCASE);
 

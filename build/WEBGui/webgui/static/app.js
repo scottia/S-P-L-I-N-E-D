@@ -3451,7 +3451,8 @@ function renderMusicBrainzWorkspace() {
       card.setAttribute("role", "group");
       if (item.image) card.append(image(item.image, "", item.title || "Existing Album artwork"));
       card.append(node("strong", "", item.title || "Existing Album"), node("span", "", item.artist || trackArtist),
-        node("small", "", item.comp_match === "navidrome"
+        node("small", "", item.related ? "Review cover · " + item.related
+          : item.comp_match === "navidrome"
           ? (item.kind === "embedded-track" ? "Existing COMP artwork" : "Artist album cover") + " · Navidrome song match"
           : item.comp_match === "isrc" ? "Existing COMP artwork · ISRC, artist and title match"
           : item.comp_match === "recording" ? "Existing COMP artwork · Recording and artist match"

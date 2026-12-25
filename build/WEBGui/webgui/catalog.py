@@ -3226,7 +3226,7 @@ class Catalog:
             return artists, total
         keys = set()
         for item in artists:
-            keys.update(directory.owned.get(item["id"], ()))
+            keys.update(directory.album_credits.get(item["id"], ()))
             keys.update(directory.appearances.get(item["id"], ()))
         with closing(self._connect_artist_catalog()) as db:
             saved_art = self._saved_artist_art(db)
@@ -3241,7 +3241,7 @@ class Catalog:
         for item in artists:
             key = item["id"]
             appearances = directory.appearances.get(key, {})
-            albums = directory.owned.get(key, set()) | appearances.keys()
+            albums = directory.album_credits.get(key, set()) | appearances.keys()
             group = [indexed[k] for k in albums if k in indexed]
             for album in fallback.intersection(appearances):
                 paths = (str(directory.music / path) for path in appearances[album])

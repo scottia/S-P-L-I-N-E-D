@@ -24133,7 +24133,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             index: index as i32,
             title: SharedString::from(item.title.clone()),
             detail: SharedString::from(if item.kind == "artist-album-cover-title" {
-                "Artist Album cover · Artist and title match"
+                "Artist album cover · Review song match"
             } else if item.kind == "artist-album-cover" {
                 "Matched artist album cover"
             } else {

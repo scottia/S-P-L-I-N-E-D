@@ -2970,8 +2970,13 @@ async fn run_compilation_album(
             };
             Some((source.track_path, image, kind))
         }).collect::<Vec<CompilationExistingSource>>();
-        existing_sources.sort_by_key(|(_, _, kind)| *kind == "embedded-track");
+        // Connected sources already rank exact albums and verified fronts
+        // before alternate versions. Keep that order when rendering choices.
+        if !matched_by_song {
+            existing_sources.sort_by_key(|(_, _, kind)| *kind == "embedded-track");
+        }
         let local_match_found = !existing_sources.is_empty();
+        let related_only = only_related_covers(matched_by_song, &existing_sources);
         if let Some(path) = &embedded_artwork_path
             && distinct_compilation_artwork(path, album_cover_path.as_deref())
         {
@@ -3042,7 +3047,7 @@ async fn run_compilation_album(
         let mut lookup_pending = !pause_for_existing_artwork(
             &comp_policy,
             &existing_sources,
-            gui_events::musicbrainz_requested() || (!local_match_found && targeted_edit),
+            gui_events::musicbrainz_requested() || related_only || (!local_match_found && targeted_edit),
         );
         let mut authority = MusicBrainzSessionAuthority::from_track(track);
         authority.recording_mbid = recording_mbid.clone();
@@ -3901,6 +3906,11 @@ fn emit_musicbrainz_matches(
         },
         "items": items }),
     );
+}
+
+fn only_related_covers(matched_by_song: bool, sources: &[CompilationExistingSource]) -> bool {
+    matched_by_song && !sources.is_empty()
+        && sources.iter().all(|(_, _, kind)| *kind == "artist-album-cover-title")
 }
 
 fn pause_for_existing_artwork(
@@ -4925,6 +4935,17 @@ fn projected_range_class(short_side: u32, range: &Range) -> &'static str {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn related_covers_allow_remote_discovery_until_an_exact_source_exists() {
+        let mut covers = vec![(PathBuf::new(), PathBuf::new(), "artist-album-cover-title")];
+        assert!(only_related_covers(true, &covers));
+        assert!(!only_related_covers(false, &covers));
+        covers.push((PathBuf::new(), PathBuf::new(), "artist-album-cover"));
+        assert!(!only_related_covers(true, &covers));
+        covers[1].2 = "embedded-track";
+        assert!(!only_related_covers(true, &covers));
+    }
 
     #[test]
     fn explicit_comp_report_search_continues_after_existing_artwork_is_published() {

@@ -80,13 +80,12 @@ def song_title(title):
     return "".join(c for c in unicodedata.normalize("NFC", title).casefold() if c.isalnum())
 
 
-def song_key(title, credits, seconds):
+def song_key(title, credits):
     """Index only complete imported evidence. Never infer a credit from a display name."""
     title = song_title(title)
-    if (not title or not credits or not all(c.strip() for c in credits)
-            or type(seconds) not in (int, float) or not 0.5 <= seconds < 2**31):
+    if not title or not credits or not all(c.strip() for c in credits):
         return None
-    key = json.dumps([sorted(set(credits)), title, int(seconds + 0.5)],
+    key = json.dumps([sorted(set(credits)), title],
                      ensure_ascii=False, separators=(",", ":"))
     return key if len(key.encode()) < 2000 else None
 
@@ -126,7 +125,7 @@ def read_track(cfg, rel, imported=None, *, covers=None):
         credits = [c for c in record["credits"] if c.strip()]
         comp = comp or record["compilation"]
     participants = record.get("participants", {})
-    match = song_key(record["title"], record["credits"], participants.get("duration")) if imported is not None else None
+    match = song_key(record["title"], record["credits"]) if imported is not None else None
     return Track(rel, key, record["album"], record["artist"], record["title"],
                  mbid(record["recording"]), mbid(record["release_id"]), int(comp), cover,
                  record.get("track_id", ""), json.dumps(participants), match, credits)

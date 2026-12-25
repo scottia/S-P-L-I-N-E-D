@@ -78,9 +78,21 @@ def initialize(db, owner):
         db.execute(SCHEMA)
         db.execute("INSERT INTO installation VALUES (1, %s, 'webgui')", (owner,))
     assert_owner(db, owner)
-    if not db.execute("SELECT to_regclass('public.navidrome_song') AS id").fetchone()["id"]:
-        # Upgrade the two read-only matching views on existing v4 installations.
+    if not db.execute("SELECT to_regclass('public.navidrome_song_title') AS id").fetchone()["id"]:
+        # Upgrade either v4 import format once, in the same transaction as the
+        # index. Rebuild only derived keys, using the stored Navidrome credits.
+        from .library import song_key
         db.execute("ALTER TABLE public.tracks ADD COLUMN IF NOT EXISTS song_key TEXT")
+        db.execute("DROP INDEX IF EXISTS public.navidrome_song")
+        db.execute("CREATE TEMP TABLE title_keys(path text, value text) ON COMMIT DROP")
+        rows = db.execute("""SELECT t.path,t.title,array_agg(c.artist_id) AS credits
+            FROM public.tracks t JOIN public.credits c ON c.path=t.path
+            WHERE t.source_track<>'' GROUP BY t.path""")
+        with db.cursor().copy("COPY title_keys FROM STDIN") as copy:
+            for row in rows:
+                copy.write_row((row["path"], song_key(row["title"], row["credits"])))
+        db.execute("""UPDATE public.tracks t SET song_key=k.value FROM title_keys k
+            WHERE t.path=k.path AND t.song_key IS DISTINCT FROM k.value""")
         _, _, lookup = SCHEMA.partition("-- Navidrome song lookup")
         db.execute(lookup.replace("CREATE VIEW ", "CREATE OR REPLACE VIEW "))
 

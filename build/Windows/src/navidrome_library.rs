@@ -57,6 +57,8 @@ pub struct Directory {
     pub tracks: HashMap<String, BTreeMap<String, BTreeSet<String>>>,
     pub owners: HashMap<String, BTreeSet<String>>,
     pub mbids: BTreeMap<String, String>,
+    song_keys: HashMap<String, BTreeSet<String>>,
+    identities: HashMap<String, String>,
     pub version: String,
     source: Option<Source>,
 }
@@ -104,30 +106,89 @@ fn song_title(title: &str) -> String {
         .collect()
 }
 
+// Broaden only the review list. Keep version words for verification.
+fn review_title(title: &str) -> String {
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        if let Some((base, version)) = title
+            .trim_end()
+            .strip_suffix(close)
+            .and_then(|s| s.rsplit_once(open))
+            && !version.is_empty()
+            && !version.contains([open, close])
+        {
+            return song_title(base);
+        }
+    }
+    song_title(title)
+}
+
+#[test]
+fn review_titles_and_display_delimiters_are_not_artist_identity() {
+    assert_eq!(review_title("Title (Mix)"), song_title("Title?"));
+    assert_ne!(song_title("Title (Mix)"), song_title("Title?"));
+    for delimiter in [" // ", " • ", "; ", "\\\\"] {
+        assert_eq!(
+            credit_text(&format!("A/B{delimiter}Guest")),
+            ["a/b", "guest"]
+        );
+    }
+}
+
+fn credit_text(text: &str) -> Vec<String> {
+    text.replace("//", ";")
+        .split([';', '•', '\\'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
 /// Precompute once at import, never while browsing artists. Keep the original fields.
 pub(crate) fn index_song(data: &mut Value, title: &str, credits: &[String]) {
     let Some(meta) = data.as_object_mut() else {
         return;
     };
     meta.remove("song_key");
-    let Some(seconds) = meta.get("duration").and_then(Value::as_f64) else {
-        return;
-    };
     let title = song_title(title);
-    if !(0.5..2147483648.0).contains(&seconds)
-        || title.is_empty()
-        || credits.is_empty()
-        || credits.iter().any(|id| id.trim().is_empty())
-    {
+    if title.is_empty() || credits.is_empty() || credits.iter().any(|id| id.trim().is_empty()) {
         return;
     }
     let mut ids = credits.to_vec();
     ids.sort();
     ids.dedup();
-    let key = serde_json::json!([ids, title, seconds.round() as u32]).to_string();
+    let key = serde_json::json!([ids, title]).to_string();
     if key.len() < 2000 {
         meta.insert("song_key".into(), Value::String(key));
     }
+}
+
+/// Upgrade stored v4 links in place without reimporting the host export.
+pub(crate) fn rebuild_song_keys(db: &Connection) -> Result<()> {
+    let mut read = db.prepare(
+        "SELECT n.track_key, t.title, n.credits FROM navidrome_links n
+         JOIN tracks t ON t.track_key=n.track_key",
+    )?;
+    let rows = read
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut update = db.prepare(
+        "UPDATE navidrome_links SET participants=CASE WHEN ?1 IS NULL
+            THEN json_remove(participants,'$.song_key') ELSE json_set(participants,'$.song_key',?1) END
+         WHERE track_key=?2",
+    )?;
+    for (id, title, credits) in rows {
+        let credits: Vec<String> = serde_json::from_str(&credits)?;
+        let mut data = serde_json::json!({});
+        index_song(&mut data, &title, &credits);
+        update.execute(params![data["song_key"].as_str(), id])?;
+    }
+    Ok(())
 }
 
 struct Input {
@@ -176,6 +237,13 @@ impl Input {
                     .sort_names
                     .insert(label.clone(), sort_name.clone());
             }
+            // Use the server's existing artist identifier to match aliases only.
+            let mbid = artist.mbid.trim().to_ascii_lowercase();
+            if mbid != "00000000-0000-0000-0000-000000000000"
+                && crate::compilation::extract_mbids(&mbid).first() == Some(&mbid)
+            {
+                directory.identities.insert(id.clone(), mbid);
+            }
             labels.insert(id.clone(), label);
         }
         let mut tracks = Vec::new();
@@ -184,6 +252,13 @@ impl Input {
         for line in content[..split].split(|&b| b == b'\n') {
             let mut track: Track = serde_json::from_slice(line)?;
             index_song(&mut track.participants, &track.title, &track.credits);
+            if let Some(song) = track.participants["song_key"].as_str() {
+                directory
+                    .song_keys
+                    .entry(review_title(&track.title))
+                    .or_default()
+                    .insert(song.to_owned());
+            }
             let path = Path::new(&track.path);
             if track.track_id.is_empty()
                 || track.album_id.is_empty()
@@ -239,11 +314,15 @@ impl Input {
                     .entry(label.clone())
                     .or_default()
                     .insert(key.clone());
-                directory
-                    .owners
-                    .entry(label.clone())
-                    .or_default()
-                    .insert(key.clone());
+                // Keep every album credit searchable, but a guest in the
+                // albumartist list does not own the primary artist's album.
+                if id == owner {
+                    directory
+                        .owners
+                        .entry(label.clone())
+                        .or_default()
+                        .insert(key.clone());
+                }
             }
             for id in &track.credits {
                 let label = labels.get(id).ok_or("Unknown track credit")?;
@@ -540,20 +619,29 @@ pub fn snapshot(config: &Config, setup: &Setup) -> Result<MediaSnapshot> {
     )?)
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum SongMatch {
+    Album,
+    Collection,
+    Verified,
+    ExtraCredits,
+    Alternate,
+}
+
 struct SongSource {
+    kind: SongMatch,
     path: PathBuf,
     album_key: String,
     album_title: String,
     album_artist: String,
     release: String,
     group: String,
-    comp: bool,
     digest: String,
 }
 
 impl SongSource {
     fn verified_front(&self) -> bool {
-        self.comp
+        self.kind == SongMatch::Verified
             && self.digest.len() == 64
             && checked(&self.path).is_ok()
             && crate::embedded_artwork::embedded_front_sha256s(&self.path)
@@ -562,6 +650,7 @@ impl SongSource {
 }
 
 fn song_sources(
+    config: &Config,
     db: &Connection,
     mapper: &media_database::PathMapper,
     path: &str,
@@ -602,16 +691,34 @@ fn song_sources(
             || (!tagged.is_empty()
                 && !tagged.eq_ignore_ascii_case(id.as_deref().unwrap_or_default()))
             || (!expected.is_empty() && expected != artists)
-            || (expected.is_empty() && artist.to_lowercase() != track.artist.to_lowercase())
+            || (expected.is_empty() && credit_text(&artist) != credit_text(&track.artist))
         {
             return Ok(Some(Vec::new()));
         }
     }
+    let setup = connected(config).map_err(|e| e.to_string())?;
+    let directory = setup
+        .as_ref()
+        .and_then(|cfg| cached_directory(cfg, db).ok());
+    let identity = |id: &str| {
+        directory
+            .as_ref()
+            .and_then(|d| d.identities.get(id))
+            .cloned()
+            .unwrap_or_else(|| id.to_owned())
+    };
+    let (ids, title_key): (Vec<String>, String) =
+        serde_json::from_str(&key).map_err(|e| e.to_string())?;
+    let credits: HashSet<_> = ids.iter().map(|id| identity(id)).collect();
+    let keys = directory
+        .as_ref()
+        .and_then(|d| d.song_keys.get(&review_title(&title)))
+        .map_or_else(|| serde_json::json!([key]), |keys| serde_json::json!(keys));
     let mut stmt = db
         .prepare(
             "SELECT s.path, al.album_key, al.album_name, ar.artist_name,
                 src.release_id, coalesce(al.musicbrainz_releasegroupid,''), al.compilation,
-                coalesce(v.artwork_sha256,'')
+                coalesce(v.artwork_sha256,''), s.title, src.credits, al.artist_key
          FROM navidrome_links src
          JOIN tracks s ON s.track_key=src.track_key
          JOIN albums al ON al.album_key=s.album_key
@@ -620,26 +727,65 @@ fn song_sources(
            AND v.outcome IN ('embedded-existing','embedded-replaced')
            AND v.source_kind<>'operator-accepted-existing-artwork'
            AND (src.recording='' OR v.recording_mbid=src.recording COLLATE NOCASE)
-         WHERE json_extract(src.participants,'$.song_key')=?1 AND s.album_key<>?2
-           AND (al.compilation=0 OR length(v.artwork_sha256)=64)
+         WHERE json_extract(src.participants,'$.song_key') IN (SELECT value FROM json_each(?1))
+           AND s.album_key<>?2
          ORDER BY al.compilation, al.album_key, s.path",
         )
         .map_err(|e| e.to_string())?;
-    let mut rows = stmt.query(params![key, album]).map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query(params![keys.to_string(), album])
+        .map_err(|e| e.to_string())?;
     let mut sources = Vec::new();
     while let Some(row) = rows.next().map_err(|e| e.to_string())? {
         let text = |i: usize| row.get::<_, String>(i).map_err(|e| e.to_string());
+        let path = PathBuf::from(mapper.to_local(&text(0)?)?);
+        let release = text(4)?;
+        let compilation: bool = row.get(6).map_err(|e| e.to_string())?;
+        let digest = text(7)?;
+        let source = text(8)?;
+        let ids: Vec<String> = serde_json::from_str(&text(9)?).map_err(|e| e.to_string())?;
+        let artists: HashSet<_> = ids.iter().map(|id| identity(id)).collect();
+        let same_title = song_title(&source) == title_key;
+        let same_credits = credits == artists;
+        // A retrospective can be flagged as a compilation. Exclude curated
+        // folders and require the actual album owner among the song credits.
+        let collection = compilation
+            && !release.is_empty()
+            && artists.contains(&identity(&text(10)?))
+            && setup.as_ref().is_some_and(|s| {
+                s.comp_folder.as_os_str().is_empty()
+                    || !path.starts_with(s.music.join(&s.comp_folder))
+            });
+        let kind = if compilation && !collection {
+            if !same_title || !same_credits || digest.len() != 64 {
+                continue;
+            }
+            SongMatch::Verified
+        } else if same_title && same_credits {
+            if collection {
+                SongMatch::Collection
+            } else {
+                SongMatch::Album
+            }
+        } else if same_title && credits.is_subset(&artists) {
+            SongMatch::ExtraCredits
+        } else if same_credits && review_title(&source) == title_key {
+            SongMatch::Alternate
+        } else {
+            continue;
+        };
         sources.push(SongSource {
-            path: PathBuf::from(mapper.to_local(&text(0)?)?),
+            kind,
+            path,
             album_key: text(1)?,
             album_title: text(2)?,
             album_artist: text(3)?,
-            release: text(4)?,
+            release,
             group: text(5)?,
-            comp: row.get(6).map_err(|e| e.to_string())?,
-            digest: text(7)?,
+            digest,
         });
     }
+    sources.sort_by_key(|s| s.kind);
     Ok(Some(sources))
 }
 
@@ -649,16 +795,21 @@ pub fn corroborates(
 ) -> std::result::Result<bool, String> {
     let (db, mapper) = media_database::runtime_connection_and_mapper(config)?;
     let path = mapper.to_canonical(&track.path.to_string_lossy())?;
-    let sources = song_sources(&db, &mapper, &path, "", Some(track))?.unwrap_or_default();
-    let albums: HashSet<_> = sources
-        .iter()
-        .filter(|s| !s.comp)
-        .map(|s| &s.album_key)
-        .collect();
-    if !albums.is_empty() {
-        return Ok(albums.len() == 1);
+    let sources = song_sources(config, &db, &mapper, &path, "", Some(track))?.unwrap_or_default();
+    // Only the highest-priority exact source can establish the association.
+    if let Some(first) = sources.first()
+        && first.kind <= SongMatch::Collection
+    {
+        return Ok(sources
+            .iter()
+            .take_while(|s| s.kind == first.kind)
+            .all(|s| s.album_key == first.album_key));
     }
-    let digests: HashSet<_> = sources.iter().map(|s| &s.digest).collect();
+    let digests: HashSet<_> = sources
+        .iter()
+        .filter(|s| s.kind == SongMatch::Verified)
+        .map(|s| &s.digest)
+        .collect();
     Ok(digests.len() == 1 && sources.iter().any(SongSource::verified_front))
 }
 
@@ -678,7 +829,7 @@ pub(crate) fn review_covers(
 ) -> std::result::Result<(Vec<media_database::CompilationLocalArtwork>, bool), String> {
     let (db, mapper) = media_database::runtime_connection_and_mapper(config)?;
     let path = mapper.to_canonical(&target.to_string_lossy())?;
-    if let Some(sources) = song_sources(&db, &mapper, &path, recording, current)? {
+    if let Some(sources) = song_sources(config, &db, &mapper, &path, recording, current)? {
         let mut seen = HashSet::new();
         let mut found = Vec::new();
         for s in sources {
@@ -688,7 +839,7 @@ pub(crate) fn review_covers(
             if !s.path.is_file() || checked(&s.path).is_err() {
                 continue;
             }
-            let image = if s.comp {
+            let image = if s.kind == SongMatch::Verified {
                 if !s.verified_front() {
                     continue;
                 }
@@ -711,13 +862,13 @@ pub(crate) fn review_covers(
                 cover_format: String::new(),
                 cover_width: 0,
                 cover_height: 0,
-                recording_match: true,
-                curated_compilation: s.comp,
+                recording_match: s.kind <= SongMatch::Verified,
+                curated_compilation: s.kind == SongMatch::Verified,
             });
         }
         return Ok((found, true));
     }
-    // Imports predating duration still support the exact recording path.
+    // Incomplete title or artist evidence can still use exact recording matches.
     let mut stmt = db
         .prepare(
             "SELECT s.path,al.album_key,al.album_name,ar.artist_name,

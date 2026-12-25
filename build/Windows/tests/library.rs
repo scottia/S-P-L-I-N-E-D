@@ -284,7 +284,7 @@ fn navidrome_import_keeps_primary_and_ordered_guests() -> Result<()> {
             "album":"Same title", "recording":"aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",
             "release_id":"", "compilation":false, "credits":["A","Guest"],
             "participants":{"artist_id":"A","album_artist_id":"Owner",
-            "roles":{"artist":[{"id":"A"},{"id":"Guest"}],"albumartist":[{"id":"Owner"}]}}
+            "roles":{"artist":[{"id":"A"},{"id":"Guest"}],"albumartist":[{"id":"Owner"},{"id":"Guest"}]}}
         });
         rows.push_str(&format!("{row}\n"));
     }
@@ -321,6 +321,21 @@ fn navidrome_import_keeps_primary_and_ordered_guests() -> Result<()> {
     assert_eq!(directory.ids.len(), 1);
     assert_eq!(directory.ids["A"], "A");
     assert!(directory.albums["Guest"].contains("nd:house:1:comp"));
+    // A track's secondary album credit is still a guest on another artist's album.
+    assert!(
+        library
+            .catalog_artist_appearances("Guest")
+            .featured_album_keys
+            .contains("nd:house:1:record")
+    );
+    assert!(directory.owners["Owner"].contains("nd:house:1:record"));
+    assert!(!directory.owners.contains_key("Guest"));
+    assert!(
+        !library
+            .catalog_artist_appearances("Owner")
+            .featured_album_keys
+            .contains("nd:house:1:record")
+    );
     let target = music.join("Compilations/song.mp3");
     let local = splined_core::navidrome_library::local_covers(&config, &target, "")?;
     assert_eq!(local[0].cover_path, music.join("Album/cover.png"));
@@ -343,7 +358,8 @@ fn navidrome_comp_uses_song_evidence_and_verified_pictures() -> Result<()> {
         ("Album", "Title?", 296.2, "A"),
         ("First", "Title", 296.0, "A"),
         ("Second", "Title!", 296.0, "A"),
-        ("Edit", "Title", 285.0, "A"),
+        ("DifferentLength", "Title", 285.0, "A"),
+        ("Edit", "Title (Radio Edit)", 296.0, "A"),
         ("Other", "Title", 296.0, "B"),
         ("Live", "Title (live)", 296.0, "A"),
     ] {
@@ -354,13 +370,19 @@ fn navidrome_comp_uses_song_evidence_and_verified_pictures() -> Result<()> {
         bytes[9] += artist.len() as u8;
         bytes.splice(26..26, artist.iter().copied());
         fs::write(music.join(&path), bytes)?;
-        let row = serde_json::json!({
+        let mut row = serde_json::json!({
             "path":path, "album_id":id, "track_id":id, "artist":"Artist", "title":title,
             "album":id, "recording":if id=="Album" {"aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"} else {""},
             "release_id":"", "compilation":id!="Album", "credits":[credit],
             "participants":{"artist_id":credit,"album_artist_id":"Owner","duration":duration,
             "roles":{"artist":[{"id":credit}],"albumartist":[{"id":"Owner"}]}}
         });
+        if id == "First" {
+            row["participants"]
+                .as_object_mut()
+                .unwrap()
+                .remove("duration");
+        }
         rows.push_str(&format!("{row}\n"));
     }
     let cover = music.join("Album/cover.png");
@@ -373,7 +395,7 @@ fn navidrome_comp_uses_song_evidence_and_verified_pictures() -> Result<()> {
     cfg.navidrome = "house:1".into();
     cfg.navidrome_api = true;
     fs::write(store.config_file()?, toml::to_string(&cfg)?)?;
-    let footer = serde_json::json!({"scope":"house:1","count":6,
+    let footer = serde_json::json!({"scope":"house:1","count":7,
         "sha256":splined_core::review_storage::sha256_hex(rows.as_bytes()),
         "artists":{"A":{"name":"A","roles":["artist"]},"B":{"name":"B","roles":["artist"]},
             "Owner":{"name":"Owner","roles":["albumartist"]}}});
@@ -382,7 +404,7 @@ fn navidrome_comp_uses_song_evidence_and_verified_pictures() -> Result<()> {
         format!("{rows}{footer}\n"),
     )?;
     let mut db = open(&store, &cfg)?;
-    assert_eq!(refresh(&mut db, &cfg)?, 6);
+    assert_eq!(refresh(&mut db, &cfg)?, 7);
     let mut config = splined_core::config::Config::default();
     config.apply_storage(&splined_core::storage::Storage::new(store.root())?);
     config.library.music_library = music.to_string_lossy().into_owned();
@@ -391,11 +413,24 @@ fn navidrome_comp_uses_song_evidence_and_verified_pictures() -> Result<()> {
             .iter()
             .filter(|c| c.comp && !c.cover.is_empty())
             .count(),
-        2
+        3
     );
     let local =
         |id: &str| navidrome_library::local_covers(&config, &music.join(id).join("song.mp3"), "");
     assert_eq!(local("First")?[0].cover_path, cover);
+    assert_eq!(local("DifferentLength")?[0].cover_path, cover);
+    // Simulate both older imports. One had no key, the other used duration.
+    db.execute_batch(
+        "DROP INDEX idx_nav_song_title;
+        CREATE INDEX idx_nav_song ON navidrome_links(json_extract(participants,'$.song_key'));
+        UPDATE navidrome_links SET participants=json_remove(participants,'$.song_key');
+        UPDATE navidrome_links SET participants=json_set(participants,'$.song_key','old-key')
+        WHERE track_key='Album';",
+    )?;
+    drop(db);
+    let db = open(&store, &cfg)?;
+    assert_eq!(local("First")?[0].cover_path, cover);
+    assert_eq!(local("DifferentLength")?[0].cover_path, cover);
     for id in ["Edit", "Other", "Live"] {
         assert!(local(id)?.is_empty());
     }

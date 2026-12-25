@@ -4748,7 +4748,7 @@ pub(crate) fn open_workspace_database(path: &Path) -> Result<Connection, String>
                      AND name IN ('catalog_index_state','tracks','albums','compilation_track_artwork'))=4,
                     (SELECT count(*) FROM sqlite_schema WHERE type='table'
                      AND name IN ('installation','embed_jobs','navidrome_links'))=3
-                     AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='idx_nav_song')",
+                     AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='idx_nav_song_title')",
             [], |row| Ok((row.get(0)?, row.get(1)?)),
         ).map_err(db_error("verify Windows workspace"))?;
         if !catalog {
@@ -4791,6 +4791,12 @@ pub(crate) fn open_workspace_database(path: &Path) -> Result<Connection, String>
         // A v4 catalog already on disk keeps its published rows and generation.
         tx.execute_batch(include_str!("../defaults/workspace.sql"))
             .map_err(db_error("add Windows workspace tables"))?;
+        if current != 0 {
+            tx.execute_batch("DROP INDEX IF EXISTS idx_nav_song")
+                .map_err(db_error("retire duration lookup"))?;
+            crate::navidrome_library::rebuild_song_keys(&tx)
+                .map_err(|e| format!("Rebuild Navidrome title matches: {e}"))?;
+        }
         tx.commit().map_err(db_error("commit Windows workspace setup"))?;
     }
     Ok(connection)

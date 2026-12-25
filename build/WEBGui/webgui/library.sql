@@ -36,7 +36,7 @@ CREATE TABLE verified_art (
 CREATE INDEX recordings ON tracks(recording, compilation);
 
 -- Navidrome song lookup
-CREATE INDEX navidrome_song ON tracks(song_key);
+CREATE INDEX navidrome_song_title ON tracks(song_key);
 
 CREATE VIEW comp_albums AS
 SELECT dest.path AS target, src.album_key, src.album, src.cover, dest.recording

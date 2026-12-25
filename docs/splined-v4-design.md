@@ -118,13 +118,15 @@ In **Artist Art**, **Refresh Artist** asks Navidrome for the selected artist's c
 
 ### Local COMP matches in both clients
 
-After updating, refresh the WebGUI library and regenerate the Windows export using the updated adapter. Let Windows import the export. Existing v4 databases keep their saved decisions. Older imports without duration retain the recording ID lookup until refreshed.
+Existing v4 installations rebuild the local song lookup once from their saved Navidrome titles and credits. This preserves decisions and needs no fresh export or scan. Each client maintains its own index.
 
-During import each client indexes the complete set of Navidrome track artist IDs, the song title and its duration rounded to the nearest second. Matching ignores case and punctuation, keeps version words such as “live” or “remix” and leaves the imported title and ordered credits intact. Artist selection does no COMP matching or file verification.
+The primary Navidrome album artist owns the album. A guest credited on a song receives **Featured On** in their overview even if that song also lists them as a secondary album artist. Display separators do not determine ownership.
+
+Each client matches the complete set of Navidrome song artists and the song title. A shared artist ID supplied by Navidrome can connect alternate credits without combining their directory entries. Matching ignores case, punctuation and duration. It keeps version words such as “live” or “remix” and leaves the imported title and ordered credits intact. Artist selection does no COMP matching or file verification.
 
 **COMP Report** offers matching artist album covers first, then verified fronts from other compilations. **Save COMP** can recognize a single matching artist album even when recording IDs differ. If only previously verified COMP artwork is available, its saved digest must be unambiguous and still match the source file. The destination keeps its own artwork and IDs. Save checks its embedded front, dimensions and file stability independently. It records completion without embedding or changing tags.
 
-Multiple album choices remain separate. When local evidence is missing or conflicting, SPLINED can check recording credits or let you choose a release. **MusicBrainz** remains available for an explicit search.
+Multiple album choices remain separate. Artist albums take priority over single-artist retrospectives. An alternate version or additional guest credits can suggest a cover for review but cannot verify a song. If those are the only choices, the report also checks MusicBrainz and retains the suggestions if the service fails. **MusicBrainz** remains available for an explicit search.
 
 ### Windows
 

@@ -1043,7 +1043,9 @@ def _manual_emit_existing_artwork(
                 ),
                 "kind": kind,
                 "comp_match": row.get("comp_match", ""),
-                "album_ref": hashlib.sha256(identity.encode("utf-8")).hexdigest() if artist_album else "",
+                "related": row.get("related", ""),
+                "album_ref": hashlib.sha256(identity.encode("utf-8")).hexdigest()
+                             if artist_album and not row.get("related") else "",
                 "width": int(row.get("cover_width") or 0),
                 "height": int(row.get("cover_height") or 0),
                 "bytes": cover.stat().st_size,
@@ -1747,6 +1749,9 @@ def run_manual_compilation_album(
                     current_album_path=album.path,
                     release_mbid="",
                     include_artist_albums=True,
+                    # MusicBrainz focuses the selected artist. Navidrome must
+                    # compare the actual file's entire credit, including guests.
+                    original_track=track if not remote_search_requested else None,
                     album_tracks=state.setdefault("comp_local_album_tracks", {}),
                 )
                 discovery_existing_rows = _manual_emit_existing_artwork(
@@ -1756,11 +1761,14 @@ def run_manual_compilation_album(
                 )
                 comp_matches = sum(bool(row.get("comp_match")) for row in discovery_existing_rows)
                 local_match_found = comp_matches > 0 or any(
-                    row.get("kind", "").startswith("artist-album-cover") for row in discovery_existing_rows
+                    row.get("kind", "").startswith("artist-album-cover") and not row.get("related")
+                    for row in discovery_existing_rows
                 )
+                # Keep suggestions on screen while looking up a different version or credit.
+                related_only = not local_match_found and any(row.get("related") for row in discovery_existing_rows)
                 local_first = (
                     (musicbrainz_results_first or local_match_found) and not remote_search_requested
-                    and (target_track_paths is None or local_match_found)
+                    and not related_only and (target_track_paths is None or local_match_found)
                     and not discovery_results and bool(discovery_existing_rows)
                     and comp_report_policy()["existing_artwork"]["show_before_remote_search"]
                 )

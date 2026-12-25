@@ -209,16 +209,19 @@ class Installation(unittest.TestCase):
         self.assertEqual(tracks[0].song_key, tracks[1].song_key)
         self.assertEqual(set(metadata["artists"]), {"A", "Guest", "Owner"})
 
-    def test_song_evidence_requires_all_credits_title_and_duration(self):
-        key = library.song_key("What's Up?", ["a", "b"], 296.1)
+    def test_song_evidence_requires_all_credits_and_title(self):
+        key = library.song_key("What's Up?", ["a", "b"])
         self.assertTrue(key)
-        self.assertEqual(key, library.song_key("WHAT’S UP", ["b", "a"], 295.9))
-        for duration in (0, -1, True, None, "296", float("nan")):
-            self.assertIsNone(library.song_key("Title", ["a"], duration))
-        self.assertIsNone(library.song_key("Title", [], 296))
-        self.assertIsNone(library.song_key("?!", ["a"], 296))
-        self.assertNotEqual(key, library.song_key("What's Up", ["a"], 296))
-        self.assertNotEqual(key, library.song_key("What's Up (Live)", ["a", "b"], 296))
+        self.assertEqual(key, library.song_key("WHAT’S UP", ["b", "a"]))
+        self.assertIsNone(library.song_key("Title", []))
+        self.assertIsNone(library.song_key("?!", ["a"]))
+        self.assertNotEqual(key, library.song_key("What's Up", ["a"]))
+        self.assertNotEqual(key, library.song_key("What's Up (Live)", ["a", "b"]))
+
+    def test_credit_delimiters_do_not_split_single_slashes(self):
+        from webgui.navidrome_library import _credit_text
+        for separator in (" // ", " • ", "; ", "\\\\"):
+            self.assertEqual(_credit_text("A/B" + separator + "Guest"), ("a/b", "guest"))
 
     def test_projection(self):
         cfg = settings(self.store)
@@ -579,6 +582,9 @@ class Postgres(unittest.TestCase):
         app.state.context.navidrome_imports.refresh(manual=True)
         services = app.state.context.require()
         catalog = services.catalog
+        # Exercise ISRC fallback when the destination has no usable imported song key.
+        with database.connect(store) as db:
+            db.execute("UPDATE tracks SET song_key=NULL WHERE path=%s", (rows[1]["path"],))
         services.runtime.cfg["mode"] = "write"
         side = catalog.comp_thumbnail_side
         image = BytesIO()
@@ -813,7 +819,7 @@ class Postgres(unittest.TestCase):
         disposable_postgres(self, store)
         rows = navidrome_api(self, store)
         for row in rows:
-            row.update(duration=296.1, mbzRecordingID="")
+            row.update(mbzRecordingID="")
         path = music / rows[1]["path"]
         with TestClient(create_app(store, token=TOKEN, start_worker=False)) as client:
             enroll(client)
@@ -840,6 +846,132 @@ class Postgres(unittest.TestCase):
                 row = db.execute("SELECT * FROM splined_workspace.compilation_track_artwork").fetchone()
                 self.assertEqual(row["source_kind"], "navidrome-existing-artwork")
                 self.assertEqual((row["recording_mbid"],row["artist_mbid"]), ("",""))
+
+    def test_guest_album_credits_preserve_featured_banner(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store, rows = connected_categories(self, root)
+        disposable_postgres(self, store)
+        # One song on the host album also lists the guest in albumartist.
+        rows[0]["participants"]["albumartist"].append({"id": "Guest"})
+        rows[0]["albumArtistId"] = "A"
+        rows[0]["participants"]["albumartist"][0]["id"] = "A"
+        rows[0]["albumArtist"] = "Signal & Noise"
+        rows[1]["artistId"] = "Guest"
+        rows[1]["participants"]["artist"].reverse()
+        app = create_app(store, token=TOKEN, start_worker=False)
+        with TestClient(app) as client:
+            enroll(client)
+            imports = app.state.context.navidrome_imports
+            imports.refresh(manual=True)
+            for restored in (False, True):
+                if restored:
+                    self.assertTrue(imports.restore())
+                for artist, expected in (("Guest", True), ("A", False)):
+                    response = client.get("/api/artist/overview", params={"id": artist})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    card, = [a for a in response.json()["artist"]["albums"] if a["id"] == "nd:house:1:Record"]
+                    self.assertEqual(card["library_group"], "artist")
+                    self.assertEqual(card["featured"], expected)
+                self.assertIn("nd:house:1:Record", app.state.context.require().catalog.navidrome_directory.album_matches(
+                    lambda s: s == "Guest"))
+
+    def test_comp_review_restored_pre_duration_inventory(self):
+        from webgui.services import core, scan
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root/"v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        rows = navidrome_api(self, store)
+        rows[0].update(duration=329.98, mbzRecordingID="cccccccc-cccc-4ccc-accc-cccccccccccc",
+                       albumArtistId="A", mbzAlbumId="dddddddd-dddd-4ddd-addd-dddddddddddd")
+        rows[1].update(duration=330.06, compilation=True)
+        app = create_app(store, token=TOKEN, start_worker=False)
+        with TestClient(app) as client:
+            enroll(client)
+            service = app.state.context.require()
+            imports = app.state.context.navidrome_imports
+            imports.refresh(manual=True)
+            with database.connect(store) as db:
+                db.execute("""UPDATE tracks SET participants=(participants::jsonb - 'duration')::text,
+                           song_key=CASE WHEN compilation=1 THEN NULL ELSE 'duration-key' END""")
+                db.execute("ALTER INDEX navidrome_song_title RENAME TO navidrome_song")
+                database.initialize(db, settings(store)["installation"])
+            with patch.object(imports, "refresh", side_effect=AssertionError("reimport")):
+                self.assertTrue(imports.restore())
+                self.assertTrue(imports.restore())
+            path = music / rows[1]["path"]
+            track = core.read_track(path)
+            with patch.object(core, "compilation_resolve_interactive_identity",
+                              side_effect=AssertionError("unexpected MusicBrainz request")), \
+                    patch.object(scan, "_manual_choose_release", return_value=("exit-album", None, {})) as choose:
+                for _ in range(2):
+                    scan.run_manual_compilation_album(
+                        core.AlbumDir(path.parent, [path]), [track], http=Mock(), config_file=store.config_file,
+                        cfg={"mode": "read"}, sources=[], cache=root, format_order=[], summary=core.Summary(),
+                        api_queried=set(), unresolved_items=[], state={"mb_options": Mock()},
+                        target_track_paths={str(path)}, local_artwork_lookup=service._comp_local_artwork_rows,
+                        selected_artist_name="Artist", selected_artist_id=ARTIST, musicbrainz_results_first=True)
+                    self.assertTrue(choose.call_args.kwargs["local_first"])
+                    first = choose.call_args.kwargs["existing_rows"][0]
+                    self.assertEqual(first["comp_match"], "navidrome")
+                    self.assertEqual(Path(first["cover_path"]), music / "Record/cover.png")
+                self.assertEqual(choose.call_count, 2)
+
+    def test_related_covers_keep_musicbrainz_fallback(self):
+        from types import SimpleNamespace
+        from webgui.services import core, scan
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root/"v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        artists = [dict(id=k, name=k, roles=["artist"], musicBrainzId=ARTIST if k in ("A", "Alias") else "")
+                   for k in ("A", "Alias", "Guest", "Owner")]
+        rows = navidrome_api(self, store, artists=artists)
+        rows[0].update(compilation=True, albumArtistId="Alias", artistId="Alias",
+                       mbzAlbumId="dddddddd-dddd-4ddd-addd-dddddddddddd")
+        rows[0]["participants"]["artist"][0]["id"] = "Alias"
+        rows[0]["participants"]["albumartist"] = [{"id": "Alias"}]
+        rows[1].update(compilation=True)
+        path = music / rows[1]["path"]
+        track = core.read_track(path)
+        app = create_app(store, token=TOKEN, start_worker=False)
+        with TestClient(app) as client:
+            enroll(client)
+            service = app.state.context.require()
+            imports = app.state.context.navidrome_imports
+            imports.refresh(manual=True)
+            self.assertTrue(service._navidrome_comp_match(track))
+            for title, extra, reason, error in (
+                ("Song (Alternate)", False, "alternate version", "MusicBrainz returned HTTP 503"),
+                ("Song", True, "extra credits", ""),
+            ):
+                rows[0]["title"] = title
+                if extra:
+                    rows[0]["participants"]["artist"].append({"id": "Owner"})
+                imports.refresh(manual=True)
+                self.assertFalse(service._navidrome_comp_match(track))
+                response = SimpleNamespace(candidates=[] if error else [Mock()], error=error, warnings=[])
+                with patch.object(core, "emit_ui") as emit, \
+                        patch.object(core, "compilation_resolve_interactive_identity", return_value=response) as mb, \
+                        patch.object(scan, "_manual_choose_release", return_value=("exit-album", None, {})) as choose:
+                    scan.run_manual_compilation_album(
+                        core.AlbumDir(path.parent, [path]), [track], http=Mock(), config_file=store.config_file,
+                        cfg={"mode": "read"}, sources=[], cache=root, format_order=[], summary=core.Summary(),
+                        api_queried=set(), unresolved_items=[], state={"mb_options": Mock()},
+                        target_track_paths={str(path)}, local_artwork_lookup=service._comp_local_artwork_rows,
+                        selected_artist_name="Artist", selected_artist_id=ARTIST, musicbrainz_results_first=True)
+                mb.assert_called_once()
+                self.assertFalse(choose.call_args.kwargs["local_first"])
+                self.assertEqual(choose.call_args.args[0], response.candidates)
+                cover = choose.call_args.kwargs["existing_rows"][0]
+                self.assertEqual(cover["related"], reason)
+                self.assertFalse(cover["comp_match"])
+                shown = next(c.kwargs["items"][0] for c in emit.call_args_list
+                             if c.args[0] == "musicbrainz_existing" and c.kwargs["items"])
+                self.assertEqual(shown["related"], reason)
+                self.assertFalse(shown["album_ref"])
 
     def test_upgrade_song_lookup_preserves_existing_v4_rows(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -920,7 +1052,7 @@ class Postgres(unittest.TestCase):
             rows.pop()
             rows[0]["duration"] = 317
             refresh()
-            self.assertFalse(service._navidrome_comp_match(core.read_track(first)))
+            self.assertTrue(service._navidrome_comp_match(core.read_track(first)))
             rows[0]["duration"] = 296
             rows[0]["participants"]["artist"].pop()
             refresh()
@@ -938,7 +1070,7 @@ class Postgres(unittest.TestCase):
                 self.assertTrue(save(targets[0])["saved"])
                 self.assertEqual(existing(other)[0]["kind"], "artist-album-cover")
                 # Remove the album association. Only the verified first COMP remains.
-                rows[0]["duration"] = 317
+                rows[0]["title"] = "Unrelated"
                 refresh()
                 self.assertEqual(existing(other)[0]["comp_match"], "navidrome")
                 self.assertTrue(save(targets[1])["saved"])
@@ -970,10 +1102,10 @@ class Postgres(unittest.TestCase):
                 self.assertEqual([a["id"] for a in listing], ["A"])
                 self.assertIn("nd:house:1:Compilations", catalog.navidrome_directory.appearance("Guest")["album_keys"])
                 self.assertEqual(client.get("/tracks").json()[0]["album_key"], "nd:house:1:Record")
-            from types import SimpleNamespace
+            from webgui.services import core
             target = music / "Compilations/track.mp3"
             found = app.state.context.require()._comp_local_artwork_rows(store.config_file, {},
-                SimpleNamespace(path=target, recording_mbid=RECORDING),
+                core.read_track(target),
                 current_album_path=target.parent, include_artist_albums=True)
             self.assertEqual(found[0].get("kind"), "artist-album-cover")
             self.assertEqual(catalog.artist_comp_album_ids("A"), ["nd:house:1:Compilations"])
