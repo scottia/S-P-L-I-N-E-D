@@ -116,7 +116,15 @@ In **Artist Art**, **Refresh Artist** asks Navidrome for the selected artist's c
 
 **Edit Artist** shows the artist information and MusicBrainz link. Change the search name or paste an artist ID or link. **Save & Find Images** runs the search with those values. **Use library values** followed by **Save** restores the defaults. Search edits stay in this WebGUI installation and leave file tags, saved artwork and Navidrome identities intact.
 
-In **COMP Report**, **Existing COMP artwork** offers a verified front cover from another compilation before a release search. WebGUI checks the saved picture against the file and matches the full set of artist IDs. When recording IDs differ, both the ISRC and title must also match. **Use cover** previews the picture. Embedding verifies the destination track independently and may check its recording credits with MusicBrainz if local evidence is missing.
+### Local COMP matches in both clients
+
+After updating, refresh the WebGUI library and regenerate the Windows export using the updated adapter. Let Windows import the export. Existing v4 databases keep their saved decisions. Older imports without duration retain the recording ID lookup until refreshed.
+
+During import each client indexes the complete set of Navidrome track artist IDs, the song title and its duration rounded to the nearest second. Matching ignores case and punctuation, keeps version words such as “live” or “remix” and leaves the imported title and ordered credits intact. Artist selection does no COMP matching or file verification.
+
+**COMP Report** offers matching artist album covers first, then verified fronts from other compilations. **Save COMP** can recognize a single matching artist album even when recording IDs differ. If only previously verified COMP artwork is available, its saved digest must be unambiguous and still match the source file. The destination keeps its own artwork and IDs. Save checks its embedded front, dimensions and file stability independently. It records completion without embedding or changing tags.
+
+Multiple album choices remain separate. When local evidence is missing or conflicting, SPLINED can check recording credits or let you choose a release. **MusicBrainz** remains available for an explicit search.
 
 ### Windows
 
@@ -134,7 +142,7 @@ For a fresh standalone workspace leave `navidrome = ""` and `navidrome_api = fal
 
 - **Connected source.** Keep Navidrome album IDs scoped to the server and library. Use its track artists for matching and keep album ownership separate. The configured curated folder also marks compilations.
 - **Standalone.** Keep albums separate by folder. Read recording and artist IDs from the audio metadata. No service credentials are necessary.
-- **COMP.** Look across artist albums for the same recording with a shared credited artist. Offer matching editions separately. Start from the full local `cover.jpg`, `cover.jpeg`, `cover.png` or `cover.webp`. When the file is missing, a previously verified COMP front for that recording and source album can supply the exact picture after a digest and size check. Ambiguous editions require selection. Unresolved rows remain visible.
+- **Standalone COMP.** Look across artist albums for the same recording with a shared credited artist. Offer matching editions separately. Start from the full local `cover.jpg`, `cover.jpeg`, `cover.png` or `cover.webp`. When the file is missing, a previously verified COMP front for that recording and source album can supply the exact picture after a digest and size check. Ambiguous editions require selection. Unresolved rows remain visible.
 - **Write.** Prepare a square PNG from the chosen picture. Recheck the review and file, stage the change, verify audio and non-front metadata, replace the file and read back the approved picture. Each result belongs to that installation.
 
 ## Remaining work

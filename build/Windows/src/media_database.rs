@@ -3726,7 +3726,7 @@ pub fn completed_compilation_track_paths(
         else {
             continue;
         };
-        if source == "operator-accepted-existing-artwork" {
+        if matches!(source.as_str(), "operator-accepted-existing-artwork" | "navidrome-existing-artwork") {
             if embedded_front_sha256s(path).is_ok_and(|hashes| {
                 hashes.iter().any(|hash| hash.eq_ignore_ascii_case(saved_artwork_sha256))
             }) {
@@ -3951,11 +3951,23 @@ pub fn record_existing_compilation_artwork(
     identity: Option<(&str, &str)>,
     artwork: &[u8],
 ) -> Result<String, String> {
+    record_checked_compilation_artwork(config, album_key, album_path, track_path, identity, artwork, false)
+}
+
+pub fn record_checked_compilation_artwork(
+    config: &Config,
+    album_key: &str,
+    album_path: &Path,
+    track_path: &Path,
+    identity: Option<(&str, &str)>,
+    artwork: &[u8],
+    navidrome_match: bool,
+) -> Result<String, String> {
     let (recording, artist_mbids) = identity.unwrap_or(("", ""));
-    if identity.is_some() && (extract_mbids(recording).len() != 1 || extract_mbids(artist_mbids).is_empty()) {
+    if !navidrome_match && identity.is_some() && (extract_mbids(recording).len() != 1 || extract_mbids(artist_mbids).is_empty()) {
         return Err("Recording and Artist IDs could not be verified".into());
     }
-    let source = if identity.is_some() { "existing-embedded-artwork" } else { "operator-accepted-existing-artwork" };
+    let source = if navidrome_match { "navidrome-existing-artwork" } else if identity.is_some() { "existing-embedded-artwork" } else { "operator-accepted-existing-artwork" };
     let (mut connection, mapper) = runtime_connection_and_mapper(config)?;
     let track = mapper.to_canonical(&track_path.to_string_lossy())?;
     let album = mapper.to_canonical(&album_path.to_string_lossy())?;
@@ -4001,7 +4013,7 @@ pub fn verified_comp_recording_artists(config: &Config, recording: &str) -> Resu
     let mut statement = connection.prepare(
         "SELECT artist_mbid, artwork_sha256, '' FROM compilation_track_artwork \
          WHERE lower(recording_mbid)=?1 AND outcome IN ('embedded-existing','embedded-replaced') \
-           AND source_kind NOT IN ('operator-accepted-existing-artwork') \
+           AND source_kind NOT IN ('operator-accepted-existing-artwork','navidrome-existing-artwork') \
          UNION ALL SELECT coalesce(t.musicbrainz_artistid,''), '', a.musicbrainz_albumid \
            FROM tracks t JOIN albums a USING(album_key) \
            WHERE lower(t.musicbrainz_recordingid)=?1 AND coalesce(a.musicbrainz_albumid,'') <> ''",
@@ -4020,7 +4032,7 @@ pub fn saved_existing_comp_artwork_matches(config: &Config, path: &Path, digest:
     let path = mapper.to_canonical(&path.to_string_lossy())?;
     connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM compilation_track_artwork WHERE lower(track_path)=lower(?1) \
-           AND source_kind IN ('existing-embedded-artwork','operator-accepted-existing-artwork') \
+           AND source_kind IN ('existing-embedded-artwork','operator-accepted-existing-artwork','navidrome-existing-artwork') \
            AND outcome='embedded-existing' AND artwork_sha256=?2)",
         params![path, digest], |row| row.get(0),
     ).map_err(db_error("verify saved existing COMP artwork"))
@@ -4735,7 +4747,8 @@ pub(crate) fn open_workspace_database(path: &Path) -> Result<Connection, String>
             "SELECT (SELECT count(*) FROM sqlite_schema WHERE type='table'
                      AND name IN ('catalog_index_state','tracks','albums','compilation_track_artwork'))=4,
                     (SELECT count(*) FROM sqlite_schema WHERE type='table'
-                     AND name IN ('installation','embed_jobs','navidrome_links'))=3",
+                     AND name IN ('installation','embed_jobs','navidrome_links'))=3
+                     AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='idx_nav_song')",
             [], |row| Ok((row.get(0)?, row.get(1)?)),
         ).map_err(db_error("verify Windows workspace"))?;
         if !catalog {

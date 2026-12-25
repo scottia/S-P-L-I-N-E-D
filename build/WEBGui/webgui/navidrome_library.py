@@ -92,32 +92,99 @@ class Directory:
                                portrait=catalog.artist_thumbnail_url(key), projection_pending=False))
         return sorted(result, key=lambda row: (row["name"].casefold(), row["id"])), len(self.primary)
 
-    def local_covers(self, connection, target, recording, release):
+    def song_matches(self, connection, track):
+        """Look up this imported song, with artist albums before saved COMP fronts."""
+        from .backend.splined_compilation_authority_policy import _mbids
+        path = Path(track.path)
+        dest = connection.raw.execute(
+            "SELECT title, artist, recording, album_key, participants, song_key FROM public.tracks "
+            "WHERE path=%s AND compilation=1", (path.relative_to(self.music).as_posix(),)
+        ).fetchone()
+        if not dest:
+            return None
+        meta = json.loads(dest["participants"])
+        key = dest["song_key"]
+        if not key:
+            return None
+        # Check the target against its own import. A different source recording
+        # is fine, but never use another file's identity to bless a retagged one.
+        artist_ids = _mbids(meta.get("mbz_artist_id"))
+        current = _mbids(getattr(track, "artist_mbid", ""))
+        if (library.song_title(track.title or "") != library.song_title(dest["title"])
+                or (dest["recording"] and dest["recording"] != str(track.recording_mbid or "").lower())
+                or (artist_ids and artist_ids != current)
+                or (not artist_ids and str(track.artist or "").casefold() != dest["artist"].casefold())):
+            return []
+        return connection.raw.execute("""
+            SELECT s.*, a.artwork_sha256, a.release_mbid AS saved_release
+            FROM public.tracks s
+            LEFT JOIN splined_workspace.tracks t ON t.track_key=s.source_track
+            LEFT JOIN splined_workspace.compilation_track_artwork a
+              ON a.track_path=t.path AND a.outcome IN ('embedded-existing','embedded-replaced')
+              AND a.source_kind <> 'operator-accepted-existing-artwork'
+              AND (s.recording='' OR lower(a.recording_mbid)=s.recording)
+            WHERE s.song_key=%s AND s.album_key<>%s
+              AND (s.compilation=0 OR length(a.artwork_sha256)=64)
+            ORDER BY s.compilation, s.album_key, s.path
+        """, (key, dest["album_key"])).fetchall()
+
+    def corroborates(self, connection, track, read_front):
+        rows = self.song_matches(connection, track) or []
+        albums = {s["album_key"] for s in rows if not s["compilation"]}
+        if albums:
+            return len(albums) == 1
+        # COMP-only evidence must still be present and byte-for-byte verified.
+        if len({s["artwork_sha256"] for s in rows}) != 1:
+            return False
+        for s in rows:
+            try:
+                front = read_front(library.media({"music": self.music}, s["path"]), strict=True)
+                if front and sha256(front).hexdigest() == s["artwork_sha256"]:
+                    return True
+            except (ValueError, OSError):
+                continue
+        return False
+
+    def local_covers(self, connection, target, recording, release, *, matches=None):
         relative = target.relative_to(self.music).as_posix()
-        # Use the target ID relationship, even if the curated album has no
-        # release tag. Neither titles nor display separators establish a match.
-        matches = connection.raw.execute("""
-            SELECT DISTINCT ON (s.album_key) s.* FROM public.tracks d
-            JOIN public.tracks s ON s.recording=d.recording AND s.compilation=0
-            WHERE d.path=%s AND d.compilation=1 AND d.recording<>''
-              AND s.album_key<>d.album_key AND s.cover<>''
-              AND EXISTS (SELECT 1 FROM public.credits a JOIN public.credits b
-                ON a.artist_id=b.artist_id WHERE a.path=d.path AND b.path=s.path)
-            ORDER BY s.album_key,s.path""", (relative,))
-        results = []
+        by_song = matches is not None
+        if matches is None:
+            # Legacy imports without duration still have exact recording evidence.
+            matches = connection.raw.execute("""
+                SELECT DISTINCT ON (s.album_key) s.* FROM public.tracks d
+                JOIN public.tracks s ON s.recording=d.recording AND s.compilation=0
+                WHERE d.path=%s AND d.compilation=1 AND d.recording<>''
+                  AND s.album_key<>d.album_key AND s.cover<>''
+                  AND EXISTS (SELECT 1 FROM public.credits a JOIN public.credits b
+                    ON a.artist_id=b.artist_id WHERE a.path=d.path AND b.path=s.path)
+                ORDER BY s.album_key,s.path""", (relative,))
+            matches = [s for s in matches if not recording or s["recording"] == recording]
+        results, seen = [], set()
         for source in matches:
-            if (recording and source["recording"] != recording) or (
-                    release and source["release_id"] != release):
+            if source["album_key"] in seen:
                 continue
             path = library.media({"music": self.music}, source["path"])
-            cover = library.media({"music": self.music}, source["cover"])
-            if not path.is_file() or not cover.is_file() or path.parent != cover.parent:
+            if not path.is_file():
                 continue
+            if source["compilation"]:
+                if release and source["saved_release"] != release:
+                    continue
+                results.append(dict(track_path=str(path), track_title=source["title"],
+                    track_artist=source["artist"], album_path=str(path.parent), album_name=source["album"],
+                    album_artist=source["artist"], musicbrainz_albumid=source["saved_release"] or "",
+                    embedded_track=True, artwork_sha256=source["artwork_sha256"], comp_match="navidrome"))
+                continue
+            if not source["cover"] or (release and source["release_id"] != release):
+                continue
+            cover = library.media({"music": self.music}, source["cover"])
+            if not cover.is_file() or path.parent != cover.parent:
+                continue
+            seen.add(source["album_key"])
             results.append(dict(track_path=str(path), track_title=source["title"],
                 track_artist=source["artist"], album_path=str(path.parent), album_name=source["album"],
                 album_artist=json.loads(source["participants"]).get("album_artist") or source["artist"],
                 musicbrainz_albumid=source["release_id"], cover_path=str(cover),
-                embedded_track=False, kind="artist-album-cover"))
+                embedded_track=False, kind="artist-album-cover", comp_match="navidrome" if by_song else ""))
         return results
 
     def publish(self, db, tracks):

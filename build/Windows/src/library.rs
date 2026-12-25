@@ -195,6 +195,8 @@ fn relative(path: &Path, config: &Setup) -> Result<String> {
 
 #[derive(Deserialize)]
 struct Track {
+    #[serde(default)]
+    title: String,
     path: String,
     album_id: String,
     track_id: String,
@@ -276,7 +278,7 @@ pub(crate) fn stage_projection(
             validated = end.scope == setup.navidrome && end.count == count && count > 0;
             break;
         }
-        let t: Track = serde_json::from_str(&line)?;
+        let mut t: Track = serde_json::from_str(&line)?;
         let rel = Path::new(&t.path);
         if t.album_id.trim().is_empty()
             || t.track_id.trim().is_empty()
@@ -291,6 +293,7 @@ pub(crate) fn stage_projection(
         {
             return Err("Invalid Navidrome track identity or path".into());
         }
+        crate::navidrome_library::index_song(&mut t.participants, &t.title, &t.credits);
         let path = mapper.to_canonical(&setup.music.join(rel).to_string_lossy())?;
         add.execute(params![
             path,
@@ -360,6 +363,7 @@ pub struct Choice {
 struct Indexed {
     row: Choice,
     credits: Vec<String>,
+    song_key: Option<String>,
     source: String,
     digest: String,
 }
@@ -384,7 +388,7 @@ fn matches_for(db: &Connection, cfg: &Setup, selected: Option<&Choice>) -> Resul
                 t.artist_name,t.title, coalesce(nullif(n.recording,''), t.musicbrainz_recordingid,''),
                 coalesce(nullif(n.release_id,''), a.musicbrainz_albumid,''), a.compilation OR coalesce(n.compilation,0),
                 coalesce(t.musicbrainz_artistid,''), n.credits, coalesce(o.category,''),
-                coalesce(v.source_locator,''),coalesce(v.artwork_sha256,'')
+                coalesce(v.source_locator,''),coalesce(v.artwork_sha256,''), json_extract(n.participants,'$.song_key')
          FROM tracks t JOIN albums a USING(album_key)
          LEFT JOIN navidrome_links n ON n.track_key=t.track_key AND ?1<>'' AND substr(n.source_album,1,length(?1))=?1
          LEFT JOIN album_category_overrides o USING(album_key)
@@ -400,8 +404,12 @@ fn matches_for(db: &Connection, cfg: &Setup, selected: Option<&Choice>) -> Resul
     if let Some(c) = selected {
         // Recheck the selected recording before writing, without materializing the library.
         if c.comp {
-            sql.push_str(" AND coalesce(nullif(n.recording,''), t.musicbrainz_recordingid)=?2 COLLATE NOCASE");
+            sql.push_str(" AND (coalesce(nullif(n.recording,''), t.musicbrainz_recordingid)=?2 COLLATE NOCASE
+                OR json_extract(n.participants,'$.song_key')=(
+                    SELECT json_extract(d.participants,'$.song_key') FROM tracks x
+                    JOIN navidrome_links d ON d.track_key=x.track_key WHERE x.path=?3 COLLATE NOCASE))");
             args.push(c.recording.clone().into());
+            args.push(mapper.to_canonical(&media_path(cfg, Path::new(&c.target))?.to_string_lossy())?.into());
         } else {
             sql.push_str(" AND t.path=?2 COLLATE NOCASE");
             args.push(
@@ -415,6 +423,7 @@ fn matches_for(db: &Connection, cfg: &Setup, selected: Option<&Choice>) -> Resul
     let mut rows = stmt.query(rusqlite::params_from_iter(args))?;
     let mut tracks = Vec::new();
     let mut by_recording: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut by_song: HashMap<String, Vec<usize>> = HashMap::new();
     let mut covers = HashMap::new();
     while let Some(r) = rows.next()? {
         let target = local(r.get(0)?)?;
@@ -455,6 +464,10 @@ fn matches_for(db: &Connection, cfg: &Setup, selected: Option<&Choice>) -> Resul
                 })
                 .clone()
         };
+        let song_key: Option<String> = r.get(15)?;
+        if let Some(key) = &song_key {
+            by_song.entry(key.clone()).or_default().push(tracks.len());
+        }
         if !recording.is_empty() {
             by_recording
                 .entry(recording.clone())
@@ -481,6 +494,7 @@ fn matches_for(db: &Connection, cfg: &Setup, selected: Option<&Choice>) -> Resul
                 artists: artists.join(","),
             },
             credits,
+            song_key,
             source: r.get(13)?,
             digest: r.get(14)?,
         });
@@ -496,14 +510,14 @@ fn matches_for(db: &Connection, cfg: &Setup, selected: Option<&Choice>) -> Resul
             continue;
         }
         let start = result.len();
-        let group = by_recording
-            .get(&t.recording)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+        let mut group = dest.song_key.as_ref().and_then(|k| by_song.get(k)).cloned().unwrap_or_default();
+        if let Some(indices) = by_recording.get(&t.recording) {
+            group.extend(indices.iter().copied().filter(|&i| dest.song_key.is_none() || tracks[i].song_key.is_none()));
+        }
         for src in group
             .iter()
             .map(|&i| &tracks[i])
-            .filter(|s| !s.row.comp && dest.shares_credit(s))
+            .filter(|s| !s.row.comp && s.row.album_key != t.album_key && dest.shares_credit(s))
         {
             let mut choice = t.clone();
             choice.album_key.clone_from(&src.row.album_key);

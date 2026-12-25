@@ -68,7 +68,7 @@ use splined_core::media_database::{
     embed_compilation_report_artwork, fallback_tracks_from_folder, load_artist_art_profile, load_unknown_artist_biography,
     media_snapshot, media_snapshot_for_setup_with_progress,
     record_album_outcome, record_album_outcome_from_runtime,
-    record_existing_compilation_artwork, restore_unknown_artist_biography,
+    restore_unknown_artist_biography,
     save_album_category_override, save_artist_art_identity,
     save_unknown_artist_biography, verified_comp_recording_artists,
 };
@@ -24115,12 +24115,12 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_musicbrainz_existing_detail(SharedString::from(
         if state.musicbrainz_existing_artwork_kind == "artist-album-cover" {
             format!(
-                "{} · Artist Album cover · Recording + Artist IDs",
+                "{} · Matched artist album cover",
                 state.musicbrainz_existing_artwork_title
             )
         } else {
             format!(
-                "{} · Verified embedded cover · Recording + Artist IDs",
+                "{} · Embedded front artwork",
                 state.musicbrainz_existing_artwork_title
             )
         },
@@ -24135,7 +24135,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             detail: SharedString::from(if item.kind == "artist-album-cover-title" {
                 "Artist Album cover · Artist and title match"
             } else if item.kind == "artist-album-cover" {
-                "Artist Album cover · Recording + Artist IDs"
+                "Matched artist album cover"
             } else {
                 "Embedded front artwork"
             }),
@@ -28651,6 +28651,8 @@ fn save_existing_comp_report_artwork(
             let library = fs::canonicalize(&config.library.music_library).map_err(|error| error.to_string())?;
             let side = config.output.embedded_thumbnail_size;
             let operator_override = config.output.skip_save_comp_identity_verification;
+            let connected = !operator_override && splined_core::navidrome_library::connected(&config)
+                .map_err(|e| e.to_string())?.is_some();
             let fingerprint = |path: &Path| -> Result<(u64, u128), String> {
                 let info = fs::metadata(path).map_err(|error| error.to_string())?;
                 let modified = info.modified().ok()
@@ -28671,33 +28673,43 @@ fn save_existing_comp_report_artwork(
                         return Err("Artwork changed. Reopen the report to check it again".into());
                     }
                     let artwork = front_artwork_at_size(&path, side, !operator_override)?;
+                    let mut navidrome_match = false;
                     let identity = if operator_override {
                         None
                     } else {
-                        let track = splined_core::scan_tags::read_local_track_evidence(&path)?;
+                        let mut track = splined_core::scan_tags::read_local_track_evidence(&path)?;
+                        // The catalog uses the configured drive spelling, not the OS verbatim path.
+                        track.path.clone_from(&target.path);
                         let (recording, artists) = splined_core::compilation::track_authority(&track);
-                        let recording = recording.filter(|_| !artists.is_empty())
-                            .ok_or("Recording and Artist IDs could not be verified")?;
-                        let saved = saved_identities.entry(recording.clone()).or_insert_with(|| {
-                            verified_comp_recording_artists(&config, &recording).unwrap_or_default()
-                        });
-                        if !saved.contains(&artists) {
-                            let credits = recording_credits.entry(recording.clone()).or_insert_with(|| {
-                                client.get_or_insert_with(|| MusicBrainzClient::new(&options)).as_ref().ok()
-                                    .and_then(|client| runtime.block_on(client.lookup_recording_artist_ids(&recording)).ok())
-                                    .unwrap_or_default()
+                        navidrome_match = connected && splined_core::navidrome_library::corroborates(&config, &track)?;
+                        if navidrome_match {
+                            Some((recording.unwrap_or_default(), artists.join(",")))
+                        } else {
+                            let recording = recording.filter(|_| !artists.is_empty())
+                                .ok_or("Recording and Artist IDs could not be verified")?;
+                            let saved = saved_identities.entry(recording.clone()).or_insert_with(|| {
+                                verified_comp_recording_artists(&config, &recording).unwrap_or_default()
                             });
-                            if !artists.iter().all(|artist| credits.contains(artist)) {
-                                return Err("Recording and Artist IDs could not be verified".into());
+                            if !saved.contains(&artists) {
+                                let credits = recording_credits.entry(recording.clone()).or_insert_with(|| {
+                                    client.get_or_insert_with(|| MusicBrainzClient::new(&options)).as_ref().ok()
+                                        .and_then(|client| runtime.block_on(client.lookup_recording_artist_ids(&recording)).ok())
+                                        .unwrap_or_default()
+                                });
+                                if !artists.iter().all(|artist| credits.contains(artist)) {
+                                    return Err("Recording and Artist IDs could not be verified".into());
+                                }
                             }
+                            Some((recording, artists.join(",")))
                         }
-                        Some((recording, artists.join(",")))
                     };
                     if fingerprint(&path)? != expected || fs::canonicalize(&target.path).ok().as_ref() != Some(&path) {
                         return Err("Track changed. Reopen the report to check it again".into());
                     }
-                    record_existing_compilation_artwork(&config, &target.album_key, &target.album_path,
-                        &target.path, identity.as_ref().map(|(recording, artists)| (recording.as_str(), artists.as_str())), &artwork)
+                    splined_core::media_database::record_checked_compilation_artwork(
+                        &config, &target.album_key, &target.album_path, &target.path,
+                        identity.as_ref().map(|(recording, artists)| (recording.as_str(), artists.as_str())),
+                        &artwork, navidrome_match)
                 })();
                 match verify {
                     Ok(digest) => saved.push((target, digest)),

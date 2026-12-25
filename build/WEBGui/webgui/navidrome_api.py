@@ -119,7 +119,7 @@ def song_record(row):
     participants = dict(roles=roles, artist_id=row["artistId"], album_artist_id=row["albumArtistId"],
                         album_artist=row.get("albumArtist", ""), disc=row.get("discNumber", 0),
                         track=row.get("trackNumber", 0), date=row.get("date") or row.get("year"),
-                        genre=row.get("genre", ""), size=row.get("size", 0),
+                        genre=row.get("genre", ""), size=row.get("size", 0), duration=row.get("duration"),
                         mbz_artist_id=row.get("mbzArtistId", ""), mbz_album_artist_id=row.get("mbzAlbumArtistId", ""),
                         mbz_release_group_id=row.get("mbzReleaseGroupId", ""),
                         mbz_release_track_id=row.get("mbzReleaseTrackId", ""))

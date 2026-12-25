@@ -78,6 +78,11 @@ def initialize(db, owner):
         db.execute(SCHEMA)
         db.execute("INSERT INTO installation VALUES (1, %s, 'webgui')", (owner,))
     assert_owner(db, owner)
+    if not db.execute("SELECT to_regclass('public.navidrome_song') AS id").fetchone()["id"]:
+        # Upgrade the two read-only matching views on existing v4 installations.
+        db.execute("ALTER TABLE public.tracks ADD COLUMN IF NOT EXISTS song_key TEXT")
+        _, _, lookup = SCHEMA.partition("-- Navidrome song lookup")
+        db.execute(lookup.replace("CREATE VIEW ", "CREATE OR REPLACE VIEW "))
 
 
 def assert_owner(db, owner):

@@ -16,7 +16,7 @@ import tempfile
 OPTIONAL_FIELDS = (
     "album_artist", "date", "original_date", "release_date", "genre",
     "mbz_artist_id", "mbz_album_artist_id", "mbz_release_group_id",
-    "mbz_release_track_id", "has_cover_art", "album_artist_id", "artist_id", "size",
+    "mbz_release_track_id", "has_cover_art", "album_artist_id", "artist_id", "size", "duration",
 )
 
 

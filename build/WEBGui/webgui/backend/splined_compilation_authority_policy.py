@@ -367,7 +367,10 @@ def local_artwork_rows(
     seen = {item["track_path"].casefold() for item in found}
     try:
         if include_artist_albums and (directory := getattr(catalog, "navidrome_directory", None)):
-            found[:0] = directory.local_covers(connection, current_track, recording, linked_release)
+            matches = directory.song_matches(connection, track)
+            found[:0] = directory.local_covers(connection, current_track, recording, linked_release, matches=matches)
+            if matches is not None:
+                return found
         elif include_artist_albums:
             library = cfg.get("library", {})
             curated_root = library.get("curated_compilations_path")

@@ -15,7 +15,8 @@ CREATE TABLE tracks (
     compilation INTEGER NOT NULL CHECK (compilation IN (0,1)),
     cover TEXT NOT NULL,
     source_track TEXT NOT NULL,
-    participants TEXT NOT NULL
+    participants TEXT NOT NULL,
+    song_key TEXT
 );
 CREATE TABLE credits (
     path TEXT NOT NULL REFERENCES tracks(path) ON DELETE CASCADE,
@@ -34,11 +35,20 @@ CREATE TABLE verified_art (
 
 CREATE INDEX recordings ON tracks(recording, compilation);
 
+-- Navidrome song lookup
+CREATE INDEX navidrome_song ON tracks(song_key);
+
 CREATE VIEW comp_albums AS
-SELECT DISTINCT dest.path AS target, src.album_key, src.album, src.cover, dest.recording
+SELECT dest.path AS target, src.album_key, src.album, src.cover, dest.recording
+FROM tracks dest JOIN tracks src
+  ON src.song_key=dest.song_key
+WHERE dest.compilation = 1 AND src.compilation = 0 AND src.album_key <> dest.album_key
+UNION
+SELECT dest.path AS target, src.album_key, src.album, src.cover, dest.recording
 FROM tracks dest JOIN tracks src
   ON src.recording = dest.recording AND src.compilation = 0
 WHERE dest.compilation = 1 AND dest.recording <> ''
+  AND (src.song_key IS NULL OR dest.song_key IS NULL)
   AND EXISTS (
     SELECT 1 FROM credits d JOIN credits s ON d.artist_id = s.artist_id
     WHERE d.path = dest.path AND s.path = src.path AND d.artist_id <> ''
@@ -54,9 +64,13 @@ UNION ALL
 -- supply a missing picture. Recheck its bytes before displaying or embedding.
 SELECT DISTINCT a.target, a.album_key, a.album, v.path, v.picture_digest
 FROM comp_albums a
-JOIN verified_art v ON v.recording=a.recording AND v.source_album=a.album_key
+JOIN verified_art v ON v.source_album=a.album_key
 JOIN tracks t ON t.path=v.path AND t.recording=v.recording
+JOIN tracks d ON d.path=a.target
 WHERE a.cover='' AND t.compilation=1 AND t.path<>a.target
+  AND (CASE WHEN t.song_key IS NOT NULL AND d.song_key IS NOT NULL
+    THEN t.song_key=d.song_key
+    ELSE a.recording<>'' AND t.recording=a.recording END)
   AND EXISTS (
     SELECT 1 FROM credits d JOIN credits s ON d.artist_id=s.artist_id
     WHERE d.path=a.target AND s.path=t.path

@@ -50,6 +50,7 @@ class Track:
     cover: str
     source_track: str
     participants: str
+    song_key: str | None
     credits: list[str]
 
     def row(self):
@@ -71,6 +72,23 @@ def metadata(path):
                 title=str(tags.get("TIT2", "")), recording=recording,
                 release_id=fields.get("musicbrainz album id", [""])[0],
                 credits=fields.get("musicbrainz artist id", []))
+
+
+def song_title(title):
+    # Preserve version words (live, remix, etc.) and accents.
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFC", title).casefold() if c.isalnum())
+
+
+def song_key(title, credits, seconds):
+    """Index only complete imported evidence. Never infer a credit from a display name."""
+    title = song_title(title)
+    if (not title or not credits or not all(c.strip() for c in credits)
+            or type(seconds) not in (int, float) or not 0.5 <= seconds < 2**31):
+        return None
+    key = json.dumps([sorted(set(credits)), title, int(seconds + 0.5)],
+                     ensure_ascii=False, separators=(",", ":"))
+    return key if len(key.encode()) < 2000 else None
 
 
 def read_track(cfg, rel, imported=None, *, covers=None):
@@ -107,9 +125,11 @@ def read_track(cfg, rel, imported=None, *, covers=None):
         key = f'nd:{cfg["navidrome"]}:{record["album_id"]}'
         credits = [c for c in record["credits"] if c.strip()]
         comp = comp or record["compilation"]
+    participants = record.get("participants", {})
+    match = song_key(record["title"], record["credits"], participants.get("duration")) if imported is not None else None
     return Track(rel, key, record["album"], record["artist"], record["title"],
                  mbid(record["recording"]), mbid(record["release_id"]), int(comp), cover,
-                 record.get("track_id", ""), json.dumps(record.get("participants", {})), credits)
+                 record.get("track_id", ""), json.dumps(participants), match, credits)
 
 
 def index(storage, cfg, *, projection=None):

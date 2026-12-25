@@ -2034,7 +2034,8 @@ def run_manual_compilation_album(
                             and authority["recording_id"] == recording_ids[0]
                             and authority["artist_id"] in artist_ids
                         )
-                        if original_ids and selected_local_row.get("kind") == "artist-album-cover":
+                        if original_ids and (selected_local_row.get("kind") == "artist-album-cover"
+                                             or selected_local_row.get("comp_match") == "navidrome"):
                             authority_completion_validated = True
                         # Reuse the finished image independently of the destination
                         # Recording ID. Check the destination just as Save COMP does.

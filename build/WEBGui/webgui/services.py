@@ -3039,10 +3039,19 @@ class Services:
             ) from error
         return True
 
+    def _navidrome_comp_match(self, track):
+        directory = getattr(self.catalog, "navidrome_directory", None)
+        if directory is None:
+            return False
+        with closing(self.catalog.connect()) as db:
+            return directory.corroborates(db, track, embedded_track_artwork_bytes)
+
     def _comp_track_authority_validated(self, path):
         """Validate the file's current Recording/Artist relationship."""
         try:
             track = core.read_track(Path(path))
+            if self._navidrome_comp_match(track):
+                return True
             options = core.compilation_credential_options(
                 self.runtime.config_file, self.runtime.cfg
             )
@@ -3066,7 +3075,8 @@ class Services:
         )
 
     def _record_comp_track_artwork(
-        self, row, record, body, outcome, *, authority_validated, existing_only=False, operator_accepted=False
+        self, row, record, body, outcome, *, authority_validated, existing_only=False, operator_accepted=False,
+        navidrome_match=False
     ):
         now = tags.utc_now()
         track_path = str(record["path"])
@@ -3076,7 +3086,7 @@ class Services:
             recording = core.valid_mbid(str(record.get("musicbrainz_recordingid") or ""))
             artists = sorted(compilation._mbids(record.get("musicbrainz_artistid") or ""))
         authoritative = bool(recording and artists)
-        recorded = authoritative or (existing_only and operator_accepted)
+        recorded = authoritative or (existing_only and (operator_accepted or navidrome_match))
         if existing_only and not recorded:
             return False
         with closing(self.runtime.database.connect()) as db, db:
@@ -3104,8 +3114,9 @@ class Services:
                     "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(track_path) " + conflict,
                     (
                         track_path,
-                        recording if authoritative else "",
-                        "; ".join(artists) if authoritative else "",
+                        (recording or "") if authoritative or navidrome_match else "",
+                        "; ".join(artists) if authoritative or navidrome_match else "",
+                        "navidrome-existing-artwork" if navidrome_match else
                         "operator-accepted-existing-artwork" if operator_accepted else (
                             "existing-embedded-artwork" if existing_only else "webgui-selected-artwork"
                         ),
@@ -3173,7 +3184,7 @@ class Services:
                     rows = db.execute(
                         "SELECT artist_mbid, artwork_sha256, '' AS release_mbid FROM compilation_track_artwork "
                         "WHERE lower(recording_mbid)=? AND outcome IN ('embedded-existing','embedded-replaced') "
-                        "AND source_kind NOT IN ('operator-accepted-existing-artwork') "
+                        "AND source_kind NOT IN ('operator-accepted-existing-artwork','navidrome-existing-artwork') "
                         "UNION ALL SELECT t.musicbrainz_artistid, '', a.musicbrainz_albumid "
                         "FROM tracks t JOIN albums a USING(album_key) WHERE lower(t.musicbrainz_recordingid)=? "
                         "AND coalesce(a.musicbrainz_albumid,'') <> ''",
@@ -3244,6 +3255,7 @@ class Services:
         self.audit("save-existing-comp-artwork", artist_id or "COMP report", {
             "saved": sum(result["saved"] for result in results),
             "skipped": sum(not result["saved"] for result in results),
+            "reasons": [result["reason"] for result in results if not result["saved"]],
         })
         return results
 
@@ -3264,11 +3276,13 @@ class Services:
             if not operator_override:
                 image.load()
         evidence = record
+        navidrome_match = False
         if not operator_override:
             track = core.read_track(path)
             recording = core.valid_mbid(str(track.recording_mbid or ""))
             artists = compilation._mbids(track.artist_mbid or "")
-            if not recording or not artists or not verified_identity(recording, artists):
+            navidrome_match = self._navidrome_comp_match(track)
+            if not navidrome_match and (not recording or not artists or not verified_identity(recording, artists)):
                 return "Recording and Artist IDs could not be verified"
             evidence = {**record, "musicbrainz_recordingid": recording, "musicbrainz_artistid": "; ".join(sorted(artists))}
         after = path.stat()
@@ -3276,7 +3290,7 @@ class Services:
             return "Track changed. Reopen the report to check it again"
         if not self._record_comp_track_artwork(
             album, evidence, artwork, "embedded-existing", authority_validated=not operator_override,
-            existing_only=True, operator_accepted=operator_override,
+            existing_only=True, operator_accepted=operator_override, navidrome_match=navidrome_match,
         ):
             return "Another operation recorded or changed this track"
         return ""

@@ -94,6 +94,42 @@ struct Track {
     release_id: String,
 }
 
+fn song_title(title: &str) -> String {
+    use unicode_casefold::UnicodeCaseFold;
+    use unicode_normalization::UnicodeNormalization;
+    title
+        .nfc()
+        .case_fold()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+/// Precompute once at import, never while browsing artists. Keep the original fields.
+pub(crate) fn index_song(data: &mut Value, title: &str, credits: &[String]) {
+    let Some(meta) = data.as_object_mut() else {
+        return;
+    };
+    meta.remove("song_key");
+    let Some(seconds) = meta.get("duration").and_then(Value::as_f64) else {
+        return;
+    };
+    let title = song_title(title);
+    if !(0.5..2147483648.0).contains(&seconds)
+        || title.is_empty()
+        || credits.is_empty()
+        || credits.iter().any(|id| id.trim().is_empty())
+    {
+        return;
+    }
+    let mut ids = credits.to_vec();
+    ids.sort();
+    ids.dedup();
+    let key = serde_json::json!([ids, title, seconds.round() as u32]).to_string();
+    if key.len() < 2000 {
+        meta.insert("song_key".into(), Value::String(key));
+    }
+}
+
 struct Input {
     tracks: Vec<Track>,
     end: End,
@@ -136,7 +172,9 @@ impl Input {
                 return Err("Missing Navidrome roles".into());
             }
             if let Some(sort_name) = &artist.sort_name {
-                directory.sort_names.insert(label.clone(), sort_name.clone());
+                directory
+                    .sort_names
+                    .insert(label.clone(), sort_name.clone());
             }
             labels.insert(id.clone(), label);
         }
@@ -144,7 +182,8 @@ impl Input {
         let mut paths = HashSet::new();
         let mut ids = HashSet::new();
         for line in content[..split].split(|&b| b == b'\n') {
-            let track: Track = serde_json::from_slice(line)?;
+            let mut track: Track = serde_json::from_slice(line)?;
+            index_song(&mut track.participants, &track.title, &track.credits);
             let path = Path::new(&track.path);
             if track.track_id.is_empty()
                 || track.album_id.is_empty()
@@ -230,7 +269,11 @@ impl Input {
         // scanning the whole artist directory for every result.
         for (name, keys) in &directory.albums {
             for key in keys {
-                directory.album_artists.entry(key.clone()).or_default().push(name.clone());
+                directory
+                    .album_artists
+                    .entry(key.clone())
+                    .or_default()
+                    .push(name.clone());
             }
         }
         Ok(Self {
@@ -387,7 +430,9 @@ impl Input {
                     key,
                     t.recording,
                     t.release_id,
-                    t.compilation,
+                    t.compilation
+                        || (!cfg.comp_folder.as_os_str().is_empty()
+                            && Path::new(&t.path).starts_with(&cfg.comp_folder)),
                     serde_json::to_string(&t.credits)?,
                     t.participants.to_string()
                 ])?;
@@ -495,15 +540,184 @@ pub fn snapshot(config: &Config, setup: &Setup) -> Result<MediaSnapshot> {
     )?)
 }
 
-/// Resolve local pictures only through the selected recording and a common
-/// Navidrome track artist. A compilation need not have a release tag.
+struct SongSource {
+    path: PathBuf,
+    album_key: String,
+    album_title: String,
+    album_artist: String,
+    release: String,
+    group: String,
+    comp: bool,
+    digest: String,
+}
+
+impl SongSource {
+    fn verified_front(&self) -> bool {
+        self.comp
+            && self.digest.len() == 64
+            && checked(&self.path).is_ok()
+            && crate::embedded_artwork::embedded_front_sha256s(&self.path)
+                .is_ok_and(|hashes| hashes == [self.digest.clone()])
+    }
+}
+
+fn song_sources(
+    db: &Connection,
+    mapper: &media_database::PathMapper,
+    path: &str,
+    recording: &str,
+    current: Option<&crate::scan_musicbrainz::LocalTrackEvidence>,
+) -> std::result::Result<Option<Vec<SongSource>>, String> {
+    let dest = db
+        .query_row(
+            "SELECT json_extract(n.participants,'$.song_key'), n.recording, t.album_key,
+                t.title,t.artist_name,coalesce(t.musicbrainz_artistid,'')
+         FROM tracks t JOIN navidrome_links n ON n.track_key=t.track_key
+         JOIN albums a ON a.album_key=t.album_key AND a.compilation=1
+         WHERE t.path=?1 COLLATE NOCASE",
+            [path],
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((Some(key), tagged, album, title, artist, mbids)) = dest else {
+        return Ok(None);
+    };
+    if !recording.is_empty() && !tagged.is_empty() && !recording.eq_ignore_ascii_case(&tagged) {
+        return Ok(Some(Vec::new()));
+    }
+    if let Some(track) = current {
+        let (id, artists) = crate::compilation::track_authority(track);
+        let expected = crate::compilation::extract_mbids(&mbids);
+        if song_title(&track.title) != song_title(&title)
+            || (!tagged.is_empty()
+                && !tagged.eq_ignore_ascii_case(id.as_deref().unwrap_or_default()))
+            || (!expected.is_empty() && expected != artists)
+            || (expected.is_empty() && artist.to_lowercase() != track.artist.to_lowercase())
+        {
+            return Ok(Some(Vec::new()));
+        }
+    }
+    let mut stmt = db
+        .prepare(
+            "SELECT s.path, al.album_key, al.album_name, ar.artist_name,
+                src.release_id, coalesce(al.musicbrainz_releasegroupid,''), al.compilation,
+                coalesce(v.artwork_sha256,'')
+         FROM navidrome_links src
+         JOIN tracks s ON s.track_key=src.track_key
+         JOIN albums al ON al.album_key=s.album_key
+         JOIN artists ar ON ar.artist_key=al.artist_key
+         LEFT JOIN compilation_track_artwork v ON v.track_path=s.path
+           AND v.outcome IN ('embedded-existing','embedded-replaced')
+           AND v.source_kind<>'operator-accepted-existing-artwork'
+           AND (src.recording='' OR v.recording_mbid=src.recording COLLATE NOCASE)
+         WHERE json_extract(src.participants,'$.song_key')=?1 AND s.album_key<>?2
+           AND (al.compilation=0 OR length(v.artwork_sha256)=64)
+         ORDER BY al.compilation, al.album_key, s.path",
+        )
+        .map_err(|e| e.to_string())?;
+    let mut rows = stmt.query(params![key, album]).map_err(|e| e.to_string())?;
+    let mut sources = Vec::new();
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let text = |i: usize| row.get::<_, String>(i).map_err(|e| e.to_string());
+        sources.push(SongSource {
+            path: PathBuf::from(mapper.to_local(&text(0)?)?),
+            album_key: text(1)?,
+            album_title: text(2)?,
+            album_artist: text(3)?,
+            release: text(4)?,
+            group: text(5)?,
+            comp: row.get(6).map_err(|e| e.to_string())?,
+            digest: text(7)?,
+        });
+    }
+    Ok(Some(sources))
+}
+
+pub fn corroborates(
+    config: &Config,
+    track: &crate::scan_musicbrainz::LocalTrackEvidence,
+) -> std::result::Result<bool, String> {
+    let (db, mapper) = media_database::runtime_connection_and_mapper(config)?;
+    let path = mapper.to_canonical(&track.path.to_string_lossy())?;
+    let sources = song_sources(&db, &mapper, &path, "", Some(track))?.unwrap_or_default();
+    let albums: HashSet<_> = sources
+        .iter()
+        .filter(|s| !s.comp)
+        .map(|s| &s.album_key)
+        .collect();
+    if !albums.is_empty() {
+        return Ok(albums.len() == 1);
+    }
+    let digests: HashSet<_> = sources.iter().map(|s| &s.digest).collect();
+    Ok(digests.len() == 1 && sources.iter().any(SongSource::verified_front))
+}
+
 pub fn local_covers(
     config: &Config,
     target: &Path,
     recording: &str,
 ) -> std::result::Result<Vec<media_database::CompilationLocalArtwork>, String> {
+    review_covers(config, target, recording, None).map(|(covers, _)| covers)
+}
+
+pub(crate) fn review_covers(
+    config: &Config,
+    target: &Path,
+    recording: &str,
+    current: Option<&crate::scan_musicbrainz::LocalTrackEvidence>,
+) -> std::result::Result<(Vec<media_database::CompilationLocalArtwork>, bool), String> {
     let (db, mapper) = media_database::runtime_connection_and_mapper(config)?;
     let path = mapper.to_canonical(&target.to_string_lossy())?;
+    if let Some(sources) = song_sources(&db, &mapper, &path, recording, current)? {
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        for s in sources {
+            let Some(folder) = s.path.parent() else {
+                continue;
+            };
+            if !s.path.is_file() || checked(&s.path).is_err() {
+                continue;
+            }
+            let image = if s.comp {
+                if !s.verified_front() {
+                    continue;
+                }
+                PathBuf::new()
+            } else {
+                let Some(file) = cover(folder) else { continue };
+                file
+            };
+            if !seen.insert(s.album_key) {
+                continue;
+            }
+            found.push(media_database::CompilationLocalArtwork {
+                album_path: folder.to_owned(),
+                track_path: s.path,
+                album_title: s.album_title,
+                album_artist: s.album_artist,
+                release_mbid: s.release,
+                release_group_mbid: s.group,
+                cover_path: image,
+                cover_format: String::new(),
+                cover_width: 0,
+                cover_height: 0,
+                recording_match: true,
+                curated_compilation: s.comp,
+            });
+        }
+        return Ok((found, true));
+    }
+    // Imports predating duration still support the exact recording path.
     let mut stmt = db
         .prepare(
             "SELECT s.path,al.album_key,al.album_name,ar.artist_name,
@@ -556,5 +770,5 @@ pub fn local_covers(
             curated_compilation: false,
         });
     }
-    Ok(found)
+    Ok((found, false))
 }

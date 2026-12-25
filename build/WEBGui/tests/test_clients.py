@@ -72,6 +72,7 @@ def projection(storage, *, connected=False):
                        (folder+"1", folder+"/track.mp3", folder, "Same title", "Artist", "Song",
                         0, json.dumps(roles), RECORDING, "", 1, 1, lib, 0))
         if connected:
+            db.execute("ALTER TABLE media_file ADD COLUMN duration REAL DEFAULT 296.1")
             db.execute("ALTER TABLE media_file ADD COLUMN artist_id TEXT DEFAULT 'A'")
             db.execute("ALTER TABLE media_file ADD COLUMN album_artist_id TEXT DEFAULT 'Owner'")
             db.execute("CREATE TABLE library(id,total_songs,full_scan_in_progress)")
@@ -201,8 +202,23 @@ class Installation(unittest.TestCase):
         self.assertEqual(projection(self.store, connected=True), 2)
         metadata = {}
         cfg = dict(settings(self.store), navidrome="house:1")
-        self.assertEqual(len(library.index(self.store, cfg, projection=metadata)), 2)
+        tracks = library.index(self.store, cfg, projection=metadata)
+        self.assertEqual(len(tracks), 2)
+        self.assertEqual(json.loads(tracks[0].participants)["duration"], 296.1)
+        self.assertTrue(tracks[0].song_key)
+        self.assertEqual(tracks[0].song_key, tracks[1].song_key)
         self.assertEqual(set(metadata["artists"]), {"A", "Guest", "Owner"})
+
+    def test_song_evidence_requires_all_credits_title_and_duration(self):
+        key = library.song_key("What's Up?", ["a", "b"], 296.1)
+        self.assertTrue(key)
+        self.assertEqual(key, library.song_key("WHAT’S UP", ["b", "a"], 295.9))
+        for duration in (0, -1, True, None, "296", float("nan")):
+            self.assertIsNone(library.song_key("Title", ["a"], duration))
+        self.assertIsNone(library.song_key("Title", [], 296))
+        self.assertIsNone(library.song_key("?!", ["a"], 296))
+        self.assertNotEqual(key, library.song_key("What's Up", ["a"], 296))
+        self.assertNotEqual(key, library.song_key("What's Up (Live)", ["a", "b"], 296))
 
     def test_projection(self):
         cfg = settings(self.store)
@@ -788,6 +804,149 @@ class Postgres(unittest.TestCase):
         self.assertEqual(catalog.navidrome_directory.primary, {"B"})
         self.assertEqual(catalog.artist_query("B")["search_name"], "My query")
         self.assertEqual(catalog.artist_query("B")["biography"], "New biography")
+
+    def test_navidrome_save_without_musicbrainz_tags(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root/"v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        rows = navidrome_api(self, store)
+        for row in rows:
+            row.update(duration=296.1, mbzRecordingID="")
+        path = music / rows[1]["path"]
+        with TestClient(create_app(store, token=TOKEN, start_worker=False)) as client:
+            enroll(client)
+            client.headers["X-Splined"] = "review"
+            side = client.app.state.context.require().catalog.comp_thumbnail_side
+            image = BytesIO()
+            Image.new("RGB", (side, side), "green").save(image, "PNG")
+            tags = ID3(path)
+            tags.delall("TXXX")
+            tags.delall("UFID")
+            tags.add(APIC(mime="image/png", type=3, data=image.getvalue()))
+            tags.save(path)
+            original = path.read_bytes()
+            self.assertEqual(client.post("/refresh").status_code, 200)
+            target = dict(album_id="nd:house:1:Compilations", track_key="Compilations1",
+                          sha256=hashlib.sha256(image.getvalue()).hexdigest())
+            with patch("webgui.services.compilation.lookup_recording_artist_ids",
+                       side_effect=AssertionError("unexpected MusicBrainz lookup")):
+                saved = client.post("/api/fallback/save-existing-artwork", json={"artist_id":"A","tracks":[target]})
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertTrue(saved.json()[0]["saved"], saved.text)
+            self.assertEqual(path.read_bytes(), original)
+            with database.connect(store) as db:
+                row = db.execute("SELECT * FROM splined_workspace.compilation_track_artwork").fetchone()
+                self.assertEqual(row["source_kind"], "navidrome-existing-artwork")
+                self.assertEqual((row["recording_mbid"],row["artist_mbid"]), ("",""))
+
+    def test_upgrade_song_lookup_preserves_existing_v4_rows(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root/"v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        cfg = settings(store)
+        with database.connect(store) as db:
+            database.initialize(db, cfg["installation"])
+            database.refresh(db, library.index(store, cfg))
+            db.execute("DROP VIEW local_covers; DROP VIEW comp_albums; ALTER TABLE tracks DROP COLUMN song_key")
+            database.initialize(db, cfg["installation"])
+            self.assertEqual(db.execute("SELECT count(*) AS n FROM tracks WHERE song_key IS NULL").fetchone()["n"], 2)
+            self.assertTrue(db.execute("SELECT * FROM local_covers").fetchall())
+
+    def test_navidrome_song_evidence_and_save_comp(self):
+        from webgui.services import core
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root/"v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        rows = navidrome_api(self, store)
+        for row in rows:
+            row.update(duration=296.1, mbzArtistId=ARTIST)
+        rows[0].update(title="Song?", mbzRecordingID="cccccccc-cccc-4ccc-accc-cccccccccccc")
+        rows.append(dict(rows[1], id="Other1", albumId="Other", path="Compilations/Other/song.mp3",
+                         title="Song!", mbzRecordingID="dddddddd-dddd-4ddd-addd-dddddddddddd"))
+        first, other = [music / row["path"] for row in rows[1:]]
+        other.parent.mkdir()
+        other.write_bytes(first.read_bytes())
+        app = create_app(store, token=TOKEN, start_worker=False)
+        with TestClient(app) as client:
+            enroll(client)
+            client.headers["X-Splined"] = "review"
+            service = app.state.context.require()
+            catalog = service.catalog
+            side = catalog.comp_thumbnail_side
+            targets = []
+            for path, row, color in zip([first, other], rows[1:], ["red", "blue"]):
+                image = BytesIO()
+                Image.new("RGB", (side, side), color).save(image, "PNG")
+                tags = ID3(path)
+                tags.setall("APIC", [APIC(mime="image/png", type=3, data=image.getvalue())])
+                tags.setall("UFID", [UFID(owner="http://musicbrainz.org", data=row["mbzRecordingID"].encode())])
+                tags.save(path)
+                targets.append(dict(album_id="nd:house:1:" + row["albumId"], track_key=row["id"],
+                                    sha256=hashlib.sha256(image.getvalue()).hexdigest()))
+            originals = [p.read_bytes() for p in (first, other)]
+
+            def refresh():
+                response = client.post("/refresh")
+                self.assertEqual(response.status_code, 200, response.text)
+
+            def existing(path):
+                return service._comp_local_artwork_rows(store.config_file, {}, core.read_track(path),
+                    current_album_path=path.parent, include_artist_albums=True)
+
+            def save(target):
+                result = client.post("/api/fallback/save-existing-artwork",
+                                     json={"artist_id":"A", "tracks":[target]})
+                self.assertEqual(result.status_code, 200, result.text)
+                return result.json()[0]
+
+            refresh()
+            self.assertEqual(existing(first)[0]["kind"], "artist-album-cover")
+            self.assertTrue(any(item["cover"] == "Record/cover.png" and item["target"] == rows[1]["path"]
+                                for item in client.get("/tracks").json()))
+            self.assertTrue(service._navidrome_comp_match(core.read_track(first)))
+            # Two distinct artist albums need review rather than choosing one by row order.
+            alternate = music / "Edition" / "track.mp3"
+            alternate.parent.mkdir()
+            alternate.write_bytes(first.read_bytes())
+            rows.append(dict(rows[0], albumId="Edition", id="Edition1", path="Edition/track.mp3"))
+            refresh()
+            self.assertFalse(service._navidrome_comp_match(core.read_track(first)))
+            rows.pop()
+            rows[0]["duration"] = 317
+            refresh()
+            self.assertFalse(service._navidrome_comp_match(core.read_track(first)))
+            rows[0]["duration"] = 296
+            rows[0]["participants"]["artist"].pop()
+            refresh()
+            self.assertFalse(service._navidrome_comp_match(core.read_track(first)))
+            rows[0]["participants"]["artist"].append({"id":"Guest"})
+            rows[0]["title"] = "Song (live)"
+            refresh()
+            self.assertFalse(service._navidrome_comp_match(core.read_track(first)))
+            rows[0]["title"] = "Song?"
+            refresh()
+            with patch.object(core, "Http", side_effect=AssertionError("No remote request")), \
+                    patch("webgui.services.compilation.lookup_recording_artist_ids",
+                          side_effect=AssertionError("No MusicBrainz lookup")):
+                self.assertFalse(save(dict(targets[0], sha256="0"*64))["saved"])
+                self.assertTrue(save(targets[0])["saved"])
+                self.assertEqual(existing(other)[0]["kind"], "artist-album-cover")
+                # Remove the album association. Only the verified first COMP remains.
+                rows[0]["duration"] = 317
+                refresh()
+                self.assertEqual(existing(other)[0]["comp_match"], "navidrome")
+                self.assertTrue(save(targets[1])["saved"])
+                for target in targets:
+                    self.assertTrue(catalog.comp_track_status(target["album_id"], target["track_key"])["completed"])
+            self.assertEqual([p.read_bytes() for p in (first, other)], originals)
+            first.write_bytes(other.read_bytes())
+            self.assertFalse(service._navidrome_comp_match(core.read_track(other)))
 
     def test_connected_directory(self):
         tmp = tempfile.TemporaryDirectory()

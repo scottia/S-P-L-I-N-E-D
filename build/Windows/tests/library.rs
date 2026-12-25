@@ -331,3 +331,105 @@ fn navidrome_import_keeps_primary_and_ordered_guests() -> Result<()> {
     assert_eq!(fs::read(music.join("Compilations/song.mp3"))?, track());
     Ok(())
 }
+
+#[test]
+fn navidrome_comp_uses_song_evidence_and_verified_pictures() -> Result<()> {
+    use splined_core::{media_database, navidrome_library, scan_tags};
+    let tmp = tempfile::tempdir()?;
+    let store = Storage::new(tmp.path().join("v4_common"))?;
+    let music = tmp.path().join("music");
+    let mut rows = String::new();
+    for (id, title, duration, credit) in [
+        ("Album", "Title?", 296.2, "A"),
+        ("First", "Title", 296.0, "A"),
+        ("Second", "Title!", 296.0, "A"),
+        ("Edit", "Title", 285.0, "A"),
+        ("Other", "Title", 296.0, "B"),
+        ("Live", "Title (live)", 296.0, "A"),
+    ] {
+        fs::create_dir_all(music.join(id))?;
+        let path = format!("{id}/song.mp3");
+        let mut bytes = track();
+        let artist = b"TPE1\x00\x00\x00\x07\x00\x00\x03Artist";
+        bytes[9] += artist.len() as u8;
+        bytes.splice(26..26, artist.iter().copied());
+        fs::write(music.join(&path), bytes)?;
+        let row = serde_json::json!({
+            "path":path, "album_id":id, "track_id":id, "artist":"Artist", "title":title,
+            "album":id, "recording":if id=="Album" {"aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"} else {""},
+            "release_id":"", "compilation":id!="Album", "credits":[credit],
+            "participants":{"artist_id":credit,"album_artist_id":"Owner","duration":duration,
+            "roles":{"artist":[{"id":credit}],"albumartist":[{"id":"Owner"}]}}
+        });
+        rows.push_str(&format!("{row}\n"));
+    }
+    let cover = music.join("Album/cover.png");
+    image::DynamicImage::new_rgb8(64, 64).save(&cover)?;
+    let target = music.join("First/song.mp3");
+    let picture = fs::read(&cover)?;
+    embedded_artwork::replace_embedded_front(&target, &picture)?;
+    let original = fs::read(&target)?;
+    let mut cfg = Setup::create(&store, music.clone())?;
+    cfg.navidrome = "house:1".into();
+    cfg.navidrome_api = true;
+    fs::write(store.config_file()?, toml::to_string(&cfg)?)?;
+    let footer = serde_json::json!({"scope":"house:1","count":6,
+        "sha256":splined_core::review_storage::sha256_hex(rows.as_bytes()),
+        "artists":{"A":{"name":"A","roles":["artist"]},"B":{"name":"B","roles":["artist"]},
+            "Owner":{"name":"Owner","roles":["albumartist"]}}});
+    fs::write(
+        store.config_file()?.with_file_name("navidrome.jsonl"),
+        format!("{rows}{footer}\n"),
+    )?;
+    let mut db = open(&store, &cfg)?;
+    assert_eq!(refresh(&mut db, &cfg)?, 6);
+    let mut config = splined_core::config::Config::default();
+    config.apply_storage(&splined_core::storage::Storage::new(store.root())?);
+    config.library.music_library = music.to_string_lossy().into_owned();
+    assert_eq!(
+        choices(&db, &cfg)?
+            .iter()
+            .filter(|c| c.comp && !c.cover.is_empty())
+            .count(),
+        2
+    );
+    let local =
+        |id: &str| navidrome_library::local_covers(&config, &music.join(id).join("song.mp3"), "");
+    assert_eq!(local("First")?[0].cover_path, cover);
+    for id in ["Edit", "Other", "Live"] {
+        assert!(local(id)?.is_empty());
+    }
+    let mut evidence = scan_tags::read_local_track_evidence(&target)?;
+    assert_eq!(evidence.artist, "Artist");
+    assert!(navidrome_library::corroborates(&config, &evidence)?);
+    let verified = embedded_artwork::front_artwork_at_size(&target, 64, true)?;
+    media_database::record_checked_compilation_artwork(
+        &config,
+        "nd:house:1:First",
+        target.parent().unwrap(),
+        &target,
+        Some(("", "")),
+        &verified,
+        true,
+    )?;
+    assert_eq!(fs::read(&target)?, original);
+    assert!(
+        media_database::completed_compilation_track_paths(
+            &config,
+            target.parent().unwrap(),
+            &[(target.clone(), String::new(), String::new())]
+        )?
+        .contains(&target)
+    );
+    let matches = local("Second")?;
+    assert_eq!(matches.len(), 2);
+    assert_eq!(matches[0].cover_path, cover);
+    assert!(matches[1].curated_compilation);
+    db.execute("UPDATE navidrome_links SET participants=json_remove(participants,'$.song_key') WHERE track_key='Album'",[])?;
+    evidence.path = music.join("Second/song.mp3");
+    assert!(navidrome_library::corroborates(&config, &evidence)?);
+    fs::write(&target, track())?;
+    assert!(!navidrome_library::corroborates(&config, &evidence)?);
+    assert!(local("Second")?.is_empty());
+    Ok(())
+}
