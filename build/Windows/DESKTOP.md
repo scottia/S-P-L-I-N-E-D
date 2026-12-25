@@ -2,11 +2,19 @@
 
 Windows has one native library, Artist Overview and COMP report. Select an artist, then use **Artist Art**, **Artist Albums**, **Staging** or **Comp Report**. Open an album from the grid or sidebar for detailed artwork controls. The back button returns to the current artist or report. Windows keeps its own SQLite library, Navidrome connection, queue and settings. WebGUI can be offline.
 
+## Connected library
+
+Windows reads the [selected Navidrome library](../../docs/splined-v4-design.md#windows) directly. Save the server, username and password in **Settings → Connections → Navidrome**. Use the same library ID and music root as WebGUI, mapped to the Windows path. The native song API needs password authentication even if artwork works with an API key.
+
+Keep the existing connected v4 SQLite database. The first live import populates the artist directory. Later launches use the last complete import. Refresh the library to read changes already indexed by Navidrome. **Navidrome scan schedule** is off by default. Select an interval to have Windows request a scan and import after it finishes.
+
 ## Artist and album counts
 
 The Artists list uses the primary album owner supplied by Navidrome. A guest appearance adds an album to the artist's overview without increasing their owned count. A guest can therefore have zero albums in the sidebar and several releases in the overview. Expand the artist to see matching releases. Curated compilations stay in the overview and COMP report.
 
 The sidebar cycles through **Albums → Hide 0 Albums → Show All**. Hide 0 Albums filters the current artist results using the same ownership count as WebGUI. Returning to Show All includes guest-only artists again. The view is saved on exit.
+
+Artist Overview fits the entire banner at its original aspect ratio. A softened background fills any extra space when the window and banner have different proportions. Resizing the window leaves the artwork file unchanged.
 
 Album cards display the configured category in a single line on the cover. The year and cached rating appear below the title. The rating is read-only. Use the order and list controls beside Albums to change the view.
 

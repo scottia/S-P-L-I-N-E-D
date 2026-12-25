@@ -60,7 +60,7 @@ pub struct StagedAlbumCheckpoint {
     pub error: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CatalogIndexStatus {
     pub active_generation_id: String,
     pub maintenance_generation_id: String,

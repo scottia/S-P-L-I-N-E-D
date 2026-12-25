@@ -235,7 +235,9 @@ fn windows_artist_banner_samples_the_viewport_at_its_monitor_dpi() {
 
     let fixture = tempfile::tempdir().unwrap();
     let path = fixture.path().join("banner.png");
-    let lines = image::RgbaImage::from_fn(1920, 900, |x, _| {
+    let lines = image::RgbaImage::from_fn(1920, 900, |x, y| {
+        if y < 40 { return image::Rgba([255, 0, 0, 255]); }
+        if y >= 860 { return image::Rgba([0, 255, 0, 255]); }
         let shade = if x % 2 == 0 { 10 } else { 240 };
         image::Rgba([shade, shade, shade, 255])
     });
@@ -269,6 +271,13 @@ fn windows_artist_banner_samples_the_viewport_at_its_monitor_dpi() {
     let centered = overview.to_rgba8().unwrap();
     assert!(centered.as_slice().iter().filter(|pixel| (35..215).contains(&pixel.r)).count() > 1000);
     assert!(centered.as_slice().iter().all(|pixel| pixel.a == 255));
+    let check_edges = |pixels: &slint::SharedPixelBuffer<slint::Rgba8Pixel>| {
+        let mid = pixels.width() as usize / 2;
+        let mut column = pixels.as_slice().chunks_exact(pixels.width() as usize).map(|row|row[mid]);
+        assert!(column.any(|p| p.r > 245 && p.g < 10), "Top edge was cropped");
+        assert!(column.any(|p| p.g > 245 && p.r < 10), "Bottom edge was cropped");
+    };
+    check_edges(&centered);
 
     window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.25 });
     window.set_size(PhysicalSize::new(2100, 1350));
@@ -276,6 +285,7 @@ fn windows_artist_banner_samples_the_viewport_at_its_monitor_dpi() {
         paint(2100, 1350);
         ui.get_sampled_overview_banner().size().width > overview.size().width * 6 / 5
     });
+    check_edges(&ui.get_sampled_overview_banner().to_rgba8().unwrap());
     let high_dpi = ui.get_sampled_overview_banner().size();
     assert!(high_dpi.width.abs_diff(overview.size().width * 5 / 4) <= 2);
     assert!(high_dpi.height.abs_diff(overview.size().height * 5 / 4) <= 2);

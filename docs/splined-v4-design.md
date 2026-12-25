@@ -23,7 +23,7 @@ Each client initializes its own empty store and checks the installation identity
 
 Each client saves its own media classification preferences. Portable settings exclude classifications. Keep provider credentials in the client directory and leave existing database, coordination and policy files out of the new installation.
 
-Windows reads the same indexed albums, tracks and artist credits in the main workspace and in `splined.exe --local-matches`. Refreshing either view updates that index. A Navidrome export adds relationships to the indexed tracks. COMP stores verified artwork and progress in the same file. In WebGUI, open **Settings → Library changes → Tracks and local matches**.
+Windows reads the same indexed albums, tracks and artist credits in the main workspace and in `splined.exe --local-matches`. Refreshing either view updates that index. When connected, Windows reads artist and song relationships directly from the Navidrome API. COMP stores verified artwork and progress in the same file. In WebGUI, open **Settings → Library changes → Tracks and local matches**.
 
 ## Try it on a test copy
 
@@ -106,6 +106,7 @@ Navidrome supplies the identities for both clients. The artist list shows one en
 
 1. Initialize the client's own empty v4 workspace and set the music directory to the root of the selected Navidrome library. Windows creates its private `config.toml` on opening **Local matches**. On an existing test installation, finish pending jobs and use the client's confirmed v4 database reset before changing sources.
 2. In that client's `_config/windows/config.toml` or `_config/webgui/config.toml`, set `navidrome = "home:1"` and `navidrome_api = true`. The label `home` identifies the server and `1` is the accessible music folder ID. Keep each client's installation ID and its own path mapping.
+
 ### WebGUI
 
 Save the Navidrome username and password in **Settings → Connections → Navidrome**. The connected library uses OpenSubsonic for artist identities and the native song API for real library-relative paths, album IDs and ordered credits. The native API needs the username and password even if an API key works for artwork. Existing connected installations keep their PostgreSQL database. WebGUI opens its last committed library on startup and reads directly from Navidrome for new imports. It needs no backup, JSONL export or host process.
@@ -132,17 +133,13 @@ In the WebGUI COMP Report, **Matching albums** lists each exact Navidrome album 
 
 ### Windows
 
-The Windows client still uses its independent host adapter. Run it with the WebGUI Python dependencies available, a completed Navidrome backup or a directory of `navidrome_backup_*.db` files, and the Windows provider credential file. Keep backups outside SPLINED storage.
+Save the server URL, username and password in **Settings → Connections → Navidrome**. Windows reads the selected library directly through the same OpenSubsonic artist and native song endpoints as WebGUI. Both clients need access to the same library. Windows maps Navidrome paths to the Windows music root and keeps artist identities, ordered credits, album ownership and song matches in its own SQLite database.
 
-```sh
-python3 build/navidrome_export.py /backups/navidrome home 1 /data/v4_common/_config/windows --api-credential /data/v4_common/_credentials/windows/navidrome.json --interval-minutes 30
-```
-
-Reopen Windows after the first export. It checks its own `navidrome.jsonl` every minute. Omit `--interval-minutes` for a single export. Scheduled exports require the host process to keep running. The adapter checks library access, scan state and paged artist results against the backup before publishing. Treat this file as private library metadata.
+The first connected launch with this build reads the live inventory. Keep an existing v4 workspace mapped to the same library. Subsequent launches use the last complete import. A manual library refresh reads the current server inventory. Under **Connections → Navidrome**, **Navidrome scan schedule** defaults to **Off**. Choosing a frequency requests a scan at the next idle check and repeats while Windows is running. Use an account with scan permission for scheduled scans. A failed or incomplete import leaves the last committed library intact.
 
 ### Standalone folders
 
-For a fresh standalone workspace leave `navidrome = ""` and `navidrome_api = false`. The optional offline export remains available for local matches.
+For a fresh standalone workspace leave `navidrome = ""` and `navidrome_api = false`.
 
 - **Connected source.** Keep Navidrome album IDs scoped to the server and library. Use its track artists for matching and keep album ownership separate. The configured curated folder also marks compilations.
 - **Standalone.** Keep albums separate by folder. Read recording and artist IDs from the audio metadata. No service credentials are necessary.
@@ -151,7 +148,7 @@ For a fresh standalone workspace leave `navidrome = ""` and `navidrome_api = fal
 
 ## Remaining work
 
-Each client supports one mapped library, manual refresh and per-track review. WebGUI schedules direct scans and Windows uses the host adapter. Test a full import and a subsequent update before switching an installed workspace. Keep matching local. Use MusicBrainz to supplement missing or ambiguous evidence or on explicit request.
+Each client supports one mapped library, manual refresh and per-track review. Each client can schedule its own Navidrome scans. Test a full import and a subsequent update before switching an installed workspace. Keep matching local. Use MusicBrainz to supplement missing or ambiguous evidence or on explicit request.
 
 Reuse the Navtagger API approach for authenticated capability checks, library selection, bounded requests and targeted refresh after verified changes. Keep provider credentials in the client. The optional SPLINED plugin can expose artwork actions inside Navidrome with its own settings. Save `artist.*`, `banner.*` and `cover.*` in the music folders so players can use them. A failed refresh must never repeat a completed write. Neither client depends on the plugin.
 

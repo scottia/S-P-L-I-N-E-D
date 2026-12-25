@@ -1,11 +1,25 @@
 use super::LibraryRow;
 
 fn initial(name: &str) -> char {
-    name.chars()
+    use unicode_normalization::UnicodeNormalization;
+    name.nfkd()
         .find(|c| c.is_alphanumeric())
         .map(|c| c.to_ascii_uppercase())
         .filter(char::is_ascii_uppercase)
         .unwrap_or('#')
+}
+
+/// Match WebGUI's album inventory total. Expanding a category changes
+/// visible rows only. Fallback subheadings also have their own display rows.
+pub(in super::super) fn album_inventory(rows: &[LibraryRow]) -> usize {
+    rows.iter()
+        .map(|r| match r.kind.as_str() {
+            "album-category" => r.album_count,
+            "album" if r.depth == 0 => 1,
+            "folder" | "fallback-album" => 1,
+            _ => 0,
+        })
+        .sum()
 }
 
 /// Project already filtered library rows. Never rebuild the index or inspect files here.
@@ -78,6 +92,34 @@ mod tests {
             selected: false,
             eligible: true,
         }
+    }
+
+    #[test]
+    fn album_inventory_counts_albums_once_in_both_category_views() {
+        let mut rows = vec![
+            row("Collection", "album-category", 2),
+            row("Film", "album-category", 3),
+        ];
+        assert_eq!(album_inventory(&rows), 5);
+        let mut album = row("Record", "album", 1);
+        assert_eq!(album_inventory(std::slice::from_ref(&album)), 1);
+        album.depth = 1;
+        rows.push(album);
+        assert_eq!(album_inventory(&rows), 5);
+        assert_eq!(
+            album_inventory(&[
+                row("Misc", "album-subcategory", 1),
+                row("Mix", "fallback-album", 1)
+            ]),
+            1
+        );
+    }
+
+    #[test]
+    fn initial_uses_webgui_compatibility_normalization() {
+        assert_eq!(initial("..Étoile"), 'E');
+        assert_eq!(initial("*Ｚen"), 'Z');
+        assert_eq!(initial("19 Stars"), '#');
     }
 
     #[test]

@@ -40,7 +40,8 @@ component ArtistBannerImage inherits Image {
         && abs(root.sampled.width * root.pixel-height - root.sampled.height * root.pixel-width)
             <= max(root.pixel-width, root.pixel-height);
     source: root.sample-fits ? root.sampled : root.original;
-    image-fit: root.sample-fits ? fill : (root.fill-viewport ? cover : contain);
+    // Keep the full image visible while a monitor-sized sample is pending.
+    image-fit: root.sample-fits ? fill : contain;
 }
 component NeonPanel inherits Rectangle {
     background: AppTheme.system ? AppTheme.panel-background : (AppTheme.chalk ? @linear-gradient(135deg, #302936, #17131b) : (AppTheme.light ? @linear-gradient(135deg, #f8f7f4, #ecebea) : @linear-gradient(135deg, #292c2e, #18191b)));
@@ -2193,6 +2194,8 @@ export component AppWindow inherits Window {
     in-out property <string> credential-identifier;
     in-out property <string> credential-secret;
     in-out property <string> credential-status;
+    in-out property <int> navidrome-scan-choice: -1;
+    callback change-navidrome-scan(int);
     in-out property <string> backup-mode: "Backup";
     // Legacy fields remain available to Setup and migration. The Backup /
     // Restore page below uses the four independent lifecycle fields.
@@ -3713,14 +3716,14 @@ export component AppWindow inherits Window {
                                 }
                                 if root.media-refresh-running: Rectangle { height: (54px * AppTheme.ui-scale); border-radius: (5px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: AppTheme.cyan; background: AppTheme.quiet-surface;
                                     VerticalLayout { padding: (5px * AppTheme.ui-scale); spacing: (3px * AppTheme.ui-scale);
-                                        Text { text: root.media-refresh-phase + " · " + root.media-refresh-percent + "% · " + root.media-refresh-completed + "/~" + root.media-refresh-total + " Albums · " + root.media-refresh-errors + " errors"; color: AppTheme.cyan; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; overflow: elide; }
+                                        Text { text: root.media-refresh-phase == "Navidrome" ? "Importing from Navidrome" : root.media-refresh-phase + " · " + root.media-refresh-percent + "% · " + root.media-refresh-completed + "/~" + root.media-refresh-total + " Albums · " + root.media-refresh-errors + " errors"; color: AppTheme.cyan; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; overflow: elide; }
                                         Rectangle { height: (8px * AppTheme.ui-scale); border-radius: (4px * AppTheme.ui-scale); background: AppTheme.border;
                                             Rectangle { x: (0px * AppTheme.ui-scale); y: (0px * AppTheme.ui-scale); height: parent.height; width: parent.width * root.media-refresh-percent / 100; border-radius: (4px * AppTheme.ui-scale); background: AppTheme.cyan; }
                                         }
                                         Text { text: root.media-refresh-current-path; color: AppTheme.secondary-foreground; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; overflow: elide; }
                                     }
                                 }
-                                SettingsHelpTip { summary: "When should I refresh the full index?"; detail: "Use a full refresh to recheck the entire Windows library index. It reuses unchanged tag information. For added or removed Album folders, use the library-change notice on Home when it appears."; }
+                                SettingsHelpTip { summary: "When should I refresh the full index?"; detail: "With Navidrome connected, refresh reads the current server library. Scan changed tags in Navidrome first. For standalone folders, a full refresh rechecks the Windows index and reuses unchanged tag information."; }
                                 if root.settings-advanced-visible: VerticalLayout { spacing: (6px * AppTheme.ui-scale);
                                     SettingsHeading { text: "Artist Credit Separator"; height: (27px * AppTheme.ui-scale); }
                                     HorizontalLayout { height: (30px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
@@ -4343,6 +4346,16 @@ export component AppWindow inherits Window {
                                     Button { text: "Reload"; clicked => root.load-credential(root.credential-provider); }
                                     Button { text: "Test"; clicked => root.test-credential(root.credential-provider, root.credential-server-name, root.credential-server, root.credential-auth, root.credential-username, root.credential-identifier, root.credential-secret); }
                                     Button { text: "Save Connection"; enabled: root.settings-credential-dir == root.active-credential-dir; clicked => root.save-credential(root.credential-provider, root.credential-server-name, root.credential-server, root.credential-auth, root.credential-username, root.credential-identifier, root.credential-secret); }
+                                }
+                                if root.credential-provider == "Navidrome" && root.navidrome-scan-choice >= 0: HorizontalLayout {
+                                    height: 36px * AppTheme.ui-scale; spacing: 8px * AppTheme.ui-scale;
+                                    SettingsLabel { text: "Navidrome scan schedule"; width: 220px * AppTheme.ui-scale; }
+                                    ComboBox {
+                                        horizontal-stretch: 1;
+                                        model: ["Off", "Every 30 minutes", "Hourly", "Every 6 hours", "Daily"];
+                                        current-index: root.navidrome-scan-choice;
+                                        selected(value) => { root.change-navidrome-scan(self.current-index); }
+                                    }
                                 }
                                 if root.settings-advanced-visible: VerticalLayout { spacing: (6px * AppTheme.ui-scale);
                                     SettingsHeading { text: "Artist & Album State Policy · JSON"; height: (27px * AppTheme.ui-scale); }

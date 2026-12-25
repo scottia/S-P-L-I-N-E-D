@@ -55,13 +55,12 @@ export component DesktopLibrary inherits Rectangle {
         }
         HorizontalLayout { height: 36px; spacing: 5px;
             DesktopSearch {
-                enabled: !root.locked;
                 placeholder-text: root.by-album ? "Search albums" : "Search artists";
                 text: root.by-album ? root.album-query : root.artist-query;
                 edited(value) => { root.search(root.by-album,value); }
             }
             if root.by-artist: Action {
-                plain: true; label: root.by-album ? "Album ▾" : "Artist ▾"; enabled: !root.locked;
+                plain: true; label: root.by-album ? "Album ▾" : "Artist ▾";
                 pressed => { root.search(root.by-album,""); root.album-search = !root.album-search; }
             }
         }

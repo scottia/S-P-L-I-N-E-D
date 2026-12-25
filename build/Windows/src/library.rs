@@ -1,16 +1,16 @@
 use crate::{
     config::{self, Config},
     embedded_artwork,
-    media_database::{self, PathMapper},
+    media_database,
     review_storage::{Storage, checked, sha256_hex},
     safe_write,
 };
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs,
-    io::{BufRead, BufReader, Cursor},
+    io::Cursor,
     path::{Path, PathBuf},
 };
 
@@ -193,20 +193,6 @@ fn relative(path: &Path, config: &Setup) -> Result<String> {
         .replace('\\', "/"))
 }
 
-#[derive(Deserialize)]
-struct Track {
-    #[serde(default)]
-    title: String,
-    path: String,
-    album_id: String,
-    track_id: String,
-    recording: String,
-    release_id: String,
-    compilation: bool,
-    credits: Vec<String>,
-    participants: serde_json::Value,
-}
-
 fn artist_ids(ids: &str) -> Vec<String> {
     crate::compilation::extract_mbids(&ids.replace(['\0', '\x1f'], ","))
         .into_iter()
@@ -230,113 +216,10 @@ fn file_identity(path: &Path) -> Result<(String, String, String)> {
     ))
 }
 
-#[derive(Deserialize)]
-struct End {
-    scope: String,
-    count: usize,
-}
-
-// The export supplies relationships only. Stage it on the indexer's connection,
-// then resolve paths to native track keys inside the atomic catalog publication.
-pub(crate) fn stage_projection(
-    db: &mut Connection,
-    cfg: &Config,
-    mapper: &PathMapper,
-) -> Result<Option<usize>> {
-    let Some(storage) = cfg.storage() else {
-        return Ok(None);
-    };
-    let dir = storage.path("config_windows");
-    let file = checked(&dir.join("config.toml"))?;
-    if !file.try_exists()? {
-        return Ok(None);
-    }
-    let setup: Setup = toml::from_str(&fs::read_to_string(file)?)?;
-    if setup.navidrome.is_empty() {
-        return Ok(None);
-    }
-    if setup.music != Path::new(mapper.local_root()) {
-        return Err("Navidrome export belongs to a different music folder".into());
-    }
-    let input = BufReader::new(fs::File::open(checked(&dir.join("navidrome.jsonl"))?)?);
-    let tx = db.transaction()?;
-    tx.execute_batch(
-        "DROP TABLE IF EXISTS temp.pending_navidrome;
-         CREATE TEMP TABLE pending_navidrome (
-            path TEXT PRIMARY KEY COLLATE NOCASE, source_track TEXT UNIQUE, source_album TEXT,
-            recording TEXT, release_id TEXT, compilation INTEGER, credits TEXT, participants TEXT
-         );",
-    )?;
-    let mut add = tx.prepare("INSERT INTO temp.pending_navidrome VALUES (?,?,?,?,?,?,?,?)")?;
-    let mut lines = input.lines().peekable();
-    let mut count = 0;
-    let mut validated = false;
-    while let Some(line) = lines.next() {
-        let line = line?;
-        if lines.peek().is_none() {
-            let end: End = serde_json::from_str(&line)?;
-            validated = end.scope == setup.navidrome && end.count == count && count > 0;
-            break;
-        }
-        let mut t: Track = serde_json::from_str(&line)?;
-        let rel = Path::new(&t.path);
-        if t.album_id.trim().is_empty()
-            || t.track_id.trim().is_empty()
-            || t.path.contains([':', '\\'])
-            || excluded(rel)
-            || rel
-                .components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-            || !rel
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("mp3") || e.eq_ignore_ascii_case("flac"))
-        {
-            return Err("Invalid Navidrome track identity or path".into());
-        }
-        crate::navidrome_library::index_song(&mut t.participants, &t.title, &t.credits);
-        let path = mapper.to_canonical(&setup.music.join(rel).to_string_lossy())?;
-        add.execute(params![
-            path,
-            t.track_id,
-            format!("nd:{}:{}", setup.navidrome, t.album_id),
-            mbid(&t.recording),
-            mbid(&t.release_id),
-            t.compilation,
-            serde_json::to_string(&t.credits)?,
-            t.participants.to_string()
-        ])?;
-        count += 1;
-    }
-    if !validated {
-        return Err("Incomplete or unrelated Navidrome import".into());
-    }
-    drop(add);
-    tx.commit()?;
-    Ok(Some(count))
-}
-
-pub(crate) fn publish_projection(
-    tx: &rusqlite::Transaction<'_>,
-    expected: Option<usize>,
-) -> Result<()> {
-    tx.execute("DELETE FROM navidrome_links", [])?;
-    if let Some(count) = expected {
-        let inserted = tx.execute(
-            "INSERT INTO navidrome_links(track_key,source_track,source_album,recording,release_id,compilation,credits,participants)
-             SELECT t.track_key,p.source_track,p.source_album,p.recording,p.release_id,p.compilation,p.credits,p.participants
-             FROM temp.pending_navidrome p JOIN tracks t ON t.path=p.path COLLATE NOCASE", [])?;
-        if inserted != count {
-            return Err("Navidrome paths do not match the Windows music index".into());
-        }
-        tx.execute_batch("DROP TABLE temp.pending_navidrome")?;
-    }
-    Ok(())
-}
-
 pub fn refresh(db: &mut Connection, config: &Setup) -> Result<usize> {
     checked(&config.music)?;
     if config.navidrome_api {
-        crate::navidrome_library::snapshot(&config.workspace,config)?;
+        crate::navidrome_library::snapshot(&config.workspace, config, true, None)?;
     } else {
         media_database::refresh_workspace(db, &config.workspace)?;
     }
@@ -395,7 +278,7 @@ fn matches_for(db: &Connection, cfg: &Setup, selected: Option<&Choice>) -> Resul
          LEFT JOIN compilation_track_artwork v ON v.track_path=t.path AND v.source_kind='local-match'
             AND v.recording_mbid=coalesce(nullif(n.recording,''),t.musicbrainz_recordingid)
          WHERE (?1='' OR n.track_key IS NOT NULL)");
-    let scope = if cfg.navidrome.is_empty() {
+    let scope = if !cfg.navidrome_api {
         String::new()
     } else {
         format!("nd:{}:", cfg.navidrome)
@@ -567,7 +450,7 @@ impl Review {
         let track = media_path(cfg, Path::new(&choice.target))?;
         let cover = media_path(cfg, Path::new(&choice.cover))?;
         let (recording, release, _) = file_identity(&track)?;
-        if (cfg.navidrome.is_empty() || !recording.is_empty())
+        if (!cfg.navidrome_api || !recording.is_empty())
             && !choice.recording.is_empty()
             && recording != choice.recording
             || (!choice.release.is_empty() && !release.is_empty() && release != choice.release)

@@ -17,7 +17,7 @@ struct Viewport {
     path: String,
     width: u32,
     height: u32,
-    cover: bool,
+    fill_backdrop: bool,
 }
 
 pub(super) fn bind(ui: &AppWindow) {
@@ -27,7 +27,7 @@ pub(super) fn bind(ui: &AppWindow) {
     let weak = ui.as_weak();
     let weak_request = weak.clone();
 
-    ui.on_sample_artist_banner(move |slot, path, width, height, cover, source_changed| {
+    ui.on_sample_artist_banner(move |slot, path, width, height, fill_backdrop, source_changed| {
         let Ok(slot) = usize::try_from(slot) else {
             return;
         };
@@ -55,7 +55,7 @@ pub(super) fn bind(ui: &AppWindow) {
             path: path.into(),
             width: (width * scale).round().max(1.0) as u32,
             height: (height * scale).round().max(1.0) as u32,
-            cover,
+            fill_backdrop,
         };
         {
             let mut latest = latest.lock().unwrap();
@@ -144,31 +144,79 @@ fn load_sample(request: &Viewport) -> Option<RgbaImage> {
 }
 
 fn sample_viewport(image: &DynamicImage, request: &Viewport) -> RgbaImage {
-    let Viewport {
-        width,
-        height,
-        cover,
-        ..
-    } = *request;
-    if cover {
-        // Match CSS center/cover. Crop first so a wide original behind a tall
-        // pane cannot create a large intermediate outside the viewport.
-        let (iw, ih) = (image.width(), image.height());
-        let aspect = f64::from(width) / f64::from(height);
-        let cw = (f64::from(ih) * aspect).round().clamp(1.0, f64::from(iw)) as u32;
-        let ch = (f64::from(iw) / aspect).round().clamp(1.0, f64::from(ih)) as u32;
-        image
-            .crop_imm((iw - cw) / 2, (ih - ch) / 2, cw, ch)
-            .resize_exact(width, height, FilterType::Lanczos3)
-            .into_rgba8()
+    let (width, height) = (request.width, request.height);
+    let scaled = image
+        .resize(width, height, FilterType::Lanczos3)
+        .into_rgba8();
+    if scaled.dimensions() == (width, height) {
+        return scaled;
+    }
+    // A wide or short window must not cut off people at either edge. Only
+    // the overview fills spare space. Keep editing previews transparent.
+    let mut canvas = if request.fill_backdrop {
+        // Blur at thumbnail size to keep resize work bounded even on a 4K display.
+        let mut tint = image.thumbnail_exact(48, 24).blur(5.0).to_rgba8();
+        for pixel in tint.pixels_mut() {
+            for c in &mut pixel.0[..3] {
+                *c = (u16::from(*c) * 2 / 5) as u8;
+            }
+        }
+        image::imageops::resize(&tint, width, height, FilterType::Triangle)
     } else {
-        let scaled = image
-            .resize(width, height, FilterType::Lanczos3)
-            .into_rgba8();
-        let mut canvas = RgbaImage::new(width, height);
-        let x = i64::from((width - scaled.width()) / 2);
-        let y = i64::from((height - scaled.height()) / 2);
-        image::imageops::replace(&mut canvas, &scaled, x, y);
-        canvas
+        RgbaImage::new(width, height)
+    };
+    let x = i64::from((width - scaled.width()) / 2);
+    let y = i64::from((height - scaled.height()) / 2);
+    image::imageops::replace(&mut canvas, &scaled, x, y);
+    canvas
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overview_fits_all_four_edges_without_stretching_the_banner() {
+        let original = DynamicImage::ImageRgba8(RgbaImage::from_fn(320, 180, |x, y| {
+            let color = if y < 12 {
+                [240, 0, 0, 255]
+            } else if y >= 168 {
+                [0, 240, 0, 255]
+            } else if x < 12 {
+                [0, 0, 240, 255]
+            } else if x >= 308 {
+                [240, 240, 0, 255]
+            } else {
+                [110, 110, 110, 255]
+            };
+            image::Rgba(color)
+        }));
+        for (width, height) in [(1032, 349), (320, 180), (288, 242)] {
+            let mut request = Viewport {
+                path: String::new(),
+                width,
+                height,
+                fill_backdrop: true,
+            };
+            let preview = sample_viewport(&original, &request);
+            let scale = (width as f32 / 320.0).min(height as f32 / 180.0);
+            let x = (width - (320.0 * scale).round() as u32) / 2 + 3;
+            let y = (height - (180.0 * scale).round() as u32) / 2 + 3;
+            assert_eq!(preview.get_pixel(width / 2, y).0, [240, 0, 0, 255]);
+            assert_eq!(
+                preview.get_pixel(width / 2, height - y - 1).0,
+                [0, 240, 0, 255]
+            );
+            assert_eq!(preview.get_pixel(x, height / 2).0, [0, 0, 240, 255]);
+            assert_eq!(
+                preview.get_pixel(width - x - 1, height / 2).0,
+                [240, 240, 0, 255]
+            );
+            if x > 3 || y > 3 {
+                assert_eq!(preview.get_pixel(0, 0)[3], 255);
+                request.fill_backdrop = false;
+                assert_eq!(sample_viewport(&original, &request).get_pixel(0, 0)[3], 0);
+            }
+        }
     }
 }

@@ -1,5 +1,6 @@
 //! Connected mode uses the API artist directory and the selected server's file relationships.
 //! The artist picker never builds an identity from a folder or a tag in this mode.
+use crate::catalog_index_coordinator::CatalogIndexStatus;
 use crate::review_storage::sha256_hex;
 use crate::{
     config::Config,
@@ -10,43 +11,39 @@ use crate::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::Value;
-use std::sync::{Mutex, OnceLock};
-use std::time::SystemTime;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Source {
-    path: PathBuf,
-    modified: SystemTime,
-    length: u64,
-    scope: String,
-    music: PathBuf,
-    comp: PathBuf,
-}
-impl Source {
-    fn read(setup: &Setup) -> Result<Self> {
-        let storage = setup
-            .workspace
-            .storage()
-            .ok_or("Missing Windows installation")?;
-        let path = checked(&storage.path("config_windows").join("navidrome.jsonl"))?;
-        let stat = path.metadata()?;
-        Ok(Self {
-            path,
-            modified: stat.modified()?,
-            length: stat.len(),
-            scope: setup.navidrome.clone(),
-            music: setup.music.clone(),
-            comp: setup.comp_folder.clone(),
-        })
-    }
-}
-static CURRENT: OnceLock<Mutex<Option<Arc<Directory>>>> = OnceLock::new();
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, OnceLock},
 };
+
+mod api;
+
+// Reject concurrent imports inside this process for the same Windows store.
+static IMPORTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+struct Import(PathBuf);
+impl Import {
+    fn begin(path: &Path) -> Result<Self> {
+        let mut running = IMPORTS
+            .lock()
+            .map_err(|_| "Navidrome import unavailable.")?;
+        if running.iter().any(|active| active == path) {
+            return Err("Navidrome import already in progress.".into());
+        }
+        running.push(path.to_owned());
+        Ok(Self(path.to_owned()))
+    }
+}
+impl Drop for Import {
+    fn drop(&mut self) {
+        if let Ok(mut running) = IMPORTS.lock() {
+            running.retain(|p| p != &self.0);
+        }
+    }
+}
+static CURRENT: OnceLock<Mutex<Option<Arc<Directory>>>> = OnceLock::new();
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Directory {
@@ -60,10 +57,10 @@ pub struct Directory {
     song_keys: HashMap<String, BTreeSet<String>>,
     identities: HashMap<String, String>,
     pub version: String,
-    source: Option<Source>,
+    comp_folder: PathBuf,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 struct Artist {
     name: String,
     #[serde(default, rename = "sortName")]
@@ -73,15 +70,7 @@ struct Artist {
     mbid: String,
 }
 
-#[derive(Deserialize)]
-struct End {
-    scope: String,
-    count: usize,
-    sha256: String,
-    artists: HashMap<String, Artist>,
-}
-
-#[derive(Deserialize)]
+#[derive(serde::Serialize, Default)]
 struct Track {
     album_id: String,
     track_id: String,
@@ -162,7 +151,7 @@ pub(crate) fn index_song(data: &mut Value, title: &str, credits: &[String]) {
     }
 }
 
-/// Upgrade stored v4 links in place without reimporting the host export.
+/// Upgrade stored v4 links in place without a new network import.
 pub(crate) fn rebuild_song_keys(db: &Connection) -> Result<()> {
     let mut read = db.prepare(
         "SELECT n.track_key, t.title, n.credits FROM navidrome_links n
@@ -193,33 +182,46 @@ pub(crate) fn rebuild_song_keys(db: &Connection) -> Result<()> {
 
 struct Input {
     tracks: Vec<Track>,
-    end: End,
+    artists: BTreeMap<String, Artist>,
     directory: Directory,
 }
 
 impl Input {
-    fn read(path: &Path, scope: &str) -> Result<Self> {
-        let bytes = fs::read(checked(path)?)?;
-        let content = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
-        let split = content
-            .iter()
-            .rposition(|&b| b == b'\n')
-            .ok_or("Incomplete Navidrome export")?;
-        let end: End = serde_json::from_slice(&content[split + 1..])?;
-        let version = sha256_hex(&content[..=split]);
-        if end.scope != scope || end.count == 0 || end.artists.is_empty() || version != end.sha256 {
-            return Err("Invalid Navidrome library, record count or content digest".into());
+    fn build(cfg: &Setup, artists: BTreeMap<String, Artist>, tracks: Vec<Track>) -> Result<Self> {
+        if tracks.is_empty() {
+            return Err("No supported songs in the selected Navidrome library.".into());
         }
+        let mut hash = Sha256::new();
+        hash.update(serde_json::to_vec(&(
+            &cfg.navidrome,
+            &cfg.comp_folder,
+            &artists,
+        ))?);
+        for track in &tracks {
+            hash.update(serde_json::to_vec(track)?);
+        }
+        let version = sha256_hex(&hash.finalize());
+        Self::project(cfg, artists, tracks, version)
+    }
+
+    fn project(
+        cfg: &Setup,
+        artists: BTreeMap<String, Artist>,
+        mut tracks: Vec<Track>,
+        version: String,
+    ) -> Result<Self> {
+        let scope = &cfg.navidrome;
         let mut directory = Directory {
-            version: sha256_hex(&bytes),
+            version,
+            comp_folder: cfg.comp_folder.clone(),
             ..Default::default()
         };
         let mut names = HashMap::new();
-        for artist in end.artists.values() {
+        for artist in artists.values() {
             *names.entry(artist.name.to_lowercase()).or_insert(0) += 1;
         }
         let mut labels = HashMap::new();
-        for (id, artist) in &end.artists {
+        for (id, artist) in &artists {
             if artist.name.is_empty() || id.is_empty() {
                 return Err("Missing Navidrome artist".into());
             }
@@ -246,11 +248,9 @@ impl Input {
             }
             labels.insert(id.clone(), label);
         }
-        let mut tracks = Vec::new();
         let mut paths = HashSet::new();
         let mut ids = HashSet::new();
-        for line in content[..split].split(|&b| b == b'\n') {
-            let mut track: Track = serde_json::from_slice(line)?;
+        for track in &mut tracks {
             index_song(&mut track.participants, &track.title, &track.credits);
             if let Some(song) = track.participants["song_key"].as_str() {
                 directory
@@ -280,7 +280,7 @@ impl Input {
             let key = format!("nd:{scope}:{}", track.album_id);
             // Use the native primary artist for the default picker. Keep the entire
             // ordered artist relationship for appearances and compilation matches.
-            let primary = field(&track, "artist_id");
+            let primary = field(track, "artist_id");
             let label = labels.get(primary).ok_or("Unknown primary artist")?;
             let credits = track.participants["roles"]["artist"]
                 .as_array()
@@ -293,11 +293,10 @@ impl Input {
                 return Err("Inconsistent Navidrome track credits".into());
             }
             directory.ids.insert(label.clone(), primary.to_owned());
-            directory.mbids.insert(
-                label.to_ascii_lowercase(),
-                end.artists[primary].mbid.clone(),
-            );
-            let owner = field(&track, "album_artist_id");
+            directory
+                .mbids
+                .insert(label.to_ascii_lowercase(), artists[primary].mbid.clone());
+            let owner = field(track, "album_artist_id");
             if !labels.contains_key(owner) {
                 return Err("Unknown album owner".into());
             }
@@ -339,10 +338,6 @@ impl Input {
                     .or_default()
                     .insert(track.path.clone());
             }
-            tracks.push(track);
-        }
-        if tracks.len() != end.count {
-            return Err("Incomplete Navidrome import".into());
         }
         // Index both owners and track credits for album searches without
         // scanning the whole artist directory for every result.
@@ -357,7 +352,7 @@ impl Input {
         }
         Ok(Self {
             tracks,
-            end,
+            artists,
             directory,
         })
     }
@@ -397,17 +392,22 @@ impl Input {
         Ok(covers)
     }
 
-    fn publish(&self, db: &mut Connection, cfg: &Setup) -> Result<()> {
+    fn publish(
+        &self,
+        db: &mut Connection,
+        cfg: &Setup,
+        progress: &mut dyn FnMut(String) -> Result<()>,
+    ) -> Result<()> {
         // Do all filesystem work before taking the SQLite writer lock.
         let covers = self.check_files(cfg)?;
-        if self.directory.source.as_ref() != Some(&Source::read(cfg)?) {
-            return Err("The Navidrome inventory changed during import".into());
-        }
+        progress("Publishing Navidrome library".into())?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS navidrome_import(
           singleton INTEGER PRIMARY KEY CHECK(singleton=1),scope TEXT NOT NULL, music TEXT NOT NULL,
-          fingerprint TEXT NOT NULL, refreshed TEXT NOT NULL)",
+          fingerprint TEXT NOT NULL, refreshed TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS navidrome_artists(
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, sort_name TEXT, mbid TEXT NOT NULL, roles TEXT NOT NULL)",
         )?;
         let prior = tx
             .query_row(
@@ -424,13 +424,13 @@ impl Input {
             .optional()?;
         let root = cfg.music.to_str().ok_or("Invalid music folder")?;
         if let Some((scope, music, version)) = prior {
-            if scope != self.end.scope || music != root {
+            if scope != cfg.navidrome || music != root {
                 return Err("Choose a fresh v4 workspace for another library".into());
             }
             if version == self.directory.version
                 && tx.query_row("SELECT count(*) FROM navidrome_links", [], |r| {
                     r.get::<_, i64>(0)
-                })? == self.end.count as i64
+                })? == self.tracks.len() as i64
             {
                 return Ok(());
             }
@@ -444,14 +444,32 @@ impl Input {
         }
         let mut albums = BTreeMap::new();
         for t in &self.tracks {
-            let key = format!("nd:{}:{}", self.end.scope, t.album_id);
+            let key = format!("nd:{}:{}", cfg.navidrome, t.album_id);
             let row = albums.entry(key).or_insert((t, 0, false));
             row.1 += 1;
             row.2 |= t.compilation
                 || (!cfg.comp_folder.as_os_str().is_empty()
                     && Path::new(&t.path).starts_with(&cfg.comp_folder));
         }
-        tx.execute_batch("DELETE FROM navidrome_links; DELETE FROM tracks;")?;
+        tx.execute_batch(
+            "DELETE FROM navidrome_links; DELETE FROM tracks; DELETE FROM navidrome_artists;",
+        )?;
+        // Only the role directory is additional. The same SQLite tracks and
+        // links used by local matching supply all album and song memberships.
+        {
+            let mut save = tx.prepare(
+                "INSERT INTO navidrome_artists(id,name,sort_name,mbid,roles) VALUES(?,?,?,?,?)",
+            )?;
+            for (id, artist) in &self.artists {
+                save.execute(params![
+                    id,
+                    artist.name,
+                    artist.sort_name,
+                    artist.mbid,
+                    serde_json::to_string(&artist.roles)?
+                ])?;
+            }
+        }
         {
             let mut artist=tx.prepare("INSERT INTO artists(artist_key,artist_name,musicbrainz_artistid,primary_path,created_at,updated_at,last_seen_at,splined_version)
                 VALUES(?,?,?,? ,datetime('now'),datetime('now'),datetime('now'),?) ON CONFLICT(artist_key) DO UPDATE SET artist_name=excluded.artist_name,musicbrainz_artistid=excluded.musicbrainz_artistid,primary_path=excluded.primary_path")?;
@@ -463,7 +481,7 @@ impl Input {
                 let folder = file.parent().ok_or("No album folder")?;
                 let cover = covers[folder].as_ref();
                 let id = field(t, "album_artist_id");
-                let owner = &self.end.artists[id];
+                let owner = &self.artists[id];
                 artist.execute(params![
                     id,
                     owner.name,
@@ -492,7 +510,7 @@ impl Input {
              VALUES(?,?,?,?,?,?,?,?,0,datetime('now'),?)")?;
             let mut link=tx.prepare("INSERT INTO navidrome_links(track_key,source_track,source_album,recording,release_id,compilation,credits,participants) VALUES(?1,?1,?2,?3,?4,?5,?6,?7)")?;
             for t in &self.tracks {
-                let key = format!("nd:{}:{}", self.end.scope, t.album_id);
+                let key = format!("nd:{}:{}", cfg.navidrome, t.album_id);
                 track.execute(params![
                     t.track_id,
                     key,
@@ -523,9 +541,10 @@ impl Input {
         )?;
         tx.execute(
             "INSERT OR REPLACE INTO navidrome_import VALUES(1,?,?,?,datetime('now'))",
-            params![self.end.scope, root, self.directory.version],
+            params![cfg.navidrome, root, self.directory.version],
         )?;
         tx.execute("UPDATE catalog_index_state SET active_generation_id=?, catalog_state='ready',updated_at=datetime('now') WHERE singleton=1",[&self.directory.version])?;
+        progress("Finishing Navidrome import".into())?;
         tx.commit()?;
         Ok(())
     }
@@ -566,11 +585,76 @@ pub fn connected(config: &Config) -> Result<Option<Setup>> {
     Ok(Some(setup))
 }
 
-pub fn changed(config: &Config, active: Option<&Directory>) -> Result<bool> {
-    let Some(cfg) = connected(config)? else {
-        return Ok(false);
+/// Reopen the last complete transaction without connecting to the server or
+/// rechecking files. Only an explicit refresh or scheduled scan replaces it.
+fn restore(db: &Connection, cfg: &Setup) -> Result<Option<Arc<Directory>>> {
+    let tx = db.unchecked_transaction()?;
+    let present: bool = tx.query_row(
+        "SELECT count(*)=2 FROM sqlite_master WHERE type='table' AND name IN ('navidrome_import','navidrome_artists')",
+        [], |r|r.get(0))?;
+    if !present {
+        return Ok(None);
+    }
+    let Some(version) = tx
+        .query_row(
+            "SELECT fingerprint FROM navidrome_import WHERE singleton=1 AND scope=? AND music=?",
+            params![cfg.navidrome, cfg.music.to_string_lossy()],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+    else {
+        return Ok(None);
     };
-    Ok(active.and_then(|dir| dir.source.as_ref()) != Some(&Source::read(&cfg)?))
+    let mut artists = BTreeMap::new();
+    let mut stmt = tx.prepare("SELECT id,name,sort_name,mbid,roles FROM navidrome_artists")?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        artists.insert(
+            r.get(0)?,
+            Artist {
+                name: r.get(1)?,
+                sort_name: r.get(2)?,
+                mbid: r.get(3)?,
+                roles: serde_json::from_str(&r.get::<_, String>(4)?)?,
+            },
+        );
+    }
+    let mut stmt = tx.prepare(
+        "SELECT n.source_track,n.source_album,t.path,t.title,n.credits,n.participants
+        FROM navidrome_links n JOIN tracks t ON t.track_key=n.track_key",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut tracks = Vec::new();
+    let prefix = format!("nd:{}:", cfg.navidrome);
+    while let Some(r) = rows.next()? {
+        let album: String = r.get(1)?;
+        let path: String = r.get(2)?;
+        tracks.push(Track {
+            track_id: r.get(0)?,
+            album_id: album
+                .strip_prefix(&prefix)
+                .ok_or("Wrong Navidrome library")?
+                .into(),
+            path: Path::new(&path)
+                .strip_prefix(&cfg.music)?
+                .to_string_lossy()
+                .replace('\\', "/"),
+            title: r.get(3)?,
+            credits: serde_json::from_str(&r.get::<_, String>(4)?)?,
+            participants: serde_json::from_str(&r.get::<_, String>(5)?)?,
+            ..Default::default()
+        });
+    }
+    if artists.is_empty()
+        || tracks.is_empty()
+        || tracks.len() as i64
+            != tx.query_row("SELECT count(*) FROM tracks", [], |r| r.get::<_, i64>(0))?
+    {
+        return Ok(None);
+    }
+    Ok(Some(Arc::new(
+        Input::project(cfg, artists, tracks, version)?.directory,
+    )))
 }
 
 pub(crate) fn cached_directory(setup: &Setup, db: &Connection) -> Result<Arc<Directory>> {
@@ -584,39 +668,108 @@ pub(crate) fn cached_directory(setup: &Setup, db: &Connection) -> Result<Arc<Dir
         .lock()
         .map_err(|_| "Artist directory unavailable")?;
     lock.as_ref()
-        .filter(|d| d.version == version)
+        .filter(|d| d.version == version && d.comp_folder == setup.comp_folder)
         .cloned()
         .ok_or("Navidrome inventory changed".into())
 }
 
-pub fn snapshot(config: &Config, setup: &Setup) -> Result<MediaSnapshot> {
-    let storage = config.storage().ok_or("Missing installation")?;
+fn open(cfg: &Setup) -> Result<Connection> {
+    let storage = cfg.workspace.storage().ok_or("Missing installation")?;
     let store = crate::review_storage::Storage::new(storage.root().to_owned())?.with_workspace()?;
-    let source = Source::read(setup)?;
-    let mut db = crate::library::open(&store, setup)?;
+    crate::library::open(&store, cfg)
+}
+
+pub(crate) fn snapshot(
+    config: &Config,
+    setup: &Setup,
+    refresh: bool,
+    progress: Option<&mut dyn FnMut(CatalogIndexStatus) -> bool>,
+) -> Result<MediaSnapshot> {
+    load(config, setup, refresh, false, progress)
+}
+
+fn load(
+    config: &Config,
+    setup: &Setup,
+    refresh: bool,
+    scan: bool,
+    mut progress: Option<&mut dyn FnMut(CatalogIndexStatus) -> bool>,
+) -> Result<MediaSnapshot> {
+    let mut db = open(setup)?;
     let mapper = media_database::workspace_mapper(&db, config)?;
     let path = media_database::database_path(&config.scan.cache_dir);
-    let directory = match cached_directory(setup, &db) {
-        Ok(d) if d.source.as_ref() == Some(&source) => d,
-        _ => {
-            let mut input = Input::read(&source.path, &setup.navidrome)?;
-            input
-                .directory
-                .version
-                .push_str(&sha256_hex(setup.comp_folder.to_string_lossy().as_bytes()));
-            input.directory.source = Some(source);
-            input.publish(&mut db, setup)?;
-            let dir = Arc::new(input.directory);
-            *CURRENT
-                .get_or_init(Default::default)
-                .lock()
-                .map_err(|_| "Artist directory unavailable")? = Some(dir.clone());
-            dir
-        }
+    if !refresh && let Ok(dir) = cached_directory(setup, &db) {
+        return Ok(media_database::connected_snapshot(
+            &db, &path, &mapper, dir,
+        )?);
+    }
+    let _guard = Import::begin(&path)?;
+    let previous = if refresh { None } else { restore(&db, setup)? };
+    let directory = if let Some(dir) = previous {
+        dir
+    } else {
+        let mut notify = |message: String| -> Result<()> {
+            if let Some(report) = progress.as_mut()
+                && !report(CatalogIndexStatus {
+                    phase: "Navidrome".into(),
+                    current_path: message,
+                    ..Default::default()
+                })
+            {
+                return Err("Navidrome import cancelled.".into());
+            }
+            Ok(())
+        };
+        let input = api::inventory(setup, scan, &mut notify)?;
+        input.publish(&mut db, setup, &mut notify)?;
+        Arc::new(input.directory)
     };
+    *CURRENT
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|_| "Artist directory unavailable")? = Some(directory.clone());
     Ok(media_database::connected_snapshot(
         &db, &path, &mapper, directory,
     )?)
+}
+
+const INTERVALS: [i64; 5] = [0, 30, 60, 360, 1440];
+
+/// Like WebGUI, keep the opt-in schedule in the client's own database.
+pub fn scan_schedule(config: &Config, selection: Option<i32>) -> Result<i32> {
+    let cfg = connected(config)?.ok_or("Navidrome is not connected.")?;
+    let db = open(&cfg)?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS navidrome_schedule (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), minutes INTEGER NOT NULL, next_scan INTEGER)")?;
+    if let Some(index) = selection {
+        let minutes = INTERVALS
+            .get(index as usize)
+            .ok_or("Invalid Navidrome scan interval.")?;
+        db.execute("INSERT OR REPLACE INTO navidrome_schedule VALUES(1,?1,CASE WHEN ?1>0 THEN unixepoch() END)", [minutes])?;
+        return Ok(index);
+    }
+    let minutes = db
+        .query_row(
+            "SELECT minutes FROM navidrome_schedule WHERE singleton=1",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    Ok(INTERVALS.iter().position(|&n| n == minutes).unwrap_or(0) as i32)
+}
+
+pub fn scheduled_refresh(config: &Config) -> Result<Option<MediaSnapshot>> {
+    let Some(cfg) = connected(config)? else {
+        return Ok(None);
+    };
+    let db = open(&cfg)?;
+    if !db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='navidrome_schedule')",[],|r|r.get::<_,bool>(0))? || db.execute(
+        "UPDATE navidrome_schedule SET next_scan=unixepoch()+60*minutes WHERE singleton=1 AND minutes>0 AND next_scan<=unixepoch()",[]) ? == 0 {
+        return Ok(None);
+    }
+    drop(db);
+    load(config, &cfg, true, true, None).map(Some)
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]

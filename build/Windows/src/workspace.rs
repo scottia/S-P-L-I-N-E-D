@@ -6447,8 +6447,14 @@ fn open_workspace(
         });
     });
 
-    // Poll the client-specific atomic export off the UI thread. Keep the
-    // current artist and selection in place until a complete update is ready.
+    // Only an enabled schedule can ask Navidrome to scan. The database
+    // stores the next due time so restarting Windows does not reset it.
+    if let Some(config) = state.lock().ok().and_then(|app|
+        app.library.navidrome_directory.as_ref().map(|_| app.config.clone()))
+        && let Ok(index) = splined_core::navidrome_library::scan_schedule(&config, None)
+    {
+        ui.set_navidrome_scan_choice(index);
+    }
     let navidrome_timer = Timer::default();
     let navidrome_window = ui.as_weak();
     let navidrome_state = Arc::clone(&state);
@@ -6456,7 +6462,7 @@ fn open_workspace(
     let restore_pending = Arc::clone(&interface_restore_pending_restart);
     navidrome_timer.start(TimerMode::Repeated, Duration::from_secs(60), move || {
         if restore_pending.load(Ordering::SeqCst)
-            || navidrome_window.upgrade().is_none_or(|window| window.get_setup_required())
+            || navidrome_window.upgrade().is_none_or(|window| window.get_setup_required() || window.get_navidrome_scan_choice() <= 0)
         {
             return;
         }
@@ -6472,13 +6478,8 @@ fn open_workspace(
         let weak = navidrome_window.clone();
         let running = Arc::clone(&importing);
         std::thread::spawn(move || {
-            let result = splined_core::navidrome_library::changed(&config, Some(&active))
-                .map_err(|e| e.to_string())
-                .and_then(|changed| if changed {
-                    media_snapshot(&config, false).map(Some)
-                } else {
-                    Ok(None)
-                });
+            let result = splined_core::navidrome_library::scheduled_refresh(&config)
+                .map_err(|error| error.to_string());
             running.store(false, Ordering::SeqCst);
             if matches!(result, Ok(None)) {
                 return;
@@ -13382,9 +13383,7 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         let debounce = Rc::clone(&media_search_debounce);
         ui.on_artist_filter_edited(move |value| {
-            if let Ok(mut app) = state.lock()
-                && !app.media_filter_locked
-            {
+            if let Ok(mut app) = state.lock() {
                 app.library.set_artist_filter(value.as_str());
             }
             let weak = weak.clone();
@@ -13403,9 +13402,7 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         let debounce = Rc::clone(&media_search_debounce);
         ui.on_album_filter_edited(move |value| {
-            if let Ok(mut app) = state.lock()
-                && !app.media_filter_locked
-            {
+            if let Ok(mut app) = state.lock() {
                 app.library.set_album_filter(value.as_str());
             }
             let weak = weak.clone();
@@ -19028,9 +19025,32 @@ fn bind_service_callbacks(
     {
         let weak = ui.as_weak();
         let state = Arc::clone(&state);
+        ui.on_change_navidrome_scan(move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            let Ok(app) = state.lock() else { return };
+            if app.library.navidrome_directory.is_none() { return; }
+            let config = app.config.clone();
+            drop(app);
+            match splined_core::navidrome_library::scan_schedule(&config, Some(index)) {
+                Ok(index) => {
+                    ui.set_navidrome_scan_choice(index);
+                    ui.set_credential_status("Navidrome scan schedule saved.".into());
+                }
+                Err(error) => ui.set_credential_status(error.to_string().into()),
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Arc::clone(&state);
         ui.on_load_credential(move |provider| {
             let config = state.lock().ok().map(|app| app.config.clone());
             if let (Some(config), Some(ui)) = (config, weak.upgrade()) {
+                if provider.as_str() == "Navidrome" {
+                    let connected = state.lock().is_ok_and(|app| app.library.navidrome_directory.is_some());
+                    let index = connected.then(|| splined_core::navidrome_library::scan_schedule(&config, None).ok()).flatten();
+                    ui.set_navidrome_scan_choice(index.unwrap_or(-1));
+                }
                 match load_editor(&config, provider.as_str()) {
                     Ok(editor) => set_credential_ui(&ui, &editor),
                     Err(error) => {
@@ -23038,6 +23058,8 @@ fn sync_media_filter_ui(
     apply_library_row_statuses(state, &mut library_rows);
     let projection = artist_state_summary(state, &library_rows);
     let matched_inventory = !library_rows.is_empty();
+    let artist_view = !state.library.show_tracks && state.library.view == LibraryView::Artists;
+    let album_count = (!artist_view).then(|| controllers::library::album_inventory(&library_rows));
     let mut artist_hidden = false;
     library_rows.retain(|row| {
         let hidden = match row.kind.as_str() {
@@ -23052,14 +23074,23 @@ fn sync_media_filter_ui(
         }
         !hidden && !(artist_hidden && row.kind == "album-child")
     });
-    let count = if !state.library.show_tracks && state.library.view == LibraryView::Artists {
-        controllers::library::project(
-            &mut library_rows, ui.get_desktop_album_view(), ui.get_desktop_sort(),
-            ui.get_desktop_initial().as_str(), !state.library.album_filter.trim().is_empty(),
-        )
-    } else {
-        library_rows.len()
-    };
+    let count = album_count.unwrap_or_else(|| {
+        let view = ui.get_desktop_album_view();
+        let initial = ui.get_desktop_initial();
+        let searching_albums = !state.library.album_filter.trim().is_empty();
+        let visible = controllers::library::project(
+            &mut library_rows, view, ui.get_desktop_sort(), initial.as_str(), searching_albums,
+        );
+        // WebGUI reports the artist inventory for text-only searches. It
+        // switches to the visible count for Hide 0, A-Z and media exclusions.
+        if state.library.navidrome_directory.is_some()
+            && (searching_albums || (view != 2 && initial.is_empty() && state.media_indicator_exclusions.is_empty()))
+        {
+            state.library.artist_inventory_count()
+        } else {
+            visible
+        }
+    });
     ui.set_desktop_count(count as i32);
     ui.set_library_empty_message(if !library_rows.is_empty() {
         ""

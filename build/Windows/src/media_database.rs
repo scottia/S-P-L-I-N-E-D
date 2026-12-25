@@ -1788,7 +1788,7 @@ pub fn reset_media_database(config: &Config) -> Result<DatabaseResetResult, Stri
     if active {
         return Err("Finish or remove pending embedding jobs before resetting the Windows database.".into());
     }
-    transaction.execute_batch("DROP TABLE IF EXISTS navidrome_import")
+    transaction.execute_batch("DROP TABLE IF EXISTS navidrome_import; DROP TABLE IF EXISTS navidrome_artists; DROP TABLE IF EXISTS navidrome_schedule")
         .map_err(db_error("clear the Navidrome import marker"))?;
     for table in [
         "embed_jobs",
@@ -2098,7 +2098,7 @@ fn media_snapshot_inner(
     progress: Option<&mut dyn FnMut(CatalogIndexStatus) -> bool>,
 ) -> Result<MediaSnapshot, String> {
     if let Some(setup) = crate::navidrome_library::connected(config).map_err(|e|e.to_string())? {
-        return crate::navidrome_library::snapshot(config, &setup).map_err(|e|e.to_string());
+        return crate::navidrome_library::snapshot(config, &setup, refresh, progress).map_err(|e|e.to_string());
     }
     let separator_warning =
         crate::artist_separator::ArtistSeparator::warning(&config.scan.artist_separator_regex);
@@ -5796,9 +5796,6 @@ fn publish_index_generation(
     ).map_err(db_error("check local match inventory"))? {
         return Err("No supported tracks. Previous library retained.".into());
     }
-    // Parse the optional export before taking the catalog write lock.
-    let projection = crate::library::stage_projection(connection, config, mapper)
-        .map_err(|error| format!("Prepare Navidrome relationships: {error}"))?;
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error("start atomic catalog publication"))?;
@@ -6042,8 +6039,8 @@ fn publish_index_generation(
             .map_err(db_error("restore saved category for reindexed Album"))?;
     }
 
-    crate::library::publish_projection(&transaction, projection)
-        .map_err(|error| format!("Publish Navidrome relationships: {error}"))?;
+    transaction.execute("DELETE FROM navidrome_links", [])
+        .map_err(db_error("clear old relationships during standalone publication"))?;
     remove_orphaned_artist_credits(&transaction)?;
     transaction
         .execute(

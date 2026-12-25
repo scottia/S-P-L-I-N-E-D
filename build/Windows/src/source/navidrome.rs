@@ -280,6 +280,88 @@ impl NavidromeCompanion {
         })
     }
 
+    /// The library reader uses the same saved connection as artwork discovery.
+    /// Both REST and native requests must stay on the configured server.
+    pub(crate) fn for_inventory(mut credential: NavidromeCredential) -> Result<Self, String> {
+        credential.validate()?;
+        if credential.uses_api_key() {
+            return Err("Navidrome library import requires a saved username and password.".into());
+        }
+        credential.bearer_token.clear();
+        let client = navidrome_client_builder(&credential.server_url)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(45))
+            .build()
+            .map_err(|_| "Cannot initialize the Navidrome library connection.".to_string())?;
+        Ok(Self {
+            client,
+            credential,
+            artwork_cache_stats: Arc::new(NavidromeArtworkCacheCounters::default()),
+            shared_cache: None,
+        })
+    }
+
+    pub(crate) async fn song_page(
+        &self,
+        token: &str,
+        library: u64,
+        offset: usize,
+        limit: usize,
+        descending: bool,
+    ) -> Result<(usize, Vec<Value>), String> {
+        let url = self.native_url("api/song")?;
+        let mut attempt = 0;
+        // Retry only this idempotent page, at the same offset. Never retry an
+        // authentication failure, a scan command, or an artwork operation.
+        let response = loop {
+            let result = self
+                .client
+                .get(url.clone())
+                .header("X-ND-Authorization", format!("Bearer {token}"))
+                .query(&[
+                    ("library_id", library.to_string()),
+                    ("_start", offset.to_string()),
+                    ("_end", (offset + limit).to_string()),
+                    ("_sort", "id".to_string()),
+                    (
+                        "_order",
+                        if descending { "DESC" } else { "ASC" }.to_string(),
+                    ),
+                ])
+                .send()
+                .await;
+            match result {
+                Ok(response) if response.status() == StatusCode::OK => break response,
+                Ok(response)
+                    if attempt < 2
+                        && matches!(response.status().as_u16(), 500 | 502 | 503 | 504) =>
+                {
+                    ()
+                }
+                Err(e) if attempt < 2 && (e.is_timeout() || e.is_connect()) => (),
+                Ok(response) => {
+                    return Err(format!(
+                        "Navidrome song inventory at {offset} returned HTTP {}.",
+                        response.status()
+                    ));
+                }
+                Err(_) => return Err("Navidrome song inventory unavailable.".into()),
+            }
+            attempt += 1;
+            tokio::time::sleep(std::time::Duration::from_secs(attempt)).await;
+        };
+        let total = response
+            .headers()
+            .get("X-Total-Count")
+            .and_then(|n| n.to_str().ok()?.parse::<usize>().ok())
+            .ok_or("Navidrome song count is missing.")?;
+        let rows = response
+            .json::<Vec<Value>>()
+            .await
+            .map_err(|_| "Invalid Navidrome song inventory.")?;
+        Ok((total, rows))
+    }
+
     pub fn with_shared_storage(mut self, storage: Option<crate::storage::Storage>) -> Self {
         self.shared_cache = storage.map(|storage| storage.path("navidrome"));
         self
@@ -359,7 +441,7 @@ impl NavidromeCompanion {
         Ok(())
     }
 
-    async fn native_token(&self) -> Result<String, String> {
+    pub(crate) async fn native_token(&self) -> Result<String, String> {
         if !self.credential.bearer_token.trim().is_empty() {
             return Ok(self.credential.bearer_token.trim().to_string());
         }
@@ -380,7 +462,7 @@ impl NavidromeCompanion {
             .send()
             .await
             .map_err(|error| {
-                safe_request_error("authenticate a Navidrome artist-artwork write", error)
+                safe_request_error("authenticate with Navidrome", error)
             })?;
         if matches!(
             response.status(),
@@ -962,7 +1044,7 @@ impl NavidromeCompanion {
         Ok(Some(path))
     }
 
-    async fn request_value(
+    pub(crate) async fn request_value(
         &self,
         method: &str,
         parameters: &[(&str, String)],
@@ -1170,7 +1252,7 @@ impl Navidrome {
     }
 }
 
-fn navidrome_client(server_url: &str) -> Result<Client, String> {
+fn navidrome_client_builder(server_url: &str) -> reqwest::ClientBuilder {
     let mut builder = Client::builder().user_agent(concat!("SPLINED/", env!("CARGO_PKG_VERSION")));
     // Local Navidrome installations are common. Never route a loopback server
     // through a machine-wide HTTP proxy; doing so both breaks valid local
@@ -1188,6 +1270,10 @@ fn navidrome_client(server_url: &str) -> Result<Client, String> {
         builder = builder.no_proxy();
     }
     builder
+}
+
+fn navidrome_client(server_url: &str) -> Result<Client, String> {
+    navidrome_client_builder(server_url)
         .build()
         .map_err(|error| format!("Unable to create Navidrome HTTP client: {error}"))
 }

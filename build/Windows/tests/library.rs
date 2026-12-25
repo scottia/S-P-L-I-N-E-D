@@ -1,5 +1,150 @@
+use serde_json::{Value, json};
 use splined_core::{embedded_artwork, library::*, review_storage::Storage};
 use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+
+struct Server {
+    address: SocketAddr,
+    songs: Arc<Mutex<Vec<Value>>>,
+    requests: Arc<Mutex<Vec<String>>>,
+    fail_once: Arc<Mutex<Option<usize>>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        drop(TcpStream::connect(self.address));
+        self.worker.take().unwrap().join().unwrap();
+    }
+}
+
+impl Server {
+    fn start(store: &Storage, artists: &[&str], songs: Vec<Value>) -> Result<Self> {
+        let socket = TcpListener::bind("127.0.0.1:0")?;
+        let address = socket.local_addr()?;
+        let dir = store.path("credentials_windows")?;
+        fs::create_dir_all(&dir)?;
+        fs::write(
+            dir.join("navidrome.json"),
+            json!({"server_url":format!("http://{address}"),
+            "username":"fixture","password":"fixture","auth_method":"password"})
+            .to_string(),
+        )?;
+        let artists: Vec<_> = artists
+            .iter()
+            .map(|id| json!({"id":id,"name":id,"roles":["artist"],"albumCount":997}))
+            .collect();
+        let songs = Arc::new(Mutex::new(songs));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let fail_once = Arc::new(Mutex::new(None));
+        let failure = Arc::clone(&fail_once);
+        let data = Arc::clone(&songs);
+        let calls = Arc::clone(&requests);
+        let worker = std::thread::spawn(move || {
+            for stream in socket.incoming() {
+                let mut stream = stream.unwrap();
+                let mut input = BufReader::new(&stream);
+                let mut line = String::new();
+                if input.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                let url = url::Url::parse(&format!(
+                    "http://localhost{}",
+                    line.split_whitespace().nth(1).unwrap()
+                ))
+                .unwrap();
+                let query = url
+                    .query_pairs()
+                    .collect::<std::collections::HashMap<_, _>>();
+                let mut bytes = 0usize;
+                let mut bearer = false;
+                for header in input.by_ref().lines() {
+                    let header = header.unwrap().to_ascii_lowercase();
+                    if header.is_empty() {
+                        break;
+                    }
+                    if let Some(s) = header.strip_prefix("content-length: ") {
+                        bytes = s.parse().unwrap();
+                    }
+                    if header == "x-nd-authorization: bearer native" {
+                        bearer = true;
+                    }
+                }
+                let mut body = vec![0; bytes];
+                input.read_exact(&mut body).unwrap();
+                let method = url
+                    .path()
+                    .trim_start_matches("/rest/")
+                    .trim_end_matches(".view");
+                calls.lock().unwrap().push(method.to_owned());
+                let rows = data.lock().unwrap();
+                let response=match method {
+                    "/auth/login" => {
+                        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["username"],"fixture");
+                        json!({"token":"native"})
+                    }
+                    "/api/song" => {
+                        assert!(bearer);
+                        assert_eq!(query["library_id"],"1");
+                        assert_eq!(query["_sort"],"id");
+                        let start=query["_start"].parse::<usize>().unwrap();
+                        let limit=query["_end"].parse::<usize>().unwrap()-start;
+                        assert!((1..=500).contains(&limit));
+                        let mut retry = failure.lock().unwrap();
+                        let descending=query["_order"]=="DESC";
+                        if descending && *retry == Some(start) {
+                            *retry = None;
+                            write!(stream, "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").unwrap();
+                            continue;
+                        }
+                        if descending {
+                            json!(rows.iter().rev().skip(start).take(limit.min(2)).collect::<Vec<_>>())
+                        } else {
+                            json!(rows.iter().skip(start).take(limit.min(2)).collect::<Vec<_>>())
+                        }
+                    }
+                    _ => {
+                        assert!(!bearer);
+                        assert_eq!(query["u"],"fixture");
+                        let mut value=match method {
+                            "ping"=> json!({"type":"navidrome","openSubsonic":true}),
+                            "getOpenSubsonicExtensions"=>json!({}),
+                            "getMusicFolders"=>json!({"musicFolders":{"musicFolder":[{"id":"1","name":"Music"}]}}),
+                            "startScan"|"getScanStatus"=>json!({"scanStatus":{"scanning":false,"lastScan":"now","count":rows.len()}}),
+                            "search3"=>{
+                                assert_eq!(query["musicFolderId"],"1");
+                                assert_eq!(query["query"],"\"\"");
+                                let offset=query["artistOffset"].parse::<usize>().unwrap();
+                                json!({"searchResult3":{"artist":artists.iter().skip(offset).take(2).collect::<Vec<_>>()}})
+                            }
+                            _=> panic!("Unexpected request: {method}")
+                        };
+                        value["status"]=json!("ok");
+                        json!({"subsonic-response":value})
+                    }
+                }.to_string();
+                write!(stream,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nX-Total-Count: {}\r\nContent-Length: {}\r\n\r\n{}",rows.len(),response.len(),response).unwrap();
+            }
+        });
+        Ok(Self {
+            address,
+            worker: Some(worker),
+            songs,
+            requests,
+            fail_once,
+        })
+    }
+}
+
+fn song(id: &str, path: &str, primary: &str, owner: &str) -> Value {
+    json!({
+        "id":id, "libraryId":1,"path":path, "albumId":id, "artistId":primary, "albumArtistId":owner,
+        "artist":primary,"album":"Same title","title":"Title","mbzRecordingID":"aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",
+        "participants":{"artist":[{"id":primary}],"albumartist":[{"id":owner}]}
+    })
+}
 
 #[test]
 fn isolated_setup_and_restart() -> Result<()> {
@@ -56,17 +201,22 @@ fn standalone_and_projected_comp_reviews() -> Result<()> {
     let rows = choices(&db, &cfg)?;
     assert!(rows[0].comp && rows[0].cover.is_empty());
     assert_eq!(rows[1].cover, "Album/cover.png");
-    let input = store.path("config_windows")?.join("navidrome.jsonl");
-    let mut rows = String::new();
-    for (path, id) in [("Album/a.mp3", "one"), ("Compilations/b.mp3", "two")] {
-        rows.push_str(&serde_json::json!({"path":path,"album_id":id,"track_id":id,"artist":"Test","title":"Title","album":"Same title","recording":"aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa","release_id":"","compilation":false,"credits":["one","two"],"participants":{}}).to_string());
-        rows.push('\n');
-    }
+    // Standalone and connected workspaces have separate installation identities.
+    drop(db);
+    let store = Storage::new(tmp.path().join("live/v4_common"))?;
+    let mut cfg = Setup::create(&store, cfg.music)?;
+    cfg.side = 64;
     cfg.navidrome = "test:1".into();
+    cfg.navidrome_api = true;
     fs::write(store.config_file()?, toml::to_string(&cfg)?)?;
-    fs::write(
-        &input,
-        format!("{rows}{{\"count\":2,\"scope\":\"test:1\"}}\n"),
+    let mut db = open(&store, &cfg)?;
+    let api = Server::start(
+        &store,
+        &["one", "two"],
+        vec![
+            song("one", "Album/a.mp3", "one", "one"),
+            song("two", "Compilations/b.mp3", "one", "two"),
+        ],
     )?;
     refresh(&mut db, &cfg)?;
     let choice = choices(&db, &cfg)?[0].clone();
@@ -79,16 +229,15 @@ fn standalone_and_projected_comp_reviews() -> Result<()> {
         )
     };
     let original = published(&db)?;
-    let wrong = rows.replace("Album/a.mp3", "Album/not-indexed.mp3");
-    fs::write(
-        &input,
-        format!("{wrong}{{\"count\":2,\"scope\":\"test:1\"}}\n"),
-    )?;
+    api.songs.lock().unwrap()[0]["path"] = json!("Album/not-indexed.mp3");
     assert!(refresh(&mut db, &cfg).is_err());
     assert_eq!(published(&db)?, original);
     assert_eq!(choices(&db, &cfg)?[0], choice);
-    fs::write(&input, &rows)?;
+    api.songs.lock().unwrap()[0]["path"] = json!("Album/a.mp3");
+    api.songs.lock().unwrap()[0]["libraryId"] = json!(2);
     assert!(refresh(&mut db, &cfg).is_err());
+    assert_eq!(published(&db)?, original);
+    api.songs.lock().unwrap()[0]["libraryId"] = json!(1);
     assert_eq!(choices(&db, &cfg)?[0].cover, "Album/cover.png");
     let review = Review::prepare(&cfg, choice.clone())?;
     image::DynamicImage::new_rgb8(80, 80).save(&cover)?;
@@ -103,16 +252,10 @@ fn standalone_and_projected_comp_reviews() -> Result<()> {
     assert_eq!(fs::read(source)?, track());
     fs::write(cfg.music.join("Compilations/c.mp3"), track())?;
     fs::remove_file(cover)?;
-    let third = rows
-        .lines()
-        .nth(1)
+    api.songs
+        .lock()
         .unwrap()
-        .replace("b.mp3", "c.mp3")
-        .replace("\"track_id\":\"two\"", "\"track_id\":\"three\"");
-    fs::write(
-        &input,
-        format!("{rows}{third}\n{{\"count\":3,\"scope\":\"test:1\"}}\n"),
-    )?;
+        .push(song("three", "Compilations/c.mp3", "one", "two"));
     assert_eq!(refresh(&mut db, &cfg)?, 3);
     let fallback = choices(&db, &cfg)?
         .into_iter()
@@ -270,35 +413,121 @@ fn native_index_supplies_local_matches_and_comp_progress_without_another_scan() 
 }
 
 #[test]
+fn live_library_retries_one_page_and_reopens_the_last_complete_import() -> Result<()> {
+    use splined_core::{application::LibraryState, media_database, navidrome_library};
+    let tmp = tempfile::tempdir()?;
+    let store = Storage::new(tmp.path().join("v4_common"))?;
+    let music = tmp.path().join("music");
+    let mut rows = Vec::new();
+    for (id, artist, owner) in [
+        ("a", "Owner", "Owner"),
+        ("b", "Guest", "Owner"),
+        ("c", "Other", "Other"),
+    ] {
+        fs::create_dir_all(music.join(id))?;
+        let path = format!("{id}/song.mp3");
+        fs::write(music.join(&path), track())?;
+        rows.push(song(id, &path, artist, owner));
+    }
+    rows[1]["albumId"] = json!("a");
+    let mut cfg = Setup::create(&store, music.clone())?;
+    cfg.navidrome = "house:1".into();
+    cfg.navidrome_api = true;
+    fs::write(store.config_file()?, toml::to_string(&cfg)?)?;
+    let api = Server::start(&store, &["Owner", "Guest", "Other"], rows)?;
+    *api.fail_once.lock().unwrap() = Some(0);
+    let mut config = splined_core::config::Config::default();
+    config.apply_storage(&splined_core::storage::Storage::new(store.root())?);
+    config.library.music_library = music.to_string_lossy().into_owned();
+    let snapshot = media_database::media_snapshot(&config, false)?;
+    let state = LibraryState::from_snapshot(snapshot)?;
+    let directory = state.navidrome_directory.as_ref().unwrap();
+    assert_eq!(directory.ids.len(), 3);
+    assert_eq!(directory.owners.len(), 2);
+    assert_eq!(directory.owners["Owner"].len(), 1);
+    assert_eq!(directory.albums["Guest"].len(), 1);
+    assert_eq!(
+        api.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| *r == "/api/song")
+            .count(),
+        3
+    );
+    assert_eq!(navidrome_library::scan_schedule(&config, None)?, 0);
+    assert!(navidrome_library::scheduled_refresh(&config)?.is_none());
+    assert!(
+        !api.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r == "startScan")
+    );
+
+    // A change of primary credit takes effect on a scheduled import.
+    api.songs.lock().unwrap()[2]["albumArtistId"] = json!("Guest");
+    assert_eq!(navidrome_library::scan_schedule(&config, Some(1))?, 1);
+    let updated =
+        LibraryState::from_snapshot(navidrome_library::scheduled_refresh(&config)?.unwrap())?;
+    let updated = updated.navidrome_directory.unwrap();
+    assert_eq!(updated.owners["Guest"].len(), 1);
+    assert!(!updated.owners.contains_key("Other"));
+    assert!(navidrome_library::scheduled_refresh(&config)?.is_none());
+    assert_eq!(
+        api.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| *r == "startScan")
+            .count(),
+        1
+    );
+    assert_eq!(navidrome_library::scan_schedule(&config, Some(0))?, 0);
+
+    api.songs.lock().unwrap()[2]["libraryId"] = json!(2);
+    assert!(media_database::media_snapshot(&config, true).is_err());
+    api.songs.lock().unwrap()[2]["libraryId"] = json!(1);
+    api.songs.lock().unwrap()[2]["albumArtistId"] = json!("Other");
+    assert!(
+        media_database::media_snapshot_with_progress(&config, true, &mut |stage| stage
+            .current_path
+            != "Finishing Navidrome import")
+        .is_err()
+    );
+    drop(api);
+    // Bypass the warm directory to exercise SQLite restoration while offline.
+    config.library.curated_compilations_path = music.join("Curated").to_string_lossy().into_owned();
+    let reopened = LibraryState::from_snapshot(media_database::media_snapshot(&config, false)?)?;
+    let reopened = reopened.navidrome_directory.unwrap();
+    assert_eq!(updated.ids, reopened.ids);
+    assert_eq!(updated.owners, reopened.owners);
+    assert_eq!(updated.tracks, reopened.tracks);
+    Ok(())
+}
+
+#[test]
 fn navidrome_import_keeps_primary_and_ordered_guests() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let store = Storage::new(tmp.path().join("v4_common"))?;
     let music = tmp.path().join("music");
-    let mut rows = String::new();
+    let mut rows = Vec::new();
     for (folder, id) in [("Album", "record"), ("Compilations", "comp")] {
         fs::create_dir_all(music.join(folder))?;
         let path = format!("{folder}/song.mp3");
         fs::write(music.join(&path), track())?;
-        let row = serde_json::json!({
-            "path":path, "album_id":id, "track_id":id, "artist":"A • Guest", "title":"Title",
-            "album":"Same title", "recording":"aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",
-            "release_id":"", "compilation":false, "credits":["A","Guest"],
-            "participants":{"artist_id":"A","album_artist_id":"Owner",
-            "roles":{"artist":[{"id":"A"},{"id":"Guest"}],"albumartist":[{"id":"Owner"},{"id":"Guest"}]}}
-        });
-        rows.push_str(&format!("{row}\n"));
+        let mut row = song(id, &path, "A", "Owner");
+        row["artist"] = json!("A • Guest");
+        row["participants"]["artist"] = json!([{"id":"A"},{"id":"Guest"}]);
+        row["participants"]["albumartist"] = json!([{"id":"Owner"},{"id":"Guest"}]);
+        rows.push(row);
     }
     image::DynamicImage::new_rgb8(64, 64).save(music.join("Album/cover.png"))?;
     let mut cfg = Setup::create(&store, music.clone())?;
     cfg.navidrome = "house:1".into();
     cfg.navidrome_api = true;
     fs::write(store.config_file()?, toml::to_string(&cfg)?)?;
-    let input = store.config_file()?.with_file_name("navidrome.jsonl");
-    let footer = serde_json::json!({"scope":"house:1","count":2,
-        "sha256":splined_core::review_storage::sha256_hex(rows.as_bytes()),
-        "artists":{"A":{"name":"A","roles":["artist"]},"Guest":{"name":"Guest","roles":["artist"]},
-            "Owner":{"name":"Owner","roles":["albumartist"]}}});
-    fs::write(&input, format!("{rows}{footer}\n"))?;
+    let api = Server::start(&store, &["A", "Guest", "Owner"], rows)?;
     let mut db = open(&store, &cfg)?;
     for _ in 0..2 {
         assert_eq!(refresh(&mut db, &cfg)?, 2);
@@ -340,7 +569,25 @@ fn navidrome_import_keeps_primary_and_ordered_guests() -> Result<()> {
     let local = splined_core::navidrome_library::local_covers(&config, &target, "")?;
     assert_eq!(local[0].cover_path, music.join("Album/cover.png"));
     assert!(splined_core::navidrome_library::local_covers(&config, &target, "wrong")?.is_empty());
-    fs::write(&input, rows)?;
+    assert_eq!(
+        api.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| *r == "/api/song")
+            .count(),
+        2
+    );
+    assert!(
+        !api.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r == "startScan")
+    );
+    api.songs.lock().unwrap()[1]["id"] = json!("record");
+    assert!(refresh(&mut db, &cfg).is_err());
+    drop(api);
     assert!(refresh(&mut db, &cfg).is_err());
     assert_eq!(choices(&db, &cfg)?[0].album_key, "nd:house:1:record");
     assert_eq!(fs::read(music.join("Compilations/song.mp3"))?, track());
@@ -353,7 +600,7 @@ fn navidrome_comp_uses_song_evidence_and_verified_pictures() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let store = Storage::new(tmp.path().join("v4_common"))?;
     let music = tmp.path().join("music");
-    let mut rows = String::new();
+    let mut rows = Vec::new();
     for (id, title, duration, credit) in [
         ("Album", "Title?", 296.2, "A"),
         ("First", "Title", 296.0, "A"),
@@ -370,20 +617,18 @@ fn navidrome_comp_uses_song_evidence_and_verified_pictures() -> Result<()> {
         bytes[9] += artist.len() as u8;
         bytes.splice(26..26, artist.iter().copied());
         fs::write(music.join(&path), bytes)?;
-        let mut row = serde_json::json!({
-            "path":path, "album_id":id, "track_id":id, "artist":"Artist", "title":title,
-            "album":id, "recording":if id=="Album" {"aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"} else {""},
-            "release_id":"", "compilation":id!="Album", "credits":[credit],
-            "participants":{"artist_id":credit,"album_artist_id":"Owner","duration":duration,
-            "roles":{"artist":[{"id":credit}],"albumartist":[{"id":"Owner"}]}}
-        });
-        if id == "First" {
-            row["participants"]
-                .as_object_mut()
-                .unwrap()
-                .remove("duration");
+        let mut row = song(id, &path, credit, "Owner");
+        row["artist"] = json!("Artist");
+        row["title"] = json!(title);
+        row["album"] = json!(id);
+        row["compilation"] = json!(id != "Album");
+        if id != "Album" {
+            row["mbzRecordingID"] = json!("");
         }
-        rows.push_str(&format!("{row}\n"));
+        if id != "First" {
+            row["duration"] = json!(duration);
+        }
+        rows.push(row);
     }
     let cover = music.join("Album/cover.png");
     image::DynamicImage::new_rgb8(64, 64).save(&cover)?;
@@ -395,14 +640,7 @@ fn navidrome_comp_uses_song_evidence_and_verified_pictures() -> Result<()> {
     cfg.navidrome = "house:1".into();
     cfg.navidrome_api = true;
     fs::write(store.config_file()?, toml::to_string(&cfg)?)?;
-    let footer = serde_json::json!({"scope":"house:1","count":7,
-        "sha256":splined_core::review_storage::sha256_hex(rows.as_bytes()),
-        "artists":{"A":{"name":"A","roles":["artist"]},"B":{"name":"B","roles":["artist"]},
-            "Owner":{"name":"Owner","roles":["albumartist"]}}});
-    fs::write(
-        store.config_file()?.with_file_name("navidrome.jsonl"),
-        format!("{rows}{footer}\n"),
-    )?;
+    let _api = Server::start(&store, &["A", "B", "Owner"], rows)?;
     let mut db = open(&store, &cfg)?;
     assert_eq!(refresh(&mut db, &cfg)?, 7);
     let mut config = splined_core::config::Config::default();

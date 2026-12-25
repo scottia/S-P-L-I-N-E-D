@@ -968,19 +968,25 @@ impl ScanController {
                     app.media_refresh_phase = status.phase.clone();
                     app.media_refresh_current_path = status.current_path.clone();
                     app.media_refresh_completed = status.completed_albums;
-                    app.media_refresh_total = total;
                     app.media_refresh_percent = percent;
                     app.media_refresh_errors = status.error_count;
-                    app.operation_status = format!(
-                        "Index {} · {}% · {}/~{} Albums · {} changed · {} errors · {}",
-                        status.phase,
-                        percent,
-                        status.completed_albums,
-                        total,
-                        status.changed_albums,
-                        status.error_count,
-                        status.current_path
-                    );
+                    if status.phase == "Navidrome" {
+                        // Artist and song pages do not report an album percentage.
+                        app.media_refresh_total = 0;
+                        app.operation_status = format!("Navidrome · {}", status.current_path);
+                    } else {
+                        app.media_refresh_total = total;
+                        app.operation_status = format!(
+                            "Index {} · {}% · {}/~{} Albums · {} changed · {} errors · {}",
+                            status.phase,
+                            percent,
+                            status.completed_albums,
+                            total,
+                            status.changed_albums,
+                            status.error_count,
+                            status.current_path
+                        );
+                    }
                     app.operation_tone = if status.error_count > 0 {
                         "red".into()
                     } else {
