@@ -2217,18 +2217,45 @@ class Services:
         cover = self.catalog.album_cover_path(row, static_only=True)
         if not cover:
             raise ValueError("A readable local album cover is required")
+        if not signature:
+            raise ValueError("Reopen the album to review the current artwork.")
+        return self._accept_existing_album(row, cover, signature=signature)
+
+    def _accept_existing_album(self, row, cover, *, signature=None, cancelled=None):
+        """Verify the existing files once, then record only the verified album."""
+        album_id = row["album_key"]
+
+        def stamp(path):
+            stat = path.stat()
+            return stat.st_size, stat.st_mtime_ns
+
+        cover_stamp = stamp(cover)
+        if signature is None:
+            # The batch accepts the actual green cover, never a hypothetical
+            # resized or upscaled version of a different source.
+            candidate = scan.inspect_candidate_file(cover, "local", -2)
+            cfg = self.runtime.cfg
+            if (core.classify_range(min(candidate.width, candidate.height), cfg) != "Ideal"
+                    or not scan.select_auto_ideal([candidate], cfg, core.formats(cfg))):
+                return None
         files = self.album_files(row)
         total = len(files)
         if not total or total != row["track_count"]:
             raise ValueError("The album file count changed. Refresh the library and review the album again.")
+        file_stamps = [stamp(path) for path in files]
         side = int(self.catalog.comp_thumbnail_side)
         summary = embedded_album_artwork_summary(
             files, side, album_id=album_id, cover=cover, verify_pixels=True,
         )
         if summary["outside_preference"]:
             raise ValueError(f"Every track needs readable {side} × {side} front artwork. Review this album again.")
-        if not signature or summary["save_existing_sha256"] != signature:
+        if (not summary["save_existing_sha256"]
+                or (signature is not None and summary["save_existing_sha256"] != signature)
+                or cover_stamp != stamp(cover) or files != self.album_files(row)
+                or file_stamps != [stamp(path) for path in files]):
             raise ValueError("The album artwork changed. Reopen the album to review the current artwork.")
+        if cancelled and cancelled():
+            raise core.InteractionCancelled()
         with Image.open(cover) as picture:
             width, height = picture.size
         now = tags.utc_now()
@@ -2236,6 +2263,12 @@ class Services:
             # Check membership after the physical read, including same-count
             # replacements and a Navidrome refresh during review.
             current = db.execute("SELECT * FROM albums WHERE album_key=? FOR UPDATE", (album_id,)).fetchone()
+            if signature is None and current and (
+                current["bypassed"] or str(current["status"]).casefold() in {"bypassed", "timeout", "partial", "error"}
+                or db.execute("SELECT 1 FROM web_jobs WHERE kind='embed-album' AND payload->>'album_id'=? "
+                              "AND state NOT IN ('done','failed','cancelled') LIMIT 1", (album_id,)).fetchone()
+            ):
+                return None
             indexed = db.execute("SELECT path FROM tracks WHERE album_key=?", (album_id,)).fetchall()
             if (not current or any(current[k] != row[k] for k in ("path", "artist_key", "track_count"))
                     or len(indexed) != total or {Path(t["path"]) for t in indexed} != set(files)):
@@ -4075,6 +4108,7 @@ class Services:
         return result
 
     def run_scan(self, payload, adapter):
+        self.catalog.reload_categories()
         album_ids = payload.get("album_ids")
         if not album_ids and payload.get("artist_id"):
             with closing(self.runtime.database.connect()) as db:
@@ -4094,6 +4128,8 @@ class Services:
         total = len(rows)
         reviewed = 0
         missing_releases = 0
+        saved_albums = []
+        covered_pending = 0
         adapter.progress({"completed": 0, "total": total, "message": "Loading Artist Albums"})
         for position, row in enumerate(rows, 1):
             if adapter.cancelled():
@@ -4103,6 +4139,37 @@ class Services:
                 "album": row["album_name"],
                 "artist": row["artist_name"],
             }
+            # Inspect the current folder before release resolution or provider work.
+            # Existing covers that need attention stay available for manual review.
+            if payload.get("artist_id"):
+                try:
+                    cover = self.catalog.album_cover_path(row)
+                    existing = cover is not None or self.catalog.has_cover_file(Path(row["path"]).iterdir())
+                except (OSError, SyntaxError, Image.DecompressionBombError):
+                    # An inaccessible folder is not evidence of missing artwork.
+                    covered_pending += 1
+                    adapter.progress({"completed": position, "total": total,
+                                      "message": "Unable to check cover · " + row["album_name"]})
+                    continue
+                if existing:
+                    saved = None
+                    if (cover and cover.suffix.casefold() != ".webp"
+                            and self.runtime.cfg.get("mode") == "write"):
+                        adapter.progress({"completed": position - 1, "total": total,
+                                          "message": "Checking existing artwork · " + row["album_name"]})
+                        try:
+                            with self.runtime.processing:
+                                saved = self._accept_existing_album(row, cover, cancelled=adapter.cancelled)
+                        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError, core.SplinedError) as exc:
+                            core.debug_log(f"album.batch.existing review={row['album_key']!r} reason={exc}")
+                    if saved:
+                        saved_albums.append(dict(saved, cover=self.catalog.image(cover)))
+                    else:
+                        covered_pending += 1
+                    adapter.progress({"completed": position, "total": total, "saved_albums": list(saved_albums),
+                                      "message": ("Existing artwork verified · " if saved else "Review existing cover · ")
+                                                 + row["album_name"]})
+                    continue
             release_id = str(row["musicbrainz_albumid"] or "").strip()
             if not release_id:
                 release_id = self.catalog.album_release_id(row, self.album_files(row))
@@ -4170,6 +4237,8 @@ class Services:
             "reviewed": reviewed,
             "total": total,
             "missing_releases": missing_releases,
+            "verified_existing": len(saved_albums),
+            "covered_pending": covered_pending,
             "mode": self.runtime.cfg.get("mode", "read"),
         }
 

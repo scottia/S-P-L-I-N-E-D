@@ -623,10 +623,22 @@ const displayProfiles = (() => {
     place($("taskChoices"), "resetEnhancements");
     const order = extra(query(".library-list-header"), "Sort  ⇅", "sortList");
     const expand = extra(query(".library-list-header"), "Albums", "albumChildren");
+    function showAlbumView() {
+      const open = artistAlbumView !== "collapsed";
+      $("artistList").classList.toggle("expanded", open);
+      expand.setAttribute("aria-expanded", String(open));
+      expand.setAttribute("aria-controls", "artistList");
+      expand.textContent = !open ? "Albums" : artistAlbumView === "expanded" ? "Hide 0 Albums" : "Show All";
+      expand.title = !open ? "Show albums under the selected artist" : artistAlbumView === "expanded"
+        ? "Hide artists with zero albums" : "Show all artists and collapse albums";
+    }
+    showAlbumView();
     expand.onclick = () => {
-      const open = $("artistList").classList.toggle("expanded");
-      expand.setAttribute("aria-pressed", String(open));
-      expand.textContent = open ? "Hide Albums" : "Albums";
+      const previous = artistAlbumView;
+      artistAlbumView = previous === "collapsed" ? "expanded" : previous === "expanded" ? "nonempty" : "collapsed";
+      try { localStorage.setItem(artistAlbumViewKey, artistAlbumView); } catch { /* Keep the session choice. */ }
+      showAlbumView();
+      if (previous !== "collapsed") renderLibrary();
     };
     order.onclick = () => {
       artistListSort = (artistListSort + 1) % 3;
@@ -831,7 +843,7 @@ const displayProfiles = (() => {
     $("libraryListTitle").disabled = byAlbum;
     $("libraryListTitle").title = byAlbum ? "" : "Filter artists by first letter";
     $("sortList").hidden = !artists;
-    $("albumChildren").hidden = !artists || !state.artist || !!$("albumSearch").value;
+    $("albumChildren").hidden = byAlbum;
     setText($("sortList"), ["Sort  ⇅", "Name  ⇅", "Albums  ⇅"][artistListSort]);
     const albums = (state.artist?.albums || []).filter(item => artistFileListAlbum(item) && mediaMatches(item, "album", state.artist));
     const selected = state.album;

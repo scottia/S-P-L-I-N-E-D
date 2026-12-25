@@ -399,6 +399,69 @@ class Postgres(unittest.TestCase):
             catalog.set_album_category("nd:house:1:Sampler", "")
             self.assertEqual(albums("albums"), both)
 
+    def test_artist_batch_only_searches_missing_covers_and_verifies_green_albums(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root / "v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        rows = navidrome_api(self, store)
+        release = "dddddddd-dddd-4ddd-addd-dddddddddddd"
+        rows[0].update(albumArtistId="A", mbzAlbumId=release)
+        first = music / "Record/track.mp3"
+        (first.parent / "second.mp3").write_bytes(first.read_bytes())
+        rows.append(dict(rows[0], id="Record2", path="Record/second.mp3"))
+        for key in ("Lower", "Wrong", "Webp", "Broken", "Missing"):
+            folder = music / key
+            folder.mkdir()
+            (folder / "track.mp3").write_bytes(first.read_bytes())
+            rows.append(dict(rows[0], id=key+"1", albumId=key, path=key+"/track.mp3", album=key))
+        app = create_app(store, token=TOKEN, start_worker=False)
+        client = self.enterContext(TestClient(app))
+        enroll(client)
+        service = app.state.context.require()
+        app.state.context.navidrome_imports.refresh(manual=True)
+        service.runtime.cfg["mode"] = "write"
+        side = service.catalog.comp_thumbnail_side
+        for path in music.rglob("*.mp3"):
+            size = side // 2 if path.parent.name == "Wrong" else side
+            image = BytesIO()
+            Image.new("RGB", (size, size), "orange").save(image, format="JPEG")
+            tags = ID3(path)
+            tags.setall("APIC", [APIC(mime="image/jpeg", type=3, data=image.getvalue())])
+            tags.save(path)
+        # Cover changes after indexing must be respected without a rescan.
+        (music / "Record/cover.png").unlink()
+        for key in ("Record", "Lower", "Wrong"):
+            dims = (1200, 1200) if key == "Lower" else (1800, 1804)
+            Image.new("RGB", dims, "red").save(music / key / "Cover.JPG")
+        Image.new("RGB", (1800, 1800), "red").save(music / "Webp/cover.webp")
+        (music / "Broken/cover.png").write_bytes(b"unreadable")
+
+        def snapshot():
+            return {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in music.rglob("*") if p.is_file()}
+
+        prefix = "nd:house:1:"
+        payload = dict(artist_id="A", album_ids=[prefix+r["albumId"] for r in rows])
+        adapter = Mock()
+        adapter.cancelled.return_value = False
+        before = snapshot()
+        with patch.object(service, "search_album", return_value={"candidates":[]}) as search:
+            result = service.run_scan(payload, adapter)
+            search.assert_called_once_with(prefix+"Missing", release_id=release)
+        self.assertEqual(result["total"], 6)
+        self.assertEqual(result["verified_existing"], 1)
+        self.assertEqual(result["covered_pending"], 4)
+        self.assertEqual(snapshot(), before)
+        record = service.album_row(prefix+"Record")
+        self.assertEqual(record["status"], "processed")
+        self.assertEqual(record["embedded_tracks"], 2)
+        self.assertEqual(record["embedded_validation_status"], "verified")
+        for key in ("Lower", "Wrong", "Webp", "Broken", "Missing"):
+            self.assertNotEqual(service.album_row(prefix+key)["status"], "processed")
+            album = client.get("/api/album", params={"id":prefix+key}).json()
+            self.assertEqual(album["cover_file_present"], key != "Missing")
+
     def test_save_album_accepts_existing_front_covers_without_embedding(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

@@ -1040,6 +1040,12 @@ function compTrackStatusLabel(track) {
 // same space so the scroll range stays stable, even during a fast touch scroll.
 const ARTISTS_PER_GROUP = 24;
 let artistListSort = 0;
+const artistAlbumViewKey = "splined.artist-album-view.v1";
+let artistAlbumView = "collapsed";
+try {
+  const saved = localStorage.getItem(artistAlbumViewKey);
+  if (saved === "expanded" || saved === "nonempty") artistAlbumView = saved;
+} catch { /* Browser storage is optional. */ }
 let artistWindow = null;
 
 function appendArtistRow(parent, artist, portraits) {
@@ -1124,9 +1130,12 @@ function artistInitial(name) {
 
 // The published artist list already includes text search. Both the picker
 // and its results use the same live Media Filter, including restored locks.
+function artistInListScope(artist, letter = state.artistLetter) {
+  return (artistAlbumView !== "nonempty" || Number(artist.albums) > 0) &&
+    (!letter || artistInitial(artist.name) === letter);
+}
 function libraryArtistMatches(artist, letter = state.artistLetter) {
-  return (!letter || artistInitial(artist.name) === letter) &&
-    (!state.mediaExcludedStates.size || mediaMatches(artist, "artist"));
+  return artistInListScope(artist, letter) && (!state.mediaExcludedStates.size || mediaMatches(artist, "artist"));
 }
 
 function renderLibraryContents() {
@@ -1180,11 +1189,12 @@ function renderLibraryContents() {
     // The catalog matches the complete local alias vocabulary. Keep its last
     // published results visible while a new typed query is pending.
     const visibleArtists = state.artists.filter(artist => libraryArtistMatches(artist));
-    if (state.artistLetter || state.mediaExcludedStates.size) {
+    if (artistAlbumView === "nonempty" || state.artistLetter || state.mediaExcludedStates.size) {
       $("artistCount").textContent = String(visibleArtists.length);
     }
     if (!visibleArtists.length) {
-      list.append(node("p", "empty-copy", state.artistLetter ? "No artists in this section." : state.artists.length
+      list.append(node("p", "empty-copy", state.artistLetter ? "No artists in this section." :
+        artistAlbumView === "nonempty" ? "No artists with albums match these filters." : state.artists.length
         ? "No Artists match the Media Filter." : "No Artists match this search."));
     } else renderArtistRows(list, visibleArtists, portraits);
   } else {
@@ -1392,7 +1402,7 @@ function mediaFilterProjection(settings = activeMediaClassification()) {
   const byArtist = state.libraryMode === "artists";
   const byAlbum = byArtist && !!$("albumSearch").value.trim();
   const artist = byArtist && !byAlbum && state.artist && selectedMedia(state.artist)
-    && state.artists.some(row => row.id === state.artist.id) ? state.artist : null;
+    && state.artists.some(row => row.id === state.artist.id && artistInListScope(row)) ? state.artist : null;
   const albums = artist ? artistOverviewAlbums(artist, false)
     : byAlbum ? state.albumLibraryMatches.filter(artistFileListAlbum) : byArtist ? [] : state.albumsIndex;
   const counts = new Map();
@@ -1409,8 +1419,7 @@ function mediaFilterProjection(settings = activeMediaClassification()) {
     for (const track of tracks.values()) count(compFileListName(track, settings).key);
   } else if (byArtist && !byAlbum) {
     for (const item of state.artists) {
-      if (!state.artistLetter || artistInitial(item.name) === state.artistLetter)
-        count(artistDisplayNameRule(item, settings).key);
+      if (artistInListScope(item)) count(artistDisplayNameRule(item, settings).key);
     }
   } else {
     for (const album of albums) count(albumFileListName(album, null, settings).key);
@@ -2709,6 +2718,11 @@ async function saveCompArtwork(targets, artistId) {
     if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
     renderReview();
     const finished = !skipped.length && saved === targets.length && displayProfiles.finishCompResults();
+    if (finished && artistId && current() && state.compReportVisible) {
+      state.compPreferredAlbum = null;
+      state.compAlbums = state.compGroups;
+      displayProfiles.returnToArtist();
+    }
     setStatus(`Saved ${saved} COMP track${saved === 1 ? "" : "s"}`
       + (skipped.length ? ` · ${skipped.length} skipped · ${skipped[0].reason}`
         : finished ? " · COMP Report complete" : ""),
@@ -2928,6 +2942,7 @@ function renderCompWorkspace() {
     artist ? probeArtistCompStatuses() : probeFallbackStatuses()));
   action("reportRepair", `Repair (${repairs.length})`, writable && !busy && !checking && state.compRepairEnabled && repairs.length,
     () => runAction(() => runProcessingCommand("Repairing COMP thumbnails…", artist ? repairArtistComp : repairFallback)));
+  $("reportSave").style.setProperty("--completed-artist", keyNameRule("ARTIST", ["artist_complete"]).hex);
   action("reportSave", `Save COMP (${targets.length})`, writable && !busy && !checking && targets.length,
     () => saveCompArtwork(targets, artistId));
   const searching = compReviewSearching();
@@ -4976,12 +4991,21 @@ async function chooseAlbum(id, toggleFallback = false) {
   if (typeof displayProfiles !== "undefined") displayProfiles.enter("album");
   const pending = {id, request, ready: loadSelectedAlbum(id, toggleFallback, request)};
   state.pendingAlbumSelection = pending;
+  let findMissing = false;
   try {
-    await pending.ready;
+    findMissing = await pending.ready;
   } catch (error) {
     if (request === state.selectionRequest) setStatus(error.message, "error");
   } finally {
     if (state.pendingAlbumSelection === pending) state.pendingAlbumSelection = null;
+  }
+  // Use the normal Find Images action only after the selection has settled.
+  // The action also owns Stop/Skip, so never invoke it over active work.
+  if (findMissing && request === state.selectionRequest && state.album?.id === id &&
+      state.editorMode === "album" && !state.launchActive && !state.launchStopping &&
+      !state.albumSearchActive && !state.writePending && !state.queuedDecisionPending &&
+      !state.queuedDecision && !activeLaunchJobs().length && !albumEmbedIsStaged(id)) {
+    return runAction(activateCandidateWork);
   }
 }
 async function loadSelectedAlbum(id, toggleFallback, request) {
@@ -5029,12 +5053,14 @@ async function loadSelectedAlbum(id, toggleFallback, request) {
     state.candidates = fallback ? [] : album.candidates || [];
     resetCandidateFilters();
     if (!fallback) updateSourceCounts("cover", state.candidates);
-    if (!fallback && typeof displayProfiles !== "undefined") displayProfiles.resumeEdit();
+    const resumed = !fallback && typeof displayProfiles !== "undefined" && displayProfiles.resumeEdit();
     renderAll();
     auditEvent("selection-change", fallback ? "comp-album" : "album", {scope: {artist_id: state.artist?.id || album.artist_id, album_id: album.id}, details: {library_mode: state.libraryMode}});
     setStatus(fallback ? `COMP ready · ${tracks.length} tracks · ${tracks.filter(item => !item.completed).length} pending · validating recorded thumbnails`
       : "Loaded " + album.artist_name + " · " + album.name + " · " + album.tracks + " tracks");
     if (fallback) probeFallbackStatuses({onOpen: !toggleFallback});
+    return !fallback && !resumed && !album.cover && !album.cover_found && !album.static_cover_found &&
+      !(album.cover_file_present ?? album.webp_found);
   } catch (error) { if (request === state.selectionRequest) setStatus(error.message, "error"); }
 }
 async function selectFallbackTrack(key, previewOnly, autoLaunch = true) {

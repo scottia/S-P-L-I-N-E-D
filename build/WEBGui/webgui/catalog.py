@@ -1257,6 +1257,12 @@ class Catalog:
         except (OSError, ValueError):
             return False
 
+    def has_cover_file(self, entries) -> bool:
+        """Skip automatic searches even for an unreadable cover or WebP-only artwork."""
+        stems = {"cover", (self.cover_stem or "cover").strip().casefold()}
+        return any(path.stem.casefold() in stems and path.suffix.casefold() in IMAGE_EXTENSIONS
+                   and path.is_file() for path in entries)
+
     def album_cover_path(self, row, *, static_only: bool = False) -> Path | None:
         """Resolve readable canonical cover art instead of trusting a stale path."""
         raw = str(row["cover_path"] or "").strip()
@@ -4609,14 +4615,14 @@ class Catalog:
         if not inside(folder, self.music):
             raise KeyError("Album is outside the configured library")
         candidates = []
-        if not fallback:
-            for file in sorted(folder.iterdir(), key=lambda path: path.name.casefold()):
-                if file.is_file() and not file.is_symlink() and file.suffix.casefold() in IMAGE_EXTENSIONS:
-                    try:
-                        candidates.append({"source": "Album folder", "kind": "cover",
-                                           "image": self.image(file), **image_metadata(file)})
-                    except (OSError, ValueError):
-                        pass
+        entries = [] if fallback else sorted(folder.iterdir(), key=lambda path: path.name.casefold())
+        for file in entries:
+            if file.is_file() and not file.is_symlink() and file.suffix.casefold() in IMAGE_EXTENSIONS:
+                try:
+                    candidates.append({"source": "Album folder", "kind": "cover",
+                                       "image": self.image(file), **image_metadata(file)})
+                except (OSError, ValueError):
+                    pass
         cover = None if fallback else self.album_cover_path(row)
         static_cover = (
             cover if cover is not None and cover.suffix.casefold() != ".webp" else None
@@ -4656,6 +4662,7 @@ class Catalog:
                 if "embedded_validation_status" in row else "unknown",
             "embedded_classification_cached": "embedded_classification_cached" in row.keys(),
             "cover_found": cover is not None,
+            "cover_file_present": cover is not None or self.has_cover_file(entries),
             "static_cover_found": cover is not None and cover.suffix.casefold() != ".webp",
             "webp_found": not fallback and bool(row["webp_found"]),
             "animated_webp": bool(row["webp_found"]) and animated_canonical_cover(folder),

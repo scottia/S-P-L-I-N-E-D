@@ -1427,7 +1427,11 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #taskReport :is(#reportActions button,#reviewNext,#trackSteps button,#skipTrack,#findTrackArt) {
     min-height:42px; padding:0 14px; border-radius:22px; background:var(--soft); color:var(--ink); font-weight:650; font-size:13px;
   }
-  & #taskReport #reportActions :is(#reportLaunch,#reportSave), & #taskReport #reviewNext, & #taskReport #taskCommit #findTrackArt {
+  & #taskReport #reportActions #reportSave {
+    color:var(--completed-artist,var(--green)); border:1px solid color-mix(in srgb,currentColor 58%,transparent);
+    background:color-mix(in srgb,currentColor 13%,var(--studio)); font-weight:600;
+  }
+  & #taskReport #reportActions #reportLaunch, & #taskReport #reviewNext, & #taskReport #taskCommit #findTrackArt {
     background:color-mix(in srgb,var(--accent) 12%,var(--surface)); color:var(--accent);
     border:1px solid color-mix(in srgb,var(--accent) 40%,transparent);
   }

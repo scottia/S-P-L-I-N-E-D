@@ -91,6 +91,15 @@ function processingControlBlocked(control, blocked) {
   return blocked;
 }
 
+function albumBatchSummary(result) {
+  result ||= {};
+  const count = result.total ?? 0;
+  const parts = [count + (count === 1 ? " album" : " albums")];
+  if (result.verified_existing) parts.push(result.verified_existing + " verified locally");
+  if (result.covered_pending) parts.push("Review existing cover · " + result.covered_pending);
+  if (result.missing_releases) parts.push("Missing release · " + result.missing_releases);
+  return parts.join(" · ");
+}
 function processingJobResult(job) {
   const label = job.kind === "scan" ? "Artist Album review" : job.kind === "comp" ? "COMP work" : "Album embedding";
   const album = job.payload?.name;
@@ -100,7 +109,7 @@ function processingJobResult(job) {
   if (job.state === "staged") return ["Staged", album || "Album ready for Start Staged", "staged"];
   if (job.kind === "embed-album") return job.result?.verified
     ? ["Verified", completedEmbedStatusMessage(job), "done"] : ["Embedding finished", album || label, "idle"];
-  if (job.kind === "scan") return ["Review finished", `${job.result?.total ?? 0} Albums in the batch`, "idle"];
+  if (job.kind === "scan") return ["Review finished", albumBatchSummary(job.result), "idle"];
   const result = job.result || {};
   if (result.unresolved || result.failed) return ["COMP needs review",
     [album, result.unresolved ? `${result.unresolved} unresolved` : "", result.failed ? `${result.failed} failed` : ""].filter(Boolean).join(" · "), "error"];
@@ -2409,9 +2418,17 @@ async function performJobsPoll() {
       && indexTerminalState(job) && (job.id === state.submittedIndexJobId || job.id === state.indexJobId
         || (priorJobs.has(job.id) && !indexTerminalState(priorJobs.get(job.id)))));
     state.jobs = jobs; state.queueControls = queueControls;
-    let matchesChanged = false;
+    let matchesChanged = false, albumsChanged = false;
     for (const job of jobs) {
       const prior = priorJobs.get(job.id);
+      if (job.kind === "scan" && job.progress?.saved_albums && (prior || job.id === state.reviewJobId)) {
+        const previous = prior?.progress?.saved_albums?.length || 0;
+        for (const album of job.progress.saved_albums.slice(previous)) {
+          publishAlbumStatus(album);
+          state.mediaSelected.delete(album.id);
+          albumsChanged = true;
+        }
+      }
       if (!prior || !job.progress?.comp_album_matches || job.payload?.artist_id !== state.artist?.id) continue;
       const processed = prior.progress?.comp_album_matches?.length || 0;
       for (const result of job.progress.comp_album_matches.slice(processed)) {
@@ -2419,6 +2436,10 @@ async function performJobsPoll() {
           {...result, thumbnail: result.image, save_existing_sha256: null});
         matchesChanged = true;
       }
+    }
+    if (albumsChanged) {
+      syncSelectedArtistStatus();
+      renderLibrary(); renderHero();
     }
     if (matchesChanged && state.compReportVisible) renderCompWorkspace();
     if (typeof displayProfiles !== "undefined" && jobs.some(displayProfiles.ownsBatch))
@@ -2518,9 +2539,7 @@ async function performJobsPoll() {
             if (!completedEmbedJobs.some(item => item.id === job.id))
               setStatus(completedEmbedStatusMessage(job), "ready");
           } else if (job.kind === "scan") {
-            const missing = job.result?.missing_releases || 0;
-            const skipped = missing ? ` · ${missing} skipped pending MusicBrainz release selection` : "";
-            setStatus(`Album batch complete · ${job.result?.total ?? 0} albums${skipped}`);
+            setStatus("Album batch complete · " + albumBatchSummary(job.result));
           } else if (job.kind === "comp") {
             const unresolved = Number(job.result?.unresolved || 0) + Number(job.result?.failed || 0);
             const sameReport = selection === state.selectionRequest && report === state.compReportRequest &&
