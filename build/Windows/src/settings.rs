@@ -148,9 +148,69 @@ pub struct ArtistLookupOverride {
 
 pub type CompReportSwaps = BTreeMap<String, BTreeMap<String, String>>;
 
+/// Native presentation only. These values never change artwork or library paths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DisplayPreferences {
+    pub icon_choice: u8,
+    pub launch_mode: u8,
+    pub use_unknown: bool,
+    pub show_banner: bool,
+    pub stretch_banner: bool,
+    pub high_resolution: bool,
+    pub halo: bool,
+    pub base_theme: u8,
+    pub liquid_glass: bool,
+    pub edge_blur: u8,
+    pub tint: u8,
+    pub custom_tint: [u8; 3],
+    pub frame_color: [u8; 3],
+    pub custom_frame: bool,
+    pub separate_buttons: bool,
+    pub library_color: [u8; 3],
+    pub artwork_layout: u8,
+    pub background_style: u8,
+    pub control_style: u8,
+    pub display_profile: u8,
+    pub orientation: u8,
+    pub density: u8,
+    pub remember_display: bool,
+}
+
+impl Default for DisplayPreferences {
+    fn default() -> Self {
+        Self {
+            icon_choice: 0,
+            launch_mode: 0,
+            use_unknown: true,
+            show_banner: true,
+            stretch_banner: false,
+            high_resolution: true,
+            halo: false,
+            base_theme: 0,
+            liquid_glass: true,
+            edge_blur: 1,
+            tint: 0,
+            custom_tint: [255, 83, 123],
+            frame_color: [75, 163, 255],
+            custom_frame: false,
+            separate_buttons: false,
+            library_color: [181, 138, 255],
+            artwork_layout: 0,
+            background_style: 0,
+            control_style: 0,
+            display_profile: 0,
+            orientation: 0,
+            density: 0,
+            remember_display: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPreferences {
+    pub display: DisplayPreferences,
     pub desktop_album_view: u8,
     pub desktop_profile_path: String,
     pub desktop_profile_version: String,
@@ -269,6 +329,7 @@ pub struct UiPreferences {
 impl Default for UiPreferences {
     fn default() -> Self {
         Self {
+            display: DisplayPreferences::default(),
             desktop_album_view: 0,
             desktop_profile_path: String::new(),
             desktop_profile_version: String::new(),
@@ -790,7 +851,9 @@ fn shrink_pair_to_total(
 
 pub fn normalize_appearance(value: &str) -> String {
     match value.trim().to_ascii_lowercase().as_str() {
-        "default" | "system" => "Default",
+        "default" => "Default",
+        "system" => "System",
+        "custom" => "Custom",
         "light" => "Light",
         "dark" => "Dark",
         "chalk" => "Chalk",
@@ -1216,6 +1279,19 @@ fn portable_path(root: &Path, value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn display_preferences_round_trip_and_upgrade_an_existing_windows_profile() {
+        let mut prefs: UiPreferences = toml::from_str("appearance = 'Dark'").unwrap();
+        assert_eq!(prefs.display, DisplayPreferences::default());
+        prefs.appearance = normalize_appearance("custom");
+        prefs.display.display_profile = 2;
+        prefs.display.library_color = [50, 210, 130];
+        prefs.display.custom_frame = true;
+        prefs.display.launch_mode = 1;
+        let saved = toml::to_string_pretty(&prefs).unwrap();
+        assert_eq!(toml::from_str::<UiPreferences>(&saved).unwrap(), prefs);
+    }
+
     use super::*;
     use tempfile::TempDir;
 
@@ -1936,7 +2012,7 @@ window_height = 1977
         assert!(layout.maximized);
         assert_eq!(normalize_appearance("light"), "Light");
         assert_eq!(normalize_appearance("chalk"), "Chalk");
-        assert_eq!(normalize_appearance("system"), "Default");
+        assert_eq!(normalize_appearance("system"), "System");
         assert_eq!(normalize_appearance("anything else"), "Default");
     }
 }

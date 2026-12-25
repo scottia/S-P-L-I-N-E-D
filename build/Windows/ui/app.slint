@@ -1,3 +1,5 @@
+import { AlbumArtwork } from "screens/album-artwork.slint";
+import { DisplayProfiles } from "screens/display.slint";
 import { Button, ComboBox, LineEdit, ListView, Palette, ScrollView, TextEdit } from "std-widgets.slint";
 
 import { DesktopLibrary } from "screens/library.slint";
@@ -63,7 +65,8 @@ component NeonAction inherits Rectangle {
     callback wheel-scrolled(length);
     height: (34px * AppTheme.ui-scale);
     clip: true;
-    border-radius: (5px * AppTheme.ui-scale);
+    border-radius: AppTheme.custom && AppTheme.control-style == 2 ? 0px :
+        AppTheme.custom && AppTheme.control-style == 1 ? self.height / 2 : (5px * AppTheme.ui-scale);
     border-width: AppTheme.hairline;
     border-color:
         root.tone == "active" ? AppTheme.green :
@@ -195,7 +198,7 @@ component BrandMark {
     width: (360px * AppTheme.ui-scale);
     height: (54px * AppTheme.ui-scale);
     HorizontalLayout { spacing: root.compact ? (6px * AppTheme.ui-scale) : (8px * AppTheme.ui-scale); alignment: center;
-        Image { source: @image-url("../gui/splined-app-icon.png"); width: root.compact ? (50px * AppTheme.ui-scale) : (60px * AppTheme.ui-scale); height: root.compact ? (48px * AppTheme.ui-scale) : (54px * AppTheme.ui-scale); image-fit: contain; }
+        Image { source: @image-url("../gui/splined-app-icon.png"); colorize: AppTheme.icon-tint; width: root.compact ? (50px * AppTheme.ui-scale) : (60px * AppTheme.ui-scale); height: root.compact ? (48px * AppTheme.ui-scale) : (54px * AppTheme.ui-scale); image-fit: contain; }
         Rectangle { width: root.compact ? (244px * AppTheme.ui-scale) : (286px * AppTheme.ui-scale); height: (54px * AppTheme.ui-scale); vertical-stretch: 0;
             VerticalLayout { spacing: (0px * AppTheme.ui-scale); alignment: center;
                 HorizontalLayout { height: root.compact ? (32px * AppTheme.ui-scale) : (35px * AppTheme.ui-scale); spacing: (0px * AppTheme.ui-scale); alignment: center;
@@ -1444,11 +1447,11 @@ export component EmbedQueueWindow inherits Window {
     min-width: 600px; min-height: 420px;
     background: AppTheme.window-background;
     in property <string> appearance-mode: "Default";
+    private property <bool> light-controls: AppTheme.light;
+    changed light-controls => { Palette.color-scheme = root.light-controls ? ColorScheme.light : ColorScheme.dark; }
     changed appearance-mode => {
         AppTheme.appearance = root.appearance-mode;
-        if (root.appearance-mode == "Default" || root.appearance-mode == "System") { Palette.color-scheme = ColorScheme.dark; }
-        if (root.appearance-mode == "Light") { Palette.color-scheme = ColorScheme.light; }
-        if (root.appearance-mode == "Dark" || root.appearance-mode == "Chalk") { Palette.color-scheme = ColorScheme.dark; }
+        Palette.color-scheme = AppTheme.light ? ColorScheme.light : ColorScheme.dark;
     }
     default-font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale;
     in property <[UiEmbedQueueRow]> jobs;
@@ -1600,6 +1603,13 @@ export component StartupWindow inherits Window {
 
 
 export component AppWindow inherits Window {
+    callback display-color(int);
+    callback reset-custom-theme();
+    private property <image> empty-image;
+    pure callback softened(image) -> image;
+    private property <bool> portrait-layout: AppTheme.orientation == 1 || (AppTheme.orientation == 0 && root.viewport-width < root.viewport-height);
+    out property <bool> ultrawide: !root.portrait-layout && (AppTheme.display-profile == 2
+        || (AppTheme.display-profile == 0 && root.viewport-width >= root.viewport-height * 2.05));
     in-out property <string> editing-album-key;
     in-out property <int> album-order;
     in-out property <bool> compact-albums;
@@ -1622,8 +1632,27 @@ export component AppWindow inherits Window {
     property <bool> browsing: root.editing-album-key == "" && root.workspace-mode == 0
         && !root.awaiting-musicbrainz && !root.awaiting-candidate && !root.running
         && !root.confirm-artist-embed && !root.confirm-artist-art-write;
+    in-out property <bool> album-adjusting;
+    private property <bool> album-advanced;
+    changed editing-album-key => { root.album-adjusting = false; root.album-advanced = false; root.confirm-sample-apply = false; root.confirm-clear-bypass = false; }
+    out property <bool> album-screen: !root.browsing && root.workspace-mode == 0 && !root.artist-artwork-mode
+        && !root.awaiting-musicbrainz && !root.compilation-report-visible && !root.compilation-report-preview-mode
+        && !root.confirm-artist-embed && !root.confirm-artist-art-write;
     property <bool> show-library: root.media-selector-expanded && !(root.browsing && root.compilation-report-visible);
     property <bool> in-library: root.page-index == 0 && !root.setup-required && root.show-library;
+    function apply-album-cover() {
+        if (root.selected-artwork-is-sample) {
+            if (root.confirmation-messages-disabled) {
+                if (root.awaiting-candidate) { root.candidate-action("write"); }
+                else { root.apply-selected-sample(); }
+            }
+            else { root.confirm-sample-apply = true; }
+        }
+        else if (root.awaiting-musicbrainz && root.selected-artwork-existing) { root.candidate-action("write_existing_musicbrainz"); }
+        else if (root.awaiting-musicbrainz) { root.candidate-action("write_musicbrainz"); }
+        else if (root.awaiting-candidate) { root.candidate-action("write"); }
+        else { root.edit-existing-cover(true); }
+    }
     function return-to-library() {
         root.editing-album-key = "";
         root.workspace-mode = 0;
@@ -2002,6 +2031,7 @@ export component AppWindow inherits Window {
     out property <float> logical-window-width: root.width / 1px;
     out property <float> logical-window-height: root.height / 1px;
     in-out property <float> viewport-height: 819;
+    in-out property <float> viewport-width: 1680;
     out property <float> content-layout-height: main-layout.height / 1px;
     out property <float> workspace-page-height: workspace-page.height / 1px;
     in-out property <bool> hover-enabled: false;
@@ -2253,6 +2283,7 @@ export component AppWindow inherits Window {
     callback window-resized(float, float);
 
     changed width => {
+        root.viewport-width = root.width / 1px;
         AppTheme.ui-scale = root.display-scale-percent / 100.0;
         AppTheme.font-scale = root.responsive-font-factor;
         root.window-resized(root.width / 1px, root.height / 1px);
@@ -2362,11 +2393,11 @@ export component AppWindow inherits Window {
     callback install-store-update();
     callback open-about-link(string);
 
+    private property <bool> light-controls: AppTheme.light;
+    changed light-controls => { Palette.color-scheme = root.light-controls ? ColorScheme.light : ColorScheme.dark; }
     changed appearance-mode => {
         AppTheme.appearance = root.appearance-mode;
-        if (root.appearance-mode == "Default" || root.appearance-mode == "System") { Palette.color-scheme = ColorScheme.dark; }
-        if (root.appearance-mode == "Light") { Palette.color-scheme = ColorScheme.light; }
-        if (root.appearance-mode == "Dark" || root.appearance-mode == "Chalk") { Palette.color-scheme = ColorScheme.dark; }
+        Palette.color-scheme = AppTheme.light ? ColorScheme.light : ColorScheme.dark;
     }
     changed display-scale-percent => {
         AppTheme.ui-scale = root.display-scale-percent / 100.0;
@@ -2606,7 +2637,7 @@ export component AppWindow inherits Window {
                         clear => root.clear-candidate-filters();
                     }
                 }
-                width: clamp(root.media-pane-width * 1px, 290px, 550px);
+                width: clamp(root.media-pane-width * 1px, 290px, root.portrait-layout ? 290px : 550px);
                 rows: root.library-rows; count: root.desktop-count;
                 mode: root.show-tracks ? "Fallback" : root.library-view-label;
                 scroll-y <=> root.library-scroll-y;
@@ -2708,7 +2739,15 @@ export component AppWindow inherits Window {
                     show-key <=> root.artist-status-help-visible;
                     songs: root.artist-overview-top-songs-loading ? "Loading from Navidrome…" : root.artist-overview-top-songs;
                     artist-link => { root.open-artist-musicbrainz(); }
-                    if root.artist-overview-banner.width > 0: ArtistBannerImage {
+                    if !AppTheme.show-banner || root.artist-overview-banner.width == 0: Image {
+                        width: parent.width; height: parent.height; image-fit: contain;
+                        source: AppTheme.show-banner && AppTheme.use-unknown ? @image-url("../../WEBGui/webgui/static/assets/Unknown Artist Banner.png") : @image-url("../gui/splined-app-icon.png");
+                    }
+                    if AppTheme.show-banner && root.artist-overview-banner.width > 0 && (!AppTheme.high-resolution || AppTheme.stretch-banner): Image {
+                        width: parent.width; height: parent.height; source: root.artist-overview-banner;
+                        image-fit: AppTheme.stretch-banner ? fill : contain;
+                    }
+                    if AppTheme.show-banner && root.artist-overview-banner.width > 0 && AppTheme.high-resolution && !AppTheme.stretch-banner: ArtistBannerImage {
                         original: root.artist-overview-banner;
                         artwork-path: root.artist-overview-banner-path;
                         sampled: root.sampled-overview-banner;
@@ -2717,8 +2756,11 @@ export component AppWindow inherits Window {
                         sample(path, w, h, fill, changed) => { root.sample-artist-banner(0, path, w, h, fill, changed); }
                     }
                     vertical-stretch: 1; artist: root.overview-mode == "Artist" ? root.artist-overview-name : "";
-                    tile: root.desktop-width * 1px; hero-fraction: root.desktop-banner / 100.0;
-                    has-banner: root.artist-overview-banner.width > 0; portrait: root.artist-overview-artwork;
+                    wide: root.ultrawide;
+                    halo: AppTheme.halo && AppTheme.show-banner ? root.softened(root.artist-overview-banner) : root.empty-image;
+                    tile: root.desktop-width * 1px * AppTheme.spacing-scale * (root.portrait-layout ? 0.86 : 1.0); hero-fraction: root.desktop-banner / 100.0;
+                    has-banner: root.artist-overview-banner.width > 0; portrait: root.artist-overview-artwork.width > 0 ? root.artist-overview-artwork
+                        : AppTheme.use-unknown ? @image-url("../../WEBGui/webgui/static/assets/Unknown Artist Portrait.png") : @image-url("../gui/splined-app-icon.png");
                     genres: root.artist-overview-genres; short-genres: root.artist-summary-genres; biography: root.artist-overview-biography;
                     albums: root.artist-overview-albums; counts: root.artist-overview-legend-counts;
                     similar: root.artist-overview-similar-artists; busy: root.operation-busy;
@@ -2785,6 +2827,83 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 1; overflow: elide; }
                     Label { text: "SQLite"; color: AppTheme.green; }
                 }
+                if root.album-screen: AlbumArtwork {
+                    available: root.viewport-width * 1px - (root.show-library ? clamp(root.media-pane-width * 1px, 290px, root.portrait-layout ? 290px : 550px) : 0px) - 20px;
+                    vertical-stretch: 1; horizontal-stretch: 1; wide: root.ultrawide; portrait: root.portrait-layout;
+                    title: root.current-album != "" ? root.current-album : root.selected-album-name;
+                    artist: root.current-artist != "" ? root.current-artist : root.artist-overview-name;
+                    tracks: root.selected-album-track-count; embedded: root.selected-album-embedded-count;
+                    existing: root.selected-artwork-existing; processed: root.selected-album-processing-state == "processed";
+                    has-path: root.current-path != "";
+                    sample: root.selected-artwork-is-sample; webp: root.selected-artwork-webp-needs-still;
+                    preview: root.animated-webp-active ? root.animated-webp-frame : root.current-preview;
+                    backdrop: AppTheme.custom && AppTheme.background-style == 2 ? root.softened(root.current-preview) : root.empty-image;
+                    source: root.selected-artwork-source;
+                    details: root.selected-artwork-type + "    " + root.selected-artwork-dimensions + "    " + root.selected-artwork-size;
+                    embedded-details: root.selected-artwork-embedded-dimensions + "    " + root.selected-artwork-embedded-size;
+                    candidates: root.candidate-rows; sources: root.candidate-result-sources; filter: root.quick-candidate-source;
+                    running: root.running; busy: root.operation-busy || root.intro-active;
+                    can-find: !root.intro-active && !root.operation-busy && (root.running ? root.awaiting-candidate : !root.media-refresh-running);
+                    can-upload: !root.intro-active && !root.operation-busy && root.current-path != "";
+                    can-upscale: !root.intro-active && !root.operation-busy && !root.selected-artwork-queue-locked && root.current-path != "";
+                    can-embed: !root.intro-active && root.selected-artwork-embed-available;
+                    can-write: !root.intro-active && !root.operation-busy && root.selected-artwork-write-ready && !root.selected-artwork-artist-overview;
+                    write-label: root.selected-artwork-write-label;
+                    bypassed: root.current-album-bypassed;
+                    remove-bypass => { root.confirm-clear-bypass = true; }
+                    find => { if root.running { root.candidate-action("skip_album"); } else { root.launch(); } }
+                    stop => { root.stop(); }
+                    musicbrainz => { root.candidate-action(root.musicbrainz-back-available ? "back_to_musicbrainz" : "retry_musicbrainz"); }
+                    upload => { root.upload-artwork(false); }
+                    source-filter(key) => { root.quick-candidate-source-changed(key); }
+                    compare => { root.open-candidate-compare(); }
+                    select(index) => { root.candidate-selected(index); }
+                    include(index) => { root.candidate-compare-toggle(index); }
+                    adjusting <=> root.album-adjusting;
+                    original: root.original-preview;
+                    if root.album-adjusting: VerticalLayout {
+                        spacing: 8px; vertical-stretch: 1;
+                        HorizontalLayout { height: 34px; spacing: 5px;
+                            Action { label: "Filters"; active: !root.album-advanced; horizontal-stretch: 1;
+                                pressed => { root.album-advanced = false; } }
+                            Action { label: "Advanced"; active: root.album-advanced; horizontal-stretch: 1;
+                                pressed => { root.album-advanced = true; } }
+                            Action { label: "Done"; accent: AppTheme.green; horizontal-stretch: 1;
+                                pressed => { root.album-adjusting = false; } }
+                        }
+                        album-controls := ScrollView {
+                            vertical-stretch: 1; content-width: self.visible-width;
+                            VerticalLayout { width: album-controls.visible-width; spacing: 6px;
+                                for row in (root.album-advanced ? root.advanced-menu-rows : root.filter-menu-rows): EnhancementMenuSlider {
+                                    item: row; active: !root.operation-busy;
+                                    tint-palette-color: root.tint-palette-color; tint-palette-ready: root.tint-palette-ready;
+                                    step(name, delta) => {
+                                        if !root.album-advanced { root.filter-intensity-step(name, delta); }
+                                        else if name == "Default" { root.filter-intensity-step("Detailed Default", delta); }
+                                        else { root.adjustment-step(name, delta * (name == "Hue" || name == "Tint" ? 5 : 2)); }
+                                    }
+                                    set-value(name, position) => {
+                                        if !root.album-advanced { root.filter-intensity-set(name, position); }
+                                        else if name == "Default" { root.filter-intensity-set("Detailed Default", position); }
+                                        else { root.adjustment-relative-set(name, position); }
+                                    }
+                                    open-default-settings => { root.settings-section = "Enhancement"; root.page-index = 1; root.reset-default-on-entry = true; }
+                                }
+                            }
+                        }
+                        HorizontalLayout { height: 34px; spacing: 5px;
+                            Action { label: "Reset Preview"; enabled: !root.operation-busy; horizontal-stretch: 1;
+                                pressed => { root.enhancement-reset-active = true; root.reset-enhancement-preview(); } }
+                            if root.album-advanced: Action { label: "Activate All 6"; enabled: !root.operation-busy; horizontal-stretch: 1;
+                                pressed => { root.activate-detailed-adjustments(); } }
+                        }
+                    }
+                    upscale => { root.set-upscale-preview(true); }
+                    embed => { root.open-embed-queue(); }
+                    stage => { root.workspace-mode = 3; root.artist-workspace-changed(3); root.show-embed-queue(); }
+                    write-cover => { root.apply-album-cover(); }
+                }
+                if !root.album-screen: VerticalLayout { spacing: 6px * AppTheme.ui-scale; vertical-stretch: 1;
                     HorizontalLayout { spacing: (6px * AppTheme.ui-scale); vertical-stretch: 1; horizontal-stretch: 1; max-width: (10000px * AppTheme.ui-scale);
                         VerticalLayout { spacing: (6px * AppTheme.ui-scale); horizontal-stretch: 1; max-width: (10000px * AppTheme.ui-scale);
                             NeonPanel { height: (35px * AppTheme.ui-scale);
@@ -3432,17 +3551,7 @@ export component AppWindow inherits Window {
                                             else if (root.artist-artwork-mode) { root.write-artist-artwork(); }
                                             else if (root.compilation-report-preview-mode) { root.edit-existing-cover(true); }
                                             else if (root.selected-artwork-artist-overview && root.overview-mode != "Fallback") { root.enter-artist-artwork(); root.workspace-mode = 2; }
-                                            else if (root.selected-artwork-is-sample) {
-                                                if (root.confirmation-messages-disabled) {
-                                                    if (root.awaiting-candidate) { root.candidate-action("write"); }
-                                                    else { root.apply-selected-sample(); }
-                                                }
-                                                else { root.confirm-sample-apply = true; }
-                                            }
-                                            else if (root.awaiting-musicbrainz && root.selected-artwork-existing) { root.candidate-action("write_existing_musicbrainz"); }
-                                            else if (root.awaiting-musicbrainz) { root.candidate-action("write_musicbrainz"); }
-                                            else if (root.awaiting-candidate) { root.candidate-action("write"); }
-                                            else { root.edit-existing-cover(true); }
+                                            else { root.apply-album-cover(); }
                                         }
                                     }
                                     NeonAction {
@@ -3595,24 +3704,6 @@ export component AppWindow inherits Window {
                                     Rectangle { horizontal-stretch: 1; background: transparent; }
                                 }
                             }
-                            if root.confirm-clear-bypass: Rectangle { height: (38px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); background: #3d1520; border-color: AppTheme.danger; border-width: (1px * AppTheme.ui-scale);
-                                HorizontalLayout { padding-left: (9px * AppTheme.ui-scale); padding-right: (6px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                                    Text { text: "Remove this album's bypass and return it to Unprocessed?"; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; horizontal-stretch: 1; }
-                                    NeonAction { label: "Remove Bypass"; width: (126px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); tone: "red"; clicked => { root.clear-current-bypass(); root.confirm-clear-bypass = false; } }
-                                    NeonAction { label: "Cancel"; width: (76px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); clicked => { root.confirm-clear-bypass = false; } }
-                                }
-                            }
-                            if root.confirm-sample-apply: Rectangle { height: (54px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); background: #3d1520; border-color: AppTheme.danger; border-width: (1px * AppTheme.ui-scale);
-                                HorizontalLayout { padding-left: (9px * AppTheme.ui-scale); padding-right: (6px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                                    Text { text: "Apply this saved sample and remove the remaining samples for this artist and album?"; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
-                                    NeonAction { label: "Apply & Tidy"; width: (118px * AppTheme.ui-scale); height: (32px * AppTheme.ui-scale); tone: "red"; clicked => {
-                                        if (root.awaiting-candidate) { root.candidate-action("write"); }
-                                        else { root.apply-selected-sample(); }
-                                        root.confirm-sample-apply = false;
-                                    } }
-                                    NeonAction { label: "Cancel"; width: (76px * AppTheme.ui-scale); height: (32px * AppTheme.ui-scale); clicked => { root.confirm-sample-apply = false; } }
-                                }
-                            }
                             candidate-artwork-scroll := ScrollView { vertical-stretch: 1; content-width: max(self.visible-width, root.candidate-rows.length * (158px * AppTheme.ui-scale)); mouse-drag-pan-enabled: true;
                                 TouchArea { width: candidate-artwork-scroll.content-width; height: candidate-artwork-scroll.visible-height; scroll-event(event) => { candidate-artwork-scroll.content-x = max(candidate-artwork-scroll.visible-width - candidate-artwork-scroll.content-width, min((0px * AppTheme.ui-scale), candidate-artwork-scroll.content-x + event.delta-y)); accept } }
                                 HorizontalLayout { spacing: (8px * AppTheme.ui-scale);
@@ -3636,6 +3727,25 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                if root.confirm-clear-bypass: Rectangle { height: (38px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); background: #3d1520; border-color: AppTheme.danger; border-width: (1px * AppTheme.ui-scale);
+                    HorizontalLayout { padding-left: (9px * AppTheme.ui-scale); padding-right: (6px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
+                        Text { text: "Remove this album's bypass and return it to Unprocessed?"; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; horizontal-stretch: 1; }
+                        NeonAction { label: "Remove Bypass"; width: (126px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); tone: "red"; clicked => { root.clear-current-bypass(); root.confirm-clear-bypass = false; } }
+                        NeonAction { label: "Cancel"; width: (76px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); clicked => { root.confirm-clear-bypass = false; } }
+                    }
+                }
+                if root.confirm-sample-apply: Rectangle { height: (54px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); background: #3d1520; border-color: AppTheme.danger; border-width: (1px * AppTheme.ui-scale);
+                    HorizontalLayout { padding-left: (9px * AppTheme.ui-scale); padding-right: (6px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
+                        Text { text: "Apply this saved sample and remove the remaining samples for this artist and album?"; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                        NeonAction { label: "Apply & Tidy"; width: (118px * AppTheme.ui-scale); height: (32px * AppTheme.ui-scale); tone: "red"; clicked => {
+                            if (root.awaiting-candidate) { root.candidate-action("write"); }
+                            else { root.apply-selected-sample(); }
+                            root.confirm-sample-apply = false;
+                        } }
+                        NeonAction { label: "Cancel"; width: (76px * AppTheme.ui-scale); height: (32px * AppTheme.ui-scale); clicked => { root.confirm-sample-apply = false; } }
+                    }
+                }
+                }
             }
         }
 
@@ -3644,7 +3754,7 @@ export component AppWindow inherits Window {
                 HorizontalLayout { padding-left: (14px * AppTheme.ui-scale); padding-right: (14px * AppTheme.ui-scale); spacing: (12px * AppTheme.ui-scale);
                     VerticalLayout { spacing: (1px * AppTheme.ui-scale);
                         SettingsHeading { text: "Settings"; font-size: (20px * AppTheme.ui-scale) * AppTheme.font-scale; }
-                        Text { text: "Save each section separately. Advanced reveals specialist controls in context."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; }
+                        Text { text: root.settings-section == "Display" ? "Windows display preferences" : "Save each section separately. Advanced reveals specialist controls in context."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; }
                     }
                     Rectangle { horizontal-stretch: 1; background: transparent; }
                     NeonAction { width: (142px * AppTheme.ui-scale); height: (38px * AppTheme.ui-scale); label: "Settings HELP ↗"; clicked => root.open-about-link("settings-help"); }
@@ -3655,17 +3765,25 @@ export component AppWindow inherits Window {
                 NeonPanel { width: (230px * AppTheme.ui-scale);
                     VerticalLayout { padding: (8px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale);
                         SettingsHeading { text: "SETTINGS SECTIONS"; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (26px * AppTheme.ui-scale); }
-                        ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "⌂"; label: "Library & Files"; selected: root.settings-section == "Library"; activated => { root.settings-section = "Library"; } }
-                        ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "◉"; label: "Media Classification"; selected: root.settings-section == "Media Classification"; activated => { root.settings-section = "Media Classification"; } }
-                        ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "◎"; label: "Artwork Sources"; selected: root.settings-section == "Sources"; activated => { root.settings-section = "Sources"; } }
-                        ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "🖼"; label: "Artwork Enhancement"; selected: root.settings-section == "Enhancement"; activated => { root.settings-section = "Enhancement"; } }
-                        ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "🖼"; label: "Artwork Embedding"; selected: root.settings-section == "Embedding"; activated => { root.settings-section = "Embedding"; } }
-                        ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "◇"; label: "Connections"; selected: root.settings-section == "Connections"; activated => { root.settings-section = "Connections"; } }
-                        ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "↕"; label: "Settings Files (.SPL)"; selected: root.settings-section == "Backup"; activated => { root.settings-section = "Backup"; root.refresh-archived-backups(); root.page-index = 2; } }
-                        ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "▶"; label: "Processing & Logs"; selected: root.settings-section == "Runtime"; activated => { root.settings-section = "Runtime"; } }
+                        ModeTab { height: min(42px * AppTheme.ui-scale, max(28px, (root.viewport-height * 1px - 210px * AppTheme.ui-scale) / 10)); icon-text: "⌂"; label: "Library & Files"; selected: root.settings-section == "Library"; activated => { root.settings-section = "Library"; } }
+                        ModeTab { height: min(42px * AppTheme.ui-scale, max(28px, (root.viewport-height * 1px - 210px * AppTheme.ui-scale) / 10)); icon-text: "◉"; label: "Media Classification"; selected: root.settings-section == "Media Classification"; activated => { root.settings-section = "Media Classification"; } }
+                        ModeTab { height: min(42px * AppTheme.ui-scale, max(28px, (root.viewport-height * 1px - 210px * AppTheme.ui-scale) / 10)); icon-text: "◎"; label: "Artwork Sources"; selected: root.settings-section == "Sources"; activated => { root.settings-section = "Sources"; } }
+                        ModeTab { height: min(42px * AppTheme.ui-scale, max(28px, (root.viewport-height * 1px - 210px * AppTheme.ui-scale) / 10)); icon-text: "🖼"; label: "Artwork Enhancement"; selected: root.settings-section == "Enhancement"; activated => { root.settings-section = "Enhancement"; } }
+                        ModeTab { height: min(42px * AppTheme.ui-scale, max(28px, (root.viewport-height * 1px - 210px * AppTheme.ui-scale) / 10)); icon-text: "🖼"; label: "Artwork Embedding"; selected: root.settings-section == "Embedding"; activated => { root.settings-section = "Embedding"; } }
+                        ModeTab { height: min(42px * AppTheme.ui-scale, max(28px, (root.viewport-height * 1px - 210px * AppTheme.ui-scale) / 10)); icon-text: "◇"; label: "Connections"; selected: root.settings-section == "Connections"; activated => { root.settings-section = "Connections"; } }
+                        ModeTab { height: min(42px * AppTheme.ui-scale, max(28px, (root.viewport-height * 1px - 210px * AppTheme.ui-scale) / 10)); icon-text: "↕"; label: "Settings Files (.SPL)"; selected: root.settings-section == "Backup"; activated => { root.settings-section = "Backup"; root.refresh-archived-backups(); root.page-index = 2; } }
+                        ModeTab { height: min(42px * AppTheme.ui-scale, max(28px, (root.viewport-height * 1px - 210px * AppTheme.ui-scale) / 10)); icon-text: "▶"; label: "Processing & Logs"; selected: root.settings-section == "Runtime"; activated => { root.settings-section = "Runtime"; } }
+                        ModeTab { height: min(42px * AppTheme.ui-scale, max(28px, (root.viewport-height * 1px - 210px * AppTheme.ui-scale) / 10)); icon-text: "◉"; label: "Display Profiles"; selected: root.settings-section == "Display"; activated => { root.settings-section = "Display"; } }
                         Rectangle { vertical-stretch: 1; background: transparent; }
-                        Text { text: "Each section saves only its own settings. Advanced reveals optional controls within Library, Connections, and Processing."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (78px * AppTheme.ui-scale); }
+                        if root.viewport-height > 735 * AppTheme.ui-scale: Text { text: "Each section saves only its own settings. Advanced reveals optional controls within Library, Connections, and Processing."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (78px * AppTheme.ui-scale); }
                     }
+                }
+                if root.settings-section == "Display": DisplayProfiles {
+                    horizontal-stretch: 1; viewport-w: root.viewport-width * 1px; viewport-h: root.viewport-height * 1px;
+                    wide: root.ultrawide; portrait: root.portrait-layout;
+                    appearance(name) => { root.set-appearance(name); }
+                    pick(target) => { root.display-color(target); }
+                    reset-custom => { root.reset-custom-theme(); }
                 }
                 if root.settings-section == "Library": NeonPanel { horizontal-stretch: 1;
                     VerticalLayout { padding: (10px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
@@ -4556,9 +4674,9 @@ export component AppWindow inherits Window {
     }
 
     if root.theme-menu-visible: Rectangle {
-        width: (156px * AppTheme.ui-scale); height: (174px * AppTheme.ui-scale); x: root.width - (340px * AppTheme.ui-scale); y: (56px * AppTheme.ui-scale); border-radius: (7px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: AppTheme.cyan; background: AppTheme.panel-background;
+        width: (156px * AppTheme.ui-scale); height: (254px * AppTheme.ui-scale); x: root.width - (340px * AppTheme.ui-scale); y: (56px * AppTheme.ui-scale); border-radius: (7px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: AppTheme.cyan; background: AppTheme.panel-background;
         VerticalLayout { padding: (5px * AppTheme.ui-scale); spacing: (3px * AppTheme.ui-scale);
-            for choice in ["Default", "Dark", "Light", "Chalk"]: NeonAction {
+            for choice in ["Default", "System", "Dark", "Light", "Chalk", "Custom"]: NeonAction {
                 height: (37px * AppTheme.ui-scale); label: choice; tone: root.appearance-mode == choice ? "active" : "cyan";
                 clicked => { root.set-appearance(choice); root.theme-menu-visible = false; }
             }

@@ -67,7 +67,7 @@ export component DesktopLibrary inherits Rectangle {
         HorizontalLayout { height: 36px; spacing: 5px;
             for label[n] in ["Artists", "V/A OST", "Fallback"]: Action {
                 label: label; horizontal-stretch: 1; preferred-width: 95px;
-                active: root.mode == label; accent: n == 0 ? AppTheme.cyan : n == 1 ? AppTheme.yellow : AppTheme.violet;
+                active: root.mode == label; accent: AppTheme.custom && AppTheme.separate-buttons ? AppTheme.library-color : n == 0 ? AppTheme.cyan : n == 1 ? AppTheme.yellow : AppTheme.violet;
                 pressed => { root.letters = false; root.change-mode(n); }
             }
         }
@@ -116,11 +116,11 @@ export component DesktopLibrary inherits Rectangle {
                 }
             }
         }
-        ListView {
+        list := ListView {
             content-y <=> root.scroll-y;
             vertical-stretch: 1;
             for item in root.rows: Rectangle {
-                height: (item.kind == "artist" ? 63px : 55px) * AppTheme.ui-scale;
+                height: (item.kind == "artist" ? 63px : 55px) * AppTheme.ui-scale * AppTheme.spacing-scale;
                 property <string> identity: item.kind + item.key;
                 init => { root.hydrate(item.key,item.kind); }
                 changed identity => { root.hydrate(item.key,item.kind); }
@@ -168,5 +168,13 @@ export component DesktopLibrary inherits Rectangle {
             Action { plain: true; label: "◐ Theme ▾"; pressed => { root.theme(); } }
             Action { plain: true; label: "? Help"; pressed => { root.help(); } }
         }
+    }
+    if AppTheme.custom && AppTheme.edge-blur > 0 && list.content-y < 0px: Rectangle {
+        x: list.x; y: list.y; width: list.width; height: AppTheme.edge-blur == 1 ? 12px : 28px;
+        background: @linear-gradient(180deg, AppTheme.panel-background, transparent);
+    }
+    if AppTheme.custom && AppTheme.edge-blur > 0 && list.content-height + list.content-y > list.height: Rectangle {
+        x: list.x; y: list.y + list.height - self.height; width: list.width; height: AppTheme.edge-blur == 1 ? 12px : 28px;
+        background: @linear-gradient(0deg, AppTheme.panel-background, transparent);
     }
 }

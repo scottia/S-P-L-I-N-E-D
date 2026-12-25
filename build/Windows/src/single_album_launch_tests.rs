@@ -113,6 +113,8 @@ fn single_unresolved_ordinary_album_skips_without_comp() {
     slint::platform::set_platform(Box::new(FixturePlatform(window.clone()))).unwrap();
     let ui = AppWindow::new().unwrap();
     window.set_size(PhysicalSize::new(1440, 960));
+    ui.set_viewport_width(1440.0);
+    ui.set_viewport_height(960.0);
     ui.show().unwrap();
     ui.set_setup_required(false);
     ui.set_intro_active(false);
@@ -175,11 +177,14 @@ fn single_unresolved_ordinary_album_skips_without_comp() {
         window.draw_if_needed(|renderer| {
             renderer.render(&mut pixels, 1440);
         });
-        // Centers of the candidate toolbar controls at the fixture's 100% scale.
-        let offset = if direct_musicbrainz { 520.0 } else { 280.0 };
+        // Click the right-hand Find Images and MusicBrainz controls at 100% scale.
+        // Derive the button centers from the usable width so sidebar changes
+        // cannot move a test click into an unrelated action.
+        assert!(ui.get_album_screen());
+        let panel = ((1440.0 - ui.get_media_pane_width() - 20.0) * 0.43).clamp(335.0, 640.0);
         let position = LogicalPosition::new(
-            ui.get_media_pane_width() + offset,
-            960.0 - ui.get_activity_pane_height() + 10.0,
+            1440.0 - 18.0 - panel * if direct_musicbrainz { 0.5 } else { 0.82 },
+            247.0,
         );
         window.dispatch_event(WindowEvent::PointerMoved { position });
         window.dispatch_event(WindowEvent::PointerPressed {

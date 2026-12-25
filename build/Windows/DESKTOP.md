@@ -18,6 +18,20 @@ Artist Overview fits the entire banner at its original aspect ratio. A softened 
 
 Album cards display the configured category in a single line on the cover. The year and cached rating appear below the title. The rating is read-only. Use the order and list controls beside Albums to change the view.
 
+## Display Profiles
+
+Open **Settings → Display Profiles**. **Automatic** uses Ultrawide when the window is at least 2.05 times as wide as it is tall. Choose **Ultrawide** to keep that layout at regular desktop widths. Its centered banner, 220-pixel album grid and 168-pixel candidate grid follow WebGUI at adaptive density. **Portrait** narrows the library and album cards. Choose **Apply** to use the layout. Clear **Remember profile** for a session-only layout.
+
+Choose **Custom** under **Theme** for colors, frame, library buttons, control shape, artwork layout and background. Windows saves appearance, icon, launch and banner choices automatically. The icon changes inside SPLINED only. **Reset Custom Theme** keeps the launch and layout choices. **Restore Display Defaults** resets the layout choices only.
+
+**System Default** opens the library. **Artist / Album Cards** and **Artist / Biography** open a completed artist from the filtered list when one is available. **Banner Stretch** fills the frame and can change proportions. Keep it off to preserve the image shape.
+
+## Album Artwork
+
+Select an album from the overview or the sidebar. The cover preview, track count and dimensions are on the left. **Find Images**, **MusicBrainz**, **Upload Art** and **Compare** sit above the choices on the right. The right pane keeps **EMBED Batch** and **WRITE Cover** visible while you browse. **Adjust Cover** switches the right pane to Filters and Advanced adjustment controls. Compare the original to the preview, then choose **Done** to return to the images. Use **Artist Overview** to go back.
+
+Opening an ordinary album checks for a local cover. A missing cover starts review with automatic acceptance off. Opening an album with a cover leaves it in place. A folder read error does not count as a missing cover.
+
 ## Apply a display update while Windows is open
 
 1. Download [the example profile](desktop-profile.example.toml) or the profile generated from the corresponding source revision.

@@ -11,7 +11,7 @@ export component Action inherits Rectangle {
     preferred-height: 36px * AppTheme.ui-scale;
     preferred-width: caption.preferred-width + (root.plain ? 8px : 22px) * AppTheme.ui-scale;
     min-width: 0px;
-    border-radius: self.height / 2;
+    border-radius: AppTheme.custom && AppTheme.control-style == 2 ? 0px : (AppTheme.custom && AppTheme.control-style == 0 ? 6px : self.height / 2);
     border-color: root.accent.with-alpha(!root.enabled ? 0.19 : root.active || hit.has-hover ? 0.95 : 0.48);
     border-width: root.plain ? 0px : 1px;
     background: root.accent.with-alpha(root.active || hit.pressed ? 0.24 : hit.has-hover ? 0.17 : root.plain ? 0 : 0.09);

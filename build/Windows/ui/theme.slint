@@ -10,26 +10,59 @@ export global AppTheme {
     // Album-card frames remain independently styled at their established
     // widths; this hairline is for controls, filters, cards, and thumbnails.
     out property <length> hairline: max(1px, (1px * root.ui-scale));
-    out property <bool> chalk: root.appearance == "Chalk";
-    // "System" remains accepted only as a saved-preference migration alias.
-    out property <bool> system: root.appearance == "Default" || root.appearance == "System";
-    out property <bool> light: root.appearance == "Light";
+    in-out property <int> icon-choice: 0;
+    in-out property <int> launch-mode: 0;
+    in-out property <bool> use-unknown: true;
+    in-out property <bool> show-banner: true;
+    in-out property <bool> stretch-banner: false;
+    in-out property <bool> high-resolution: true;
+    in-out property <bool> halo: false;
+    in-out property <int> base-theme: 0;
+    in-out property <bool> liquid-glass: true;
+    in-out property <int> edge-blur: 1;
+    in-out property <int> tint: 0;
+    in-out property <color> custom-tint: #ff537b;
+    in-out property <color> frame-color: #4ba3ff;
+    in-out property <bool> custom-frame: false;
+    in-out property <bool> separate-buttons: false;
+    in-out property <color> library-color: #b58aff;
+    in-out property <int> artwork-layout: 0;
+    in-out property <int> background-style: 0;
+    in-out property <int> control-style: 0;
+    in-out property <int> display-profile: 0;
+    in-out property <int> orientation: 0;
+    in-out property <int> density: 0;
+    in-out property <bool> remember-display: true;
+    in-out property <bool> system-light;
+    out property <bool> custom: root.appearance == "Custom";
+    private property <string> palette-name: root.custom ? ["Dark", "Light", "Default", "System", "Chalk"][root.base-theme] : root.appearance;
+    out property <bool> chalk: root.palette-name == "Chalk";
+    out property <bool> system: root.palette-name == "Default";
+    out property <bool> light: root.palette-name == "Light" || (root.palette-name == "System" && root.system-light);
+    out property <color> accent: [root.palette-accent, #50e4cb, #4ba3ff, #b58aff, #ff537b, #ffb64d, root.custom-tint][root.tint];
+    out property <bool> glass: root.custom && root.liquid-glass;
+    out property <float> spacing-scale: root.density == 1 ? 0.88 : root.density == 2 ? 1.14 : 1.0;
+    out property <color> icon-tint: root.icon-choice == 2 ? root.foreground : root.icon-choice == 1 ? root.cyan : transparent;
     // Default uses SPLINED's logo palette instead of inheriting one Windows
     // accent for every control. Dark intentionally matches the WebGUI Dark
     // palette; neither theme is applied to image pixels.
     out property <color> window-background: root.system ? #111719 : (root.chalk ? #17131b : (root.light ? #ecebea : #18191b));
-    out property <color> panel-background: root.system ? #1b2326 : (root.chalk ? #25202a : (root.light ? #f8f7f4 : #252729));
+    out property <color> panel-background: root.glass ? root.palette-panel-background.with-alpha(0.85) : root.palette-panel-background;
+    private property <color> palette-panel-background: root.system ? #1b2326 : (root.chalk ? #25202a : (root.light ? #f8f7f4 : #252729));
     out property <color> header-background: root.system ? #121b1e : (root.chalk ? #211b25 : (root.light ? #f1f0ed : #18191b));
     out property <color> foreground: root.light ? #18252d : #ffffff;
     out property <color> secondary-foreground: root.system ? #afbdba : (root.chalk ? #cbc2ce : (root.light ? #52616a : #b7c0c5));
-    out property <color> border: root.system ? #2f8ca0 : (root.chalk ? #817488 : (root.light ? #b9bfc2 : #4a5055));
+    out property <color> border: root.custom && root.custom-frame ? root.frame-color : root.palette-border;
+    private property <color> palette-border: root.system ? #2f8ca0 : (root.chalk ? #817488 : (root.light ? #b9bfc2 : #4a5055));
     out property <color> card: root.system ? #252e31 : (root.chalk ? #302a35 : (root.light ? #f1f0ed : #292c2e));
     out property <color> card-hover: root.system ? #314044 : (root.chalk ? #3c3442 : (root.light ? #e1e8e8 : #34383a));
-    out property <color> selected-surface: root.system ? #244752 : (root.chalk ? #493e50 : (root.light ? #d9e8e8 : #34464a));
+    out property <color> selected-surface: root.custom ? root.accent.mix(root.card, 78%) : root.palette-selected-surface;
+    private property <color> palette-selected-surface: root.system ? #244752 : (root.chalk ? #493e50 : (root.light ? #d9e8e8 : #34464a));
     out property <color> recessed-surface: root.system ? #0d1315 : (root.chalk ? #151118 : (root.light ? #ecebea : #18191b));
     out property <color> quiet-surface: root.system ? #172124 : (root.chalk ? #211b25 : (root.light ? #f8f7f4 : #202325));
     out property <color> image-surface: #020913;
-    out property <color> cyan: root.system ? #27c8df : (root.chalk ? #9fcbd1 : (root.light ? #007c94 : #79d0de));
+    out property <color> cyan: root.custom ? root.accent : root.palette-accent;
+    private property <color> palette-accent: root.system ? #27c8df : (root.chalk ? #9fcbd1 : (root.light ? #007c94 : #79d0de));
     out property <color> blue: root.system ? #428be8 : (root.light ? #285fba : #3288e8);
     out property <color> violet: root.system ? #6d7fda : (root.chalk ? #b4a2c4 : (root.light ? #6443a3 : #9a72d2));
     // Default deliberately maps the historical magenta semantic slot to logo gold.

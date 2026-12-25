@@ -1,0 +1,167 @@
+import { ScrollView } from "std-widgets.slint";
+import { AppTheme } from "../theme.slint";
+import { Action } from "../components/action.slint";
+import { UiCandidateRow, UiCandidateResultSource } from "../models.slint";
+
+component Caption inherits Text {
+    color: AppTheme.secondary-foreground; overflow: elide;
+    font-size: 13px * AppTheme.ui-scale; vertical-alignment: center;
+}
+
+export component AlbumArtwork inherits Rectangle {
+    in property <length> available;
+    in property <string> title;
+    in property <string> artist;
+    in property <int> tracks;
+    in property <int> embedded;
+    in property <image> preview;
+    in property <image> backdrop;
+    in property <string> source;
+    in property <string> details;
+    in property <string> embedded-details;
+    in property <bool> existing;
+    in property <bool> processed;
+    in property <bool> sample;
+    in property <bool> has-path;
+    in property <bool> webp;
+    in property <bool> running;
+    in property <bool> busy;
+    in property <bool> can-find;
+    in property <bool> can-upload;
+    in property <bool> can-upscale;
+    in property <bool> can-embed;
+    in property <bool> can-write;
+    in property <string> write-label;
+    in property <bool> bypassed;
+    in property <[UiCandidateRow]> candidates;
+    in property <[UiCandidateResultSource]> sources;
+    in property <string> filter;
+    in property <bool> wide;
+    in property <bool> portrait;
+    callback find();
+    callback stop();
+    callback upload();
+    callback musicbrainz();
+    callback source-filter(string);
+    callback select(int);
+    callback include(int);
+    callback compare();
+    in-out property <bool> adjusting;
+    in property <image> original;
+    private property <bool> before;
+    changed preview => { root.before = false; }
+    callback upscale();
+    callback write-cover();
+    callback embed();
+    callback remove-bypass();
+    callback stage();
+    changed adjusting => { root.before = false; }
+    private property <int> layout: AppTheme.custom ? AppTheme.artwork-layout : 0;
+    private property <length> gap: root.layout == 1 ? 6px : root.layout == 2 ? 15px : 10px;
+    background: AppTheme.custom && AppTheme.background-style == 1 ? AppTheme.selected-surface : AppTheme.window-background;
+    clip: true;
+    if root.backdrop.width > 0: Image { source: root.backdrop; width: parent.width; height: parent.height; image-fit: fill; opacity: 0.36; }
+    VerticalLayout { padding: root.gap; spacing: root.gap;
+        HorizontalLayout { height: 54px; spacing: 6px;
+            VerticalLayout { horizontal-stretch: 1; min-width: 0px;
+                Caption { text: root.title; font-size: 23px * AppTheme.ui-scale; font-weight: 700; color: AppTheme.foreground; }
+                Caption { text: root.artist + (root.tracks > 0 ? "   ·   " + root.tracks + " tracks" : ""); }
+            }
+            if root.processed: Caption { text: "●  Completed"; color: AppTheme.green; }
+            if root.bypassed: Action { width: 146px; label: "Remove Bypass"; enabled: !root.busy; pressed => { root.remove-bypass(); } }
+            if root.running: Action { width: 85px; label: "Stop"; accent: AppTheme.danger; pressed => { root.stop(); } }
+            Action { width: 96px; label: "Staging"; accent: AppTheme.green; enabled: !root.running && !root.busy; pressed => { root.stage(); } }
+        }
+        HorizontalLayout { spacing: root.gap;
+            Rectangle {
+                horizontal-stretch: 1; min-width: 0px;
+                background: AppTheme.panel-background; border-radius: 12px; clip: true;
+                VerticalLayout { padding: root.gap; spacing: 7px;
+                    HorizontalLayout { height: 28px;
+                        Caption { text: root.existing ? "Current Cover" : root.sample ? "Sample" : "Cover Preview"; font-size: 16px; font-weight: 600; color: AppTheme.foreground; }
+                        Caption { horizontal-alignment: right; text: root.source; color: root.existing ? AppTheme.green : AppTheme.cyan; }
+                    }
+                    Rectangle { vertical-stretch: 1; min-height: 0px; min-width: 0px; clip: true;
+                        if root.preview.width > 0: Image {
+                            width: parent.width; height: parent.height;
+                            source: root.before && root.original.width > 0 ? root.original : root.preview; image-fit: contain;
+                        }
+                        if root.adjusting && root.original.width > 0: Action {
+                            x: parent.width - self.width - 8px; y: 8px; label: root.before ? "Show Preview" : "Show Original";
+                            height: 32px; width: 130px; background: AppTheme.panel-background;
+                            pressed => { root.before = !root.before; }
+                        }
+                        if root.preview.width == 0: Caption { text: root.has-path ? "Loading cover…" : root.busy || root.running ? "Looking for artwork…" : "No cover available"; horizontal-alignment: center; }
+                    }
+                    Caption { text: root.details; horizontal-alignment: center; color: AppTheme.foreground; }
+                    Caption { text: "Embedded" + (root.embedded >= 0 && root.tracks > 0 ? "  " + root.embedded + " / " + root.tracks : "") + "     " + root.embedded-details; }
+                    if root.webp: Caption { text: "WRITE Cover creates cover.jpg and keeps cover.webp."; color: AppTheme.yellow; }
+                    HorizontalLayout { height: 35px; spacing: 5px;
+                        Action { label: root.adjusting ? "Close Adjustments" : "Adjust Cover"; horizontal-stretch: 1; enabled: !root.busy;
+                            pressed => { root.adjusting = !root.adjusting; root.before = false; } }
+                        Action { label: "Apply Upscale"; horizontal-stretch: 1; enabled: root.can-upscale; pressed => { root.upscale(); } }
+                    }
+                }
+            }
+            Rectangle {
+                width: clamp(root.available * (root.portrait ? 0.50 : root.layout == 1 ? 0.34 : root.layout == 2 ? 0.49 : 0.43),
+                    min(335px, root.available * 0.54), root.wide ? 860px : 640px);
+                background: AppTheme.panel-background; border-radius: 12px;
+                VerticalLayout { padding: root.gap; spacing: root.gap;
+                    if !root.adjusting: VerticalLayout {
+                        spacing: root.gap; vertical-stretch: 1;
+                        HorizontalLayout { height: 28px;
+                            Caption { text: "Images"; color: AppTheme.cyan; font-weight: 650; font-size: 16px; }
+                            Action { width: 88px; label: "Compare"; plain: true; enabled: root.candidates.length > 0 && !root.busy; pressed => { root.compare(); } }
+                        }
+                        HorizontalLayout { height: 37px; spacing: 4px;
+                            Action { label: root.running ? "Skip Album" : "Find Images"; active: true; enabled: root.can-find; horizontal-stretch: 1; pressed => { root.find(); } }
+                            Action { label: "MusicBrainz"; enabled: !root.busy; horizontal-stretch: 1; pressed => { root.musicbrainz(); } }
+                            Action { label: "Upload Art"; enabled: root.can-upload; horizontal-stretch: 1; pressed => { root.upload(); } }
+                        }
+                        Caption { text: "Cover options"; font-weight: 650; color: AppTheme.foreground; }
+                        if root.sources.length > 0: ScrollView {
+                            height: 45px; content-width: (root.sources.length + 1) * 127px; content-height: 32px;
+                            Action { label: "All Sources"; active: root.filter == ""; width: 122px; height: 32px; pressed => { root.source-filter(""); } }
+                            for source[i] in root.sources: Action { label: source.label; active: root.filter == source.key;
+                                x: (i+1) * 127px; width: 122px; height: 32px; pressed => { root.source-filter(source.key); } }
+                        }
+                        grid := ScrollView {
+                            vertical-stretch: 1; content-width: self.visible-width;
+                            property <int> columns: max(1, floor(self.visible-width / ((root.wide ? 168px : 148px) * AppTheme.spacing-scale)));
+                            property <length> step: self.visible-width / self.columns;
+                            content-height: root.candidates.length == 0 ? self.visible-height : ceil(root.candidates.length / self.columns) * (self.step + 52px);
+                            if root.candidates.length == 0: Caption {
+                                width: grid.visible-width - 22px; x: 11px; height: grid.visible-height; wrap: word-wrap; horizontal-alignment: center;
+                                text: root.running ? "Searching for artwork…" : root.sources.length > 0 ? "No images match this filter." :
+                                    root.existing ? "Current artwork loaded. Choose Find Images to see alternatives." : "Choose Find Images to search your artwork sources.";
+                            }
+                            for candidate[i] in root.candidates: Rectangle {
+                                x: mod(i, grid.columns) * grid.step; y: floor(i / grid.columns) * (grid.step + 52px);
+                                width: grid.step - 6px; height: grid.step + 46px;
+                                border-radius: 8px; border-width: 1px;
+                                border-color: candidate.selected ? AppTheme.cyan : candidate.recommended ? AppTheme.green : AppTheme.border;
+                                background: candidate.selected ? AppTheme.selected-surface : AppTheme.card;
+                                VerticalLayout { padding: 5px;
+                                    Rectangle { vertical-stretch: 1;
+                                        Image { width: parent.width; height: parent.height; source: candidate.preview; image-fit: contain; }
+                                        TouchArea { mouse-cursor: pointer; clicked => { root.select(candidate.index); } }
+                                    }
+                                    Caption { text: candidate.source + (candidate.recommended ? "  ✓" : ""); color: AppTheme.foreground; font-weight: 600; }
+                                    Caption { text: candidate.dimensions + "  " + candidate.range-class; }
+                                    Action { label: candidate.compared ? "● Compare" : "○ Compare"; plain: true; height: 22px;
+                                        pressed => { root.include(candidate.index); } }
+                                }
+                            }
+                        }
+                    }
+                    @children
+                    HorizontalLayout { spacing: 6px; height: 41px;
+                        Action { label: "EMBED Batch"; accent: AppTheme.violet; enabled: root.can-embed; horizontal-stretch: 1; pressed => { root.embed(); } }
+                        Action { label: root.write-label; active: true; enabled: root.can-write; horizontal-stretch: 1; pressed => { root.write-cover(); } }
+                    }
+                }
+            }
+        }
+    }
+}

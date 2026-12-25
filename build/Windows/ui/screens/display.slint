@@ -1,0 +1,189 @@
+import { ComboBox, ScrollView, CheckBox } from "std-widgets.slint";
+import { Action } from "../components/action.slint";
+import { AppTheme } from "../theme.slint";
+
+component Group inherits VerticalLayout {
+    in property <string> title;
+    spacing: 6px;
+    Text { text: root.title; color: AppTheme.secondary-foreground; font-size: 14px * AppTheme.ui-scale; font-weight: 600; }
+    Rectangle {
+        background: AppTheme.card; border-radius: 12px;
+        border-width: 1px; border-color: AppTheme.foreground.with-alpha(0.12);
+        VerticalLayout { padding: 5px; @children }
+    }
+}
+
+component Row inherits Rectangle {
+    in property <string> label;
+    in property <string> symbol;
+    in property <bool> clickable;
+    callback activate();
+    height: max(38px, 43px * AppTheme.ui-scale);
+    Rectangle { x: 8px; y: parent.height - 1px; height: 1px; width: parent.width - 16px; background: AppTheme.foreground.with-alpha(0.07); }
+    HorizontalLayout {
+        padding-left: 7px; padding-right: 7px; padding-top: 4px; padding-bottom: 4px; spacing: 7px;
+        Text { text: root.symbol; width: 20px; color: AppTheme.cyan; font-size: 17px; vertical-alignment: center; horizontal-alignment: center; }
+        Text { text: root.label; color: AppTheme.foreground; font-size: 13px * AppTheme.ui-scale; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+        @children
+    }
+    if root.clickable: TouchArea { mouse-cursor: pointer; clicked => { root.activate(); } }
+}
+
+component Toggle inherits Row {
+    in property <bool> checked;
+    callback flip();
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.flip(); }
+    Rectangle { width: 46px;
+        Rectangle {
+            width: 46px; height: 26px; y: (parent.height - self.height) / 2;
+            border-radius: 13px; background: root.checked ? AppTheme.cyan : AppTheme.foreground.with-alpha(0.27);
+            Rectangle { width: 22px; height: 22px; y: 2px; x: root.checked ? 22px : 2px; background: white; border-radius: 11px;
+                animate x { duration: 120ms; easing: ease-in-out; }
+            }
+        }
+    }
+    clickable: true; activate => { root.flip(); }
+}
+
+component Swatch inherits Row {
+    in property <color> value;
+    callback choose();
+    symbol: "◉";
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.choose(); }
+    Rectangle { width: 40px;
+        Rectangle { width: 28px; height: 28px; y: (parent.height - self.height)/2; x: 8px; border-radius: 14px;
+            border-width: 2px; border-color: AppTheme.foreground.with-alpha(0.7); background: root.value;
+        }
+    }
+    clickable: true; activate => { root.choose(); }
+}
+
+component Choice inherits Row {
+    in property <[string]> options;
+    in-out property <int> index;
+    ComboBox {
+        width: 152px * AppTheme.ui-scale;
+        accessible-label: root.label; model: root.options;
+        current-index <=> root.index;
+    }
+}
+
+component Radios inherits Group {
+    in property <[string]> options;
+    in-out property <int> index;
+    for option[i] in root.options: Toggle {
+        label: option; symbol: root.index == i ? "◉" : "○";
+        checked: root.index == i;
+        flip => { root.index = i; }
+    }
+}
+
+export component DisplayProfiles inherits Rectangle {
+    in property <length> viewport-w;
+    in property <length> viewport-h;
+    in property <bool> wide;
+    in property <bool> portrait;
+    callback appearance(string);
+    callback pick(int);
+    callback reset-custom();
+    private property <int> profile: AppTheme.display-profile;
+    private property <int> orientation: AppTheme.orientation;
+    private property <int> density: AppTheme.density;
+    private property <bool> remember: AppTheme.remember-display;
+    function apply() {
+        AppTheme.display-profile = root.profile;
+        AppTheme.orientation = root.orientation;
+        AppTheme.density = root.density;
+        AppTheme.remember-display = root.remember;
+    }
+    background: AppTheme.panel-background; border-width: 1px; border-color: AppTheme.border; border-radius: 8px;
+    VerticalLayout {
+        padding: 12px; spacing: 8px;
+        Text { text: "Display Profiles"; font-size: 20px * AppTheme.ui-scale; font-weight: 700; color: AppTheme.violet; }
+        Text {
+            text: (root.wide ? "Ultrawide" : "Desktop") + "  ·  " + round(root.viewport-w/1px) + " × " + round(root.viewport-h/1px)
+                + "  ·  " + (root.portrait ? "Portrait" : "Landscape");
+            color: AppTheme.secondary-foreground; font-size: 14px * AppTheme.ui-scale;
+        }
+        scroller := ScrollView {
+            content-width: self.visible-width;
+            VerticalLayout {
+                width: scroller.visible-width; padding-right: 8px; spacing: 15px;
+                HorizontalLayout { spacing: 12px;
+                    Row { label: "Theme"; symbol: "◐"; horizontal-stretch: 1; preferred-width: 1px;
+                        ComboBox { width: 152px * AppTheme.ui-scale; accessible-label: "Theme";
+                            model: ["Default", "System", "Dark", "Light", "Chalk", "Custom"];
+                            current-value: AppTheme.appearance;
+                            selected(value) => { root.appearance(value); }
+                        }
+                    }
+                    Choice { label: "In-App Icon"; symbol: "✦"; horizontal-stretch: 1; preferred-width: 1px;
+                        options: ["Original", "Neon", "Monochrome"]; index <=> AppTheme.icon-choice;
+                    }
+                }
+                HorizontalLayout { spacing: 14px;
+                    VerticalLayout { spacing: 14px; horizontal-stretch: 1; preferred-width: 1px;
+                        Group { title: "Artwork Launchspace";
+                            Toggle { label: "Apply Unknown Artist Portrait & Banner"; symbol: "☺"; checked: AppTheme.use-unknown; flip => { AppTheme.use-unknown = !AppTheme.use-unknown; } }
+                            for mode[i] in ["System Default", "Artist / Album Cards", "Artist / Biography"]: Toggle {
+                                label: mode; symbol: ["◎", "▤", "◔"][i]; checked: AppTheme.launch-mode == i;
+                                flip => { AppTheme.launch-mode = i; }
+                            }
+                        }
+                        Group { title: "Banner Background";
+                            Toggle { label: "Banner Default"; symbol: "◎"; checked: AppTheme.show-banner; flip => { AppTheme.show-banner = !AppTheme.show-banner; } }
+                            Toggle { label: "Banner Stretch"; symbol: "↔"; checked: AppTheme.stretch-banner; flip => { AppTheme.stretch-banner = !AppTheme.stretch-banner; } }
+                            Toggle { label: "High Resolution"; symbol: "▣"; checked: AppTheme.high-resolution; flip => { AppTheme.high-resolution = !AppTheme.high-resolution; } }
+                            Toggle { label: "Halo Effect"; symbol: "☼"; checked: AppTheme.halo; flip => { AppTheme.halo = !AppTheme.halo; } }
+                        }
+                        if AppTheme.custom: Group { title: "Tint Color";
+                            Choice { label: "Tint Color"; symbol: "●"; options: ["Use palette", "Mint", "Blue", "Violet", "Rose", "Amber", "Custom…"]; index <=> AppTheme.tint; }
+                            Swatch { label: "Choose Custom Color"; value: AppTheme.custom-tint; choose => { root.pick(0); } }
+                            Swatch { label: "Choose Frame Color"; value: AppTheme.custom-frame ? AppTheme.frame-color : AppTheme.border; choose => { root.pick(1); } }
+                            Toggle { label: "Custom Library Buttons"; symbol: "⊞"; checked: AppTheme.separate-buttons; flip => { AppTheme.separate-buttons = !AppTheme.separate-buttons; } }
+                            Swatch { label: "Library Buttons Color"; value: AppTheme.library-color; choose => { root.pick(2); } }
+                        }
+                    }
+                    VerticalLayout { spacing: 14px; horizontal-stretch: 1; preferred-width: 1px;
+                        if AppTheme.custom: Group { title: "Appearance";
+                            Choice { label: "Base Theme"; symbol: "◐"; options: ["Dark", "Light", "Default", "System", "Chalk"]; index <=> AppTheme.base-theme; }
+                            Toggle { label: "Liquid Glass"; symbol: "◒"; checked: AppTheme.liquid-glass; flip => { AppTheme.liquid-glass = !AppTheme.liquid-glass; } }
+                            Choice { label: "Scroll Edge Blur"; symbol: "≋"; options: ["Off", "Soft", "Strong"]; index <=> AppTheme.edge-blur; }
+                        }
+                        if AppTheme.custom: Group { title: "Artwork Workspace";
+                            Choice { label: "Artwork Layout"; symbol: "▧"; options: ["Standard", "Compact", "Expanded"]; index <=> AppTheme.artwork-layout; }
+                            Choice { label: "Background Style"; symbol: "▱"; options: ["Plain", "Tinted", "Blurred Artwork"]; index <=> AppTheme.background-style; }
+                            Choice { label: "Control Style"; symbol: "▭"; options: ["Standard", "Rounded", "Flat"]; index <=> AppTheme.control-style; }
+                        }
+                        if AppTheme.custom: HorizontalLayout { alignment: start;
+                            Action { label: "Reset Custom Theme"; pressed => { root.reset-custom(); } }
+                        }
+                        Text { text: AppTheme.custom ? "Appearance and launch preferences save automatically on this PC." : "Choose Custom under Theme to adjust appearance, colors and artwork controls.";
+                            color: AppTheme.secondary-foreground; wrap: word-wrap; font-size: 13px * AppTheme.ui-scale; }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+                Rectangle { height: 1px; background: AppTheme.border; }
+                HorizontalLayout { spacing: 12px;
+                    Radios { title: "Display Profile"; horizontal-stretch: 1; preferred-width: 1px;
+                        options: ["Automatic", "Desktop", "Ultrawide"]; index <=> root.profile; }
+                    Radios { title: "Layout Orientation"; horizontal-stretch: 1; preferred-width: 1px;
+                        options: ["Automatic", "Portrait", "Landscape"]; index <=> root.orientation; }
+                    Radios { title: "Display Density"; horizontal-stretch: 1; preferred-width: 1px;
+                        options: ["Adaptive", "Compact", "Comfortable"]; index <=> root.density; }
+                }
+                HorizontalLayout { spacing: 10px; height: 40px;
+                    CheckBox { text: "Remember profile"; checked <=> root.remember; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Action { label: "Restore Display Defaults"; pressed => { root.profile = 0; root.orientation = 0; root.density = 0; root.remember = true; root.apply(); } }
+                    Action { label: "Apply"; active: true; pressed => { root.apply(); } }
+                }
+            }
+        }
+    }
+}

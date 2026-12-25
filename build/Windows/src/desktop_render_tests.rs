@@ -10,6 +10,7 @@ fn desktop_screens_render_offline() {
     slint::platform::set_platform(Box::new(TestPlatform(window.clone(), sender))).unwrap();
     let ui = AppWindow::new().unwrap();
     controllers::profile::bind(&ui);
+    controllers::display::bind(&ui);
     let root = tempfile::tempdir().unwrap();
     let layout = root.path().join("profile.toml");
     let example = include_str!("../desktop-profile.example.toml");
@@ -111,6 +112,7 @@ fn desktop_screens_render_offline() {
     ui.show().unwrap();
     let paint = |name: &str, width: usize, height: usize| {
         ui.set_viewport_height(height as f32);
+        ui.set_viewport_width(width as f32);
         window.set_size(PhysicalSize::new(width as u32, height as u32));
         let mut frame = Vec::new();
         window.draw_if_needed(|renderer| {
@@ -137,15 +139,92 @@ fn desktop_screens_render_offline() {
     paint("compact", 960, 640);
     let overview = paint("overview", 1366, 810);
     let wide = paint("wide", 1920, 1080);
+    assert!(!ui.get_ultrawide());
+    paint("ultrawide", 2560, 1080);
+    assert!(ui.get_ultrawide());
+    ui.set_page_index(1);
+    ui.set_settings_section("Display".into());
+    ui.set_appearance_mode("Custom".into());
+    let t = ui.global::<AppTheme>();
+    t.set_appearance("Custom".into());
+    t.set_tint(6);
+    t.set_separate_buttons(true);
+    t.set_control_style(1);
+    t.set_artwork_layout(2);
+    t.set_background_style(2);
+    t.set_halo(true);
+    t.set_launch_mode(2);
+    t.set_display_profile(2);
+    t.set_density(1);
+    let prefs = controllers::display::capture(&ui);
+    let saved = toml::to_string(&prefs).unwrap();
+    ui.invoke_reset_custom_theme();
+    assert_eq!(t.get_tint(), 0);
+    assert_eq!(t.get_display_profile(), 2);
+    assert_eq!(t.get_launch_mode(), 2);
+    controllers::display::restore(&ui, &toml::from_str(&saved).unwrap());
+    assert_eq!(controllers::display::capture(&ui), prefs);
+    paint("display", 1440, 1080);
+    // Exercise an actual switch in the visible settings page.
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let position = slint::LogicalPosition::new(790.0, 314.0);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+    assert!(!t.get_use_unknown());
+    t.set_use_unknown(true);
+    paint("display-compact", 960, 640);
+    assert!(ui.get_ultrawide());
+    t.set_remember_display(false);
+    let unpinned = controllers::display::capture(&ui);
+    assert_eq!((unpinned.display_profile, unpinned.density), (0, 0));
+    assert_eq!(unpinned.tint, 6);
+    controllers::display::restore(&ui, &Default::default());
+    t.set_appearance("Default".into());
+    ui.set_appearance_mode("Default".into());
+    ui.set_page_index(0);
     ui.set_compact_albums(true);
     assert!(wide != paint("list", 1920, 1080));
     ui.set_compact_albums(false);
     ui.set_editing_album_key("1".into());
     ui.set_overview_album_key("1".into());
+    ui.set_current_album("Alpine".into());
+    ui.set_selected_album_name("Alpine".into());
+    ui.set_selected_album_track_count(14);
+    ui.set_selected_album_embedded_count(14);
+    ui.set_current_preview(art.clone());
+    ui.set_original_preview(art.clone());
+    ui.set_selected_artwork_existing(true);
+    ui.set_selected_artwork_source("Local".into());
+    ui.set_selected_artwork_dimensions("1200 × 1200".into());
+    ui.set_selected_artwork_write_label("WRITE Cover".into());
+    ui.set_intro_active(false);
+    ui.set_can_launch(true);
+    ui.set_selected_artwork_embed_available(true);
+    assert!(ui.get_album_screen());
     let editor = paint("album", 1366, 810);
+    ui.set_candidate_rows(model((0..6).map(|index| UiCandidateRow {
+        index, source: "Local".into(), dimensions: "1200 × 1200".into(),
+        selected: index == 0, preview: art.clone(), ..Default::default()
+    }).collect()));
+    paint("album-candidates", 1440, 900);
+    paint("album-compact", 960, 640);
+    ui.set_filter_menu_rows(model(["Brightness", "Contrast", "Saturation"].into_iter().map(|name| UiAdjustmentRow {
+        name: name.into(), minimum: -5, maximum: 5, ..Default::default()
+    }).collect()));
+    ui.set_album_adjusting(true);
+    paint("album-fitment", 1440, 900);
+    assert!(ui.get_album_screen());
+    ui.set_album_adjusting(false);
+    ui.set_workspace_mode(2);
+    assert!(!ui.get_album_screen());
+    ui.set_workspace_mode(0);
+    assert!(ui.get_album_screen());
+    ui.set_candidate_rows(model(vec![]));
     assert!(overview != editor);
     ui.set_editing_album_key("".into());
     ui.set_overview_album_key("".into());
+    assert!(!ui.get_album_screen());
     assert_eq!(ui.get_library_rows().row_count(), names.len());
     assert!(editor != paint("returned", 1366, 810));
     ui.set_compilation_report_visible(true);

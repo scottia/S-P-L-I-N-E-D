@@ -1833,6 +1833,7 @@ fn capture_ui_preferences(
         }
     };
     Some(UiPreferences {
+        display: controllers::display::capture(ui),
         desktop_album_view: ui.get_desktop_album_view().clamp(0,2) as u8,
         desktop_profile_path: ui.get_desktop_path().to_string(),
         desktop_profile_version: env!("CARGO_PKG_VERSION").into(),
@@ -5417,7 +5418,11 @@ fn dismiss_splash_after_workspace_redraw(
     use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 
     let mut pending = Some((splash.as_weak(), timer));
+    let weak = ui.as_weak();
     ui.window().on_winit_window_event(move |_, event| {
+        if let WindowEvent::ThemeChanged(mode) = event && let Some(ui) = weak.upgrade() {
+            ui.global::<AppTheme>().set_system_light(*mode == slint::winit_030::winit::window::Theme::Light);
+        }
         if matches!(
             event,
             WindowEvent::RedrawRequested | WindowEvent::CloseRequested
@@ -5731,6 +5736,7 @@ fn open_workspace(
         ui.set_desktop_path(preferences.desktop_profile_path.as_str().into());
     }
     controllers::bind(&ui, &state, &controller);
+    controllers::display::restore(&ui, &preferences.display);
     ui.set_include_bypassed(preferences.include_bypassed);
     ui.set_media_filter_expanded(preferences.media_filter_expanded);
     ui.set_settings_animate_webp_preview(preferences.animate_webp_preview);
@@ -6192,7 +6198,7 @@ fn open_workspace(
             return;
         }
         let section = ui.get_settings_section().to_string();
-        let dirty = ui.get_page_index() == 1
+        let dirty = ui.get_page_index() == 1 && section != "Display"
             && preference_state.lock().ok().is_some_and(|app| {
                 let mut proposed = app.config.clone();
                 apply_settings_section_ui(&ui, &mut proposed, &section)
@@ -6718,6 +6724,7 @@ fn open_workspace(
         ui_debug_log.clone(),
     );
     let show_result = ui.show();
+    if show_result.is_ok() { controllers::display::opened(&ui); }
     let timers = (
         restore_maximized_timer,
         startup_reflow_timer,
@@ -13206,6 +13213,7 @@ fn bind_callbacks(
                     app.operation_tone = "green".into();
                 }
                 if let Some(ui) = weak.upgrade() {
+                    controllers::display::restore(&ui, &preferences.display);
                     ui.set_appearance_mode(normalized_appearance.clone().into());
                     ui.set_status_bar_intensity(
                         normalize_status_bar_intensity(&preferences.status_bar_intensity).into(),
@@ -34265,7 +34273,7 @@ mod tests {
         assert!(source.contains("Label { text: \"UI Scale\""));
         assert!(source.contains("height: (38px * AppTheme.ui-scale)"));
         assert!(
-            source.contains("height: (item.kind == \"artist\" ? 63px : 55px) * AppTheme.ui-scale;")
+            source.contains("height: (item.kind == \"artist\" ? 63px : 55px) * AppTheme.ui-scale * AppTheme.spacing-scale;")
         );
         assert!(source.contains("width: (165px * AppTheme.ui-scale)"));
         assert!(source.contains("preferred-width: 1680px; preferred-height: 945px;"));

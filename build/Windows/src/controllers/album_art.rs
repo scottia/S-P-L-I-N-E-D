@@ -63,6 +63,7 @@ fn discover(
     worker: &Arc<ScanController>,
     key: Option<&str>,
 ) {
+    let single = key.is_some();
     let (epoch, folders) = {
         let Ok(mut app) = shared.lock() else { return };
         if app.phase != RunPhase::Idle || app.operation_busy {
@@ -93,6 +94,7 @@ fn discover(
         app.operation_status = "Checking selected album folders…".into();
         (app.library.selection_epoch, folders)
     };
+    let empty = folders.is_empty();
     let weak = ui.as_weak();
     let worker = Arc::clone(worker);
     let state = Arc::clone(shared);
@@ -118,6 +120,10 @@ fn discover(
                 } else if missing.is_empty() {
                     app.operation_status = if unreadable > 0 {
                         format!("Could not check {unreadable} album folders")
+                    } else if single && empty {
+                        "Album selected".into()
+                    } else if single {
+                        "Current cover found".into()
                     } else {
                         "No eligible albums missing a cover".into()
                     };

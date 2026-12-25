@@ -8,6 +8,8 @@ export component DesktopOverview inherits Rectangle {
     in property <string> artist;
     in property <string> genres;
     in property <string> biography;
+    in property <bool> wide;
+    in property <image> halo;
     in property <bool> has-banner;
     in property <string> short-genres;
     in property <string> songs;
@@ -40,7 +42,7 @@ export component DesktopOverview inherits Rectangle {
     Timer { running: root.selected-name != ""; interval: 3500ms; triggered => { root.selected-name = ""; } }
     clip: true; background: AppTheme.window-background;
     if root.artist == "": VerticalLayout { alignment: center; spacing: 24px;
-        Image { source: @image-url("../../gui/splined-app-icon.png"); height: 144px; image-fit: contain; }
+        Image { source: @image-url("../../gui/splined-app-icon.png"); colorize: AppTheme.icon-tint; height: 144px; image-fit: contain; }
         Text { text: "Select an Artist"; color: AppTheme.foreground; font-weight: 650; font-size: 25px; horizontal-alignment: center; }
     }
     content := ScrollView {
@@ -54,7 +56,11 @@ export component DesktopOverview inherits Rectangle {
                 height: max(180px, min(content.visible-width * root.hero-fraction, root.height * 0.60,
                     root.height - ribbon.height - 61px - gallery.step));
                 clip: true; background: AppTheme.card;
-                @children
+                Rectangle {
+                    width: root.wide && !AppTheme.stretch-banner ? min(parent.width, root.height * 1.05) : parent.width;
+                    x: (parent.width - self.width) / 2; height: parent.height;
+                    @children
+                }
                 Rectangle { background: @linear-gradient(0deg, #02060acc, #02060a00 68%); }
                 portrait := Rectangle {
                     x: 26px; y: parent.height - self.height - 30px;
@@ -83,6 +89,7 @@ export component DesktopOverview inherits Rectangle {
             }
             ribbon := Rectangle {
                 height: self.width < 855px && root.similar.length > 0 ? 110px : 60px; background: AppTheme.panel-background;
+                if root.halo.width > 0: Image { source: root.halo; width: parent.width; height: parent.height; image-fit: fill; opacity: 0.35; }
                 Rectangle {
                     x: 16px; y: 0px; height: 56px;
                     width: ribbon.height > 60px ? parent.width - 32px : max(0px,parent.width - actions.width - 50px);
