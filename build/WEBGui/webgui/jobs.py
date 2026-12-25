@@ -569,6 +569,7 @@ class JobQueue:
         prepared = []
         pinned_policy = comp_report_policy()
         pinned_revision = active_policy_revision()
+        review_id = uuid4().hex
         for payload in payloads:
             if not isinstance(payload, dict):
                 raise ValueError("Invalid Artist COMP work request")
@@ -576,6 +577,7 @@ class JobQueue:
             item.setdefault("library_root", str(self.services.runtime.music))
             item["comp_report_policy"] = pinned_policy
             item["comp_report_policy_revision"] = pinned_revision
+            item["comp_review_id"] = review_id
             prepared.append(item)
 
         results = []

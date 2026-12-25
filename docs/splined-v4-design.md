@@ -128,6 +128,8 @@ Each client matches the complete set of Navidrome song artists and the song titl
 
 Multiple album choices remain separate. Artist albums take priority over single-artist retrospectives. An alternate version or additional guest credits can suggest a cover for review but cannot verify a song. If those are the only choices, the report also checks MusicBrainz and retains the suggestions if the service fails. **MusicBrainz** remains available for an explicit search.
 
+In the WebGUI COMP Report, **Matching albums** lists each exact Navidrome album with its current local cover, including covers saved since import. **Use cover** keeps the single-track editor. **Prefer for matches** lists tracks from the open artist report that also appear on that album. **Prefer only** remembers the choice for this report without writing. **Embed matches** applies the saved cover at the configured thumbnail size to the checked tracks. Verified tracks start unchecked. The worker checks each destination against the selected album, reads each write back and skips those verified tracks as the same review continues.
+
 ### Windows
 
 The Windows client still uses its independent host adapter. Run it with the WebGUI Python dependencies available, a completed Navidrome backup or a directory of `navidrome_backup_*.db` files, and the Windows provider credential file. Keep backups outside SPLINED storage.

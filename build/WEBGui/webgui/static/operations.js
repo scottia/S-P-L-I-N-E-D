@@ -2409,6 +2409,18 @@ async function performJobsPoll() {
       && indexTerminalState(job) && (job.id === state.submittedIndexJobId || job.id === state.indexJobId
         || (priorJobs.has(job.id) && !indexTerminalState(priorJobs.get(job.id)))));
     state.jobs = jobs; state.queueControls = queueControls;
+    let matchesChanged = false;
+    for (const job of jobs) {
+      const prior = priorJobs.get(job.id);
+      if (!prior || !job.progress?.comp_album_matches || job.payload?.artist_id !== state.artist?.id) continue;
+      const processed = prior.progress?.comp_album_matches?.length || 0;
+      for (const result of job.progress.comp_album_matches.slice(processed)) {
+        assignVisibleCompTrackStatus(result.album_id, result.track_key,
+          {...result, thumbnail: result.image, save_existing_sha256: null});
+        matchesChanged = true;
+      }
+    }
+    if (matchesChanged && state.compReportVisible) renderCompWorkspace();
     if (typeof displayProfiles !== "undefined" && jobs.some(displayProfiles.ownsBatch))
       displayProfiles.sync();
     const latestResult = jobs.filter(job => processingKinds.has(job.kind)

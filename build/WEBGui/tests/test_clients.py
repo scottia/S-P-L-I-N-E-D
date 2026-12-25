@@ -875,6 +875,101 @@ class Postgres(unittest.TestCase):
                 self.assertIn("nd:house:1:Record", app.state.context.require().catalog.navidrome_directory.album_matches(
                     lambda s: s == "Guest"))
 
+    def test_preferred_album_matches_whole_report(self):
+        from webgui.services import core, compilation
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root/"v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        rows = navidrome_api(self, store)
+        rows[0].update(albumArtistId="A", mbzAlbumId="dddddddd-dddd-4ddd-addd-dddddddddddd")
+        rows[1].update(compilation=True)
+        def add(template, key, folder, title, album):
+            path = music / folder / (key + ".mp3")
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_bytes((music / template["path"]).read_bytes())
+            tags = ID3(path)
+            tags.add(TIT2(encoding=3, text=title))
+            tags.save()
+            rows.append(dict(template, id=key, albumId=folder, album=album, title=title,
+                             path=path.relative_to(music).as_posix()))
+            return path
+
+        add(rows[0], "Second1", "Second", "Song!", "Second record")
+        add(rows[0], "Second2", "Second", "Another", "Second record")
+        duplicate = add(rows[1], "Copy", "Compilations/Other", "Song", "Other hits")
+        another = add(rows[1], "Another", "Compilations/Other", "Another", "Other hits")
+        unrelated = add(rows[1], "Alternate", "Compilations/Other", "Song (Live)", "Other hits")
+        before = unrelated.read_bytes()
+        app = create_app(store, token=TOKEN, start_worker=False)
+        client = self.enterContext(TestClient(app))
+        enroll(client)
+        app.state.context.navidrome_imports.refresh(manual=True)
+        service = app.state.context.require()
+        service.runtime.cfg["mode"] = "write"
+        # One imported cover changed format and the second did not exist yet.
+        (music / "Record/cover.png").unlink()
+        Image.new("RGB", (180, 180), "red").save(music / "Record/cover.jpg")
+        cover = music / "Second/cover.webp"
+        Image.new("RGB", (180, 180), "blue").save(cover)
+        first = music / rows[1]["path"]
+        keys = [rows[1]["id"], "Copy", "Another"]
+        shown, verified = [], []
+        def emit(event, **payload):
+            if event == "musicbrainz_existing":
+                shown[:] = payload["items"]
+        def choose(prompt, **context):
+            self.assertTrue(context["local_first"])
+            self.assertEqual([r["title"] for r in shown], ["Same title", "Second record"])
+            self.assertEqual(shown[0]["match_keys"], sorted(keys[:2]))
+            self.assertEqual(shown[1]["match_keys"], sorted(keys))
+            return json.dumps(dict(action="webgui-embed-matches", number=2, track_keys=keys))
+
+        job = dict(artist_id="A", album_id="nd:house:1:Compilations", track_keys=keys[:1], comp_review_id="one")
+        adapter = Mock()
+        adapter.cancelled.return_value = False
+        adapter.progress.side_effect = lambda value: verified.extend(value.get("comp_album_matches", [])[-1:])
+        with patch.object(core, "emit_ui", side_effect=emit), patch.object(core, "read_input", side_effect=choose) as ask, \
+             patch.object(core, "compilation_resolve_interactive_identity", side_effect=AssertionError("release search")), \
+             patch.object(core, "compilation_credential_options", return_value=Mock()), \
+             patch.object(compilation, "lookup_recording_artist_ids", side_effect=AssertionError("recording lookup")):
+            result = service.run_comp(job, adapter)
+            self.assertEqual(result["installed"], 3)
+            self.assertEqual([item["track_key"] for item in verified], keys)
+            self.assertTrue(all(item["completed"] for item in verified))
+            service.run_comp(dict(job, album_id="nd:house:1:Compilations/Other", track_keys=keys[1:]), adapter)
+            ask.assert_called_once()
+        for path in (first, duplicate, another):
+            front = ID3(path).getall("APIC")[0].data
+            with Image.open(BytesIO(front)) as art:
+                self.assertGreater(art.getpixel((10, 10))[2], 245)
+            self.assertEqual(core.read_track(path).recording_mbid, RECORDING)
+        self.assertEqual(unrelated.read_bytes(), before)
+        self.assertFalse(ID3(music / "Second/Second1.mp3").getall("APIC"))
+        # A later launch can still select another cover. Never expand a
+        # stale or forged selection, even if another track has the same name.
+        from webgui.services import scan
+        local = service._comp_local_artwork_rows(store.config_file, service.runtime.cfg,
+            core.read_track(first), current_album_path=first.parent, include_artist_albums=True)
+        source = scan._manual_emit_existing_artwork(local, root)[1]
+        saved = first.read_bytes()
+        def apply(targets, verified):
+            return service._embed_comp_matches("A", keys[0], source, dict(track_keys=targets,
+                verified_keys=targets if verified else []), adapter, set(), [])
+        with self.assertRaisesRegex(ValueError, "report changed"):
+            apply(keys, False)
+        with self.assertRaisesRegex(ValueError, "Choose matching"):
+            apply(keys + ["Alternate"], True)
+        with self.assertRaisesRegex(ValueError, "report changed"):
+            service._embed_comp_matches("A", keys[0], source, dict(track_keys=keys,
+                verified_keys=keys[:1]), adapter, set(), [])
+        self.assertEqual(apply(keys, True), {str(first), str(duplicate), str(another)})
+        Image.new("RGB", (180, 180), "yellow").save(cover)
+        with self.assertRaisesRegex(ValueError, "cover changed"):
+            apply(keys, True)
+        self.assertEqual(first.read_bytes(), saved)
+
     def test_comp_review_restored_pre_duration_inventory(self):
         from webgui.services import core, scan
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

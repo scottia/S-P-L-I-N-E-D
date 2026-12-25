@@ -3086,7 +3086,7 @@ class Services:
             recording = core.valid_mbid(str(record.get("musicbrainz_recordingid") or ""))
             artists = sorted(compilation._mbids(record.get("musicbrainz_artistid") or ""))
         authoritative = bool(recording and artists)
-        recorded = authoritative or (existing_only and (operator_accepted or navidrome_match))
+        recorded = authoritative or navidrome_match or (existing_only and operator_accepted)
         if existing_only and not recorded:
             return False
         with closing(self.runtime.database.connect()) as db, db:
@@ -3298,12 +3298,12 @@ class Services:
     @serialized
     def embed_comp_track(self, payload):
         self.runtime.require_write()
-        artist_id = str(payload.get("artist_id", "")).strip()
-        track_key = str(payload.get("track_key", "")).strip()
         normalized, row, record, path = self._comp_target(payload)
-        body, info, image_format, rendered = self._prepare_comp_embedded(
-            payload, normalized
-        )
+        return self._write_comp_track(payload, row, record, path, *self._prepare_comp_embedded(payload, normalized))
+
+    def _write_comp_track(self, payload, row, record, path, body, info, image_format, rendered, *, matched=False):
+        artist_id = str(payload.get("artist_id", "")).strip()
+        track_key = str(payload["track_key"])
         original = embedded_track_artwork_bytes(path)
         outcome = "embedded-existing" if original == body else "embedded-replaced"
         backup = None
@@ -3327,15 +3327,19 @@ class Services:
             row["album_key"], [track_key]
         )
         refreshed = refreshed_rows[0] if refreshed_rows else record
-        authority_validated = self._comp_track_authority_validated(path)
+        authority_validated = matched or self._comp_track_authority_validated(path)
         completed = self._record_comp_track_artwork(
             row,
             refreshed,
             body,
             outcome,
             authority_validated=authority_validated,
+            navidrome_match=matched,
         )
-        self.refresh_embedding_stats(row)
+        if matched:
+            self.refresh_comp_track_baseline(row)
+        else:
+            self.refresh_embedding_stats(row)
         self.audit(
             "embed-comp-track",
             track_key,
@@ -3838,6 +3842,67 @@ class Services:
         ):
             return self._run_comp_with_pinned_policy(payload, adapter)
 
+    def _embed_comp_matches(self, artist_id, current_key, source, choice, adapter, applied, results):
+        """Apply one confirmed local cover only to explicitly selected report tracks."""
+        self.runtime.require_write()
+        directory = self.catalog.navidrome_directory
+        album = source.get("source_album_key")
+        keys = choice.get("track_keys")
+        if (not artist_id or not directory or not album or source.get("comp_match") != "navidrome"
+                or source.get("related") or source.get("kind") != "artist-album-cover"
+                or not isinstance(keys, list) or not all(isinstance(k, str) for k in keys)
+                or current_key not in keys or len(set(keys)) != len(keys)
+                or not set(keys).issubset(source.get("match_keys", ()))):
+            raise ValueError("Choose matching tracks from the current Artist COMP report")
+        verified = choice.get("verified_keys", [])
+        if not isinstance(verified, list) or not all(isinstance(k, str) and k in keys for k in verified):
+            raise ValueError("Choose verified tracks explicitly")
+        report = self.catalog.artist_comp_report(artist_id, verify_tracks=False)
+        scope = {t["key"]: g["id"] for g in report for t in g["tracks"]
+                 if not t["completed"] or t["key"] in verified}
+        if not set(keys).issubset(scope):
+            raise ValueError("The COMP report changed. Review the selected tracks again")
+        # No paths or pixels are accepted from the browser. Bind the choice to
+        # the local bytes that were offered by this exact queue prompt.
+        cover = Path(source["cover_path"])
+        if source.get("embedded_track"):
+            raw = embedded_track_artwork_bytes(Path(source["track_path"]))
+        else:
+            if not inside(cover, self.runtime.music) or cover.is_symlink():
+                raise ValueError("The selected cover is outside the music library")
+            raw = cover.read_bytes()
+        if not raw or hashlib.sha256(raw).hexdigest() != source.get("cover_sha256"):
+            raise ValueError("The selected album cover changed. Review it again")
+        side = int(self.runtime.cfg.get("output", {}).get("embedded_thumbnail_size", 1200))
+        with Image.open(BytesIO(raw)) as opened:
+            body = imaging.encode(imaging.prepare_embedded_thumbnail(opened, side), "jpeg")
+        info = {"width": side, "height": side}
+        written = set()
+        for key in keys:
+            if adapter.cancelled():
+                raise core.InteractionCancelled()
+            target = {"album_id": scope[key], "track_key": key}
+            _, row, record, path = self._comp_target(target)
+            track = core.read_track(path)
+            with closing(self.catalog.connect()) as db:
+                matches = directory.song_matches(db, track, review=True) or []
+            if not core.compilation_manual_track_eligible(track)[0] or not any(
+                item["album_key"] == album and not item["compilation"] and not item.get("related")
+                for item in matches
+            ):
+                raise ValueError(f"Local song match changed for {path.name}. Review this track again")
+            if adapter.cancelled():
+                raise core.InteractionCancelled()
+            result = self._write_comp_track(dict(target, artist_id=artist_id), row, record, path,
+                                            body, info, "jpeg", {}, matched=True)
+            written.add(str(path))
+            applied.add(key)
+            results.append({field: result[field] for field in (
+                "album_id", "track_key", "status", "completed", "image", "width", "height", "artwork_sha256")})
+            adapter.progress({"comp_album_matches": list(results),
+                              "message": f"Verified {len(written)} of {len(keys)} · {source['album_name']}"})
+        return written
+
     def _run_comp_with_pinned_policy(self, payload, adapter):
         self.runtime.require_write()
         r = self.runtime
@@ -3874,7 +3939,21 @@ class Services:
             for position, key in enumerate(requested, 1)
         }
 
+        # One serialized review spans several queued compilation albums.
+        # A later explicit launch always gets a new scope.
+        review_id = payload.get("comp_review_id") or uuid4().hex
+        if getattr(self, "_comp_review_id", None) != review_id:
+            self._comp_review_id = review_id
+            self._comp_applied = set()
+        results = []
+
+        def embed_matching_tracks(source, choice):
+            return self._embed_comp_matches(scope_artist_id, adapter.context["track_key"], source,
+                                            choice, adapter, self._comp_applied, results)
+
         def update_track_context(track):
+            if keys_by_path.get(str(track.path)) in self._comp_applied:
+                return False
             position = positions_by_path.get(str(track.path), 1)
             adapter.context.update(
                 track_key=keys_by_path.get(str(track.path), ""),
@@ -3975,6 +4054,7 @@ class Services:
                 persist_track_authority=persist_track_authority,
                 verify_embedded_artwork=verify_selected_artwork,
                 refresh_verified_track=refresh_verified_track,
+                embed_matching_tracks=embed_matching_tracks,
                 local_artwork_lookup=self._comp_local_artwork_rows,
                 verify_comp_identity=self._comp_identity_verifier(),
                 musicbrainz_results_first=True,

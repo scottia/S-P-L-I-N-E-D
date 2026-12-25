@@ -41,6 +41,7 @@ class Directory:
         self.albums = {}
         self.comp = set()
         self.primary = set()
+        pending = defaultdict(set)
         for t in tracks:
             data = json.loads(t.participants)
             roles = data["roles"]
@@ -69,7 +70,24 @@ class Directory:
                 self.appearances[credit][t.album_key].append(t.path)
             if t.compilation:
                 self.comp.add(t.album_key)
+                if t.song_key and not t.release_id:
+                    pending[self._song_identity(t)].add(t.source_track)
+        # Only retain intersections. A report click never scans the library.
+        self.comp_by_album = defaultdict(set)
+        for t in tracks:
+            if t.song_key and (not t.compilation or t.release_id):
+                keys = pending.get(self._song_identity(t))
+                if keys and (not t.compilation or self._collection(
+                        t.path, self.albums[t.album_key][0], {self.identities[c] for c in t.credits})):
+                    self.comp_by_album[t.album_key].update(keys)
         self.updated = ""
+
+    def _song_identity(self, track):
+        return library.song_title(track.title), frozenset(self.identities[c] for c in track.credits)
+
+    def _collection(self, path, owner, artists):
+        return (self.identities.get(owner) in artists
+                and not (self.comp_folder and Path(path).is_relative_to(self.comp_folder)))
 
     def identity(self, artist_id):
         item = self.artists[artist_id]
@@ -161,8 +179,7 @@ class Directory:
             # A single artist's retrospective may carry Navidrome's generic
             # compilation flag. Never treat a curated or V/A cover as theirs.
             collection = (row["compilation"] and row["release_id"]
-                          and self.identities.get(source.get("album_artist_id")) in artists
-                          and not (self.comp_folder and Path(row["path"]).is_relative_to(self.comp_folder)))
+                          and self._collection(row["path"], source.get("album_artist_id"), artists))
             if row["compilation"] and not collection:
                 if same_credits and same_title and len(row["artwork_sha256"] or "") == 64:
                     verified.append(row)
@@ -205,7 +222,7 @@ class Directory:
                 SELECT DISTINCT ON (s.album_key) s.* FROM public.tracks d
                 JOIN public.tracks s ON s.recording=d.recording AND s.compilation=0
                 WHERE d.path=%s AND d.compilation=1 AND d.recording<>''
-                  AND s.album_key<>d.album_key AND s.cover<>''
+                  AND s.album_key<>d.album_key
                   AND EXISTS (SELECT 1 FROM public.credits a JOIN public.credits b
                     ON a.artist_id=b.artist_id WHERE a.path=d.path AND b.path=s.path)
                 ORDER BY s.album_key,s.path""", (relative,))
@@ -225,19 +242,32 @@ class Directory:
                     album_artist=source["artist"], musicbrainz_albumid=source["saved_release"] or "",
                     embedded_track=True, artwork_sha256=source["artwork_sha256"], comp_match="navidrome"))
                 continue
-            if not source["cover"] or (release and source["release_id"] != release):
+            if release and source["release_id"] != release:
                 continue
-            cover = library.media({"music": self.music}, source["cover"])
-            if not cover.is_file() or path.parent != cover.parent:
-                continue
+            # The import describes the songs. Artwork can be added or converted
+            # between imports, so look in this specific album folder now.
+            folder = Path(source["path"]).parent
+            cover = None
+            for name in library.COVERS:
+                try:
+                    candidate = library.media({"music": self.music}, (folder / name).as_posix())
+                    if candidate.parent == path.parent and candidate.is_file():
+                        cover = candidate
+                        break
+                except (ValueError, OSError):
+                    continue
             seen.add(source["album_key"])
             related = source.get("related", "")
+            exact = by_song and not related
+            metadata = json.loads(source["participants"])
             results.append(dict(track_path=str(path), track_title=source["title"],
                 track_artist=source["artist"], album_path=str(path.parent), album_name=source["album"],
-                album_artist=json.loads(source["participants"]).get("album_artist") or source["artist"],
-                musicbrainz_albumid=source["release_id"], cover_path=str(cover),
-                embedded_track=False, kind="artist-album-cover-title" if related else "artist-album-cover",
-                related=related, comp_match="navidrome" if by_song and not related else ""))
+                album_artist=metadata.get("album_artist") or source["artist"],
+                source_album_key=source["album_key"], year=str(metadata.get("date") or "")[:4],
+                match_keys=sorted(self.comp_by_album.get(source["album_key"], ())) if exact else [],
+                musicbrainz_albumid=source["release_id"], cover_path=str(cover) if cover else "",
+                embedded_track=not cover, kind="artist-album-cover-title" if related else "artist-album-cover",
+                related=related, comp_match="navidrome" if exact else ""))
         return results
 
     def publish(self, db, tracks):

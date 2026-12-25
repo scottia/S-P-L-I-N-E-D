@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -1027,9 +1028,14 @@ def _manual_emit_existing_artwork(
             cover_width=int(candidate.width),
             cover_height=int(candidate.height),
         )
-        identity = str(row.get("album_path") or cover).casefold()
+        identity = row.get("source_album_key") or str(row.get("album_path") or cover).casefold()
         if not identity or identity in seen or not cover.is_file():
             continue
+        if row.get("match_keys"):
+            try:
+                row["cover_sha256"] = hashlib.sha256(cover.read_bytes()).hexdigest()
+            except OSError:
+                continue
         seen.add(identity)
         eligible_rows.append(row)
         items.append(
@@ -1044,6 +1050,8 @@ def _manual_emit_existing_artwork(
                 "kind": kind,
                 "comp_match": row.get("comp_match", ""),
                 "related": row.get("related", ""),
+                "year": row.get("year", ""),
+                "match_keys": row.get("match_keys", []),
                 "album_ref": hashlib.sha256(identity.encode("utf-8")).hexdigest()
                              if artist_album and not row.get("related") else "",
                 "width": int(row.get("cover_width") or 0),
@@ -1299,7 +1307,7 @@ def _manual_choose_release(
             return "requery", None, fields
         if (
             isinstance(payload, dict)
-            and payload.get("action") in {"use-existing", "webgui-embed-existing"}
+            and payload.get("action") in {"use-existing", "webgui-embed-existing", "webgui-embed-matches"}
         ):
             try:
                 existing_number = int(payload.get("number", 0))
@@ -1307,6 +1315,8 @@ def _manual_choose_release(
                 existing_number = 0
             rows = list(existing_rows or [])
             if 1 <= existing_number <= len(rows):
+                if payload["action"] == "webgui-embed-matches":
+                    return "embed-matches", rows[existing_number - 1], payload
                 changes = {}
                 artwork = payload.get("artwork")
                 if payload.get("action") == "webgui-embed-existing" and isinstance(artwork, dict):
@@ -1561,6 +1571,7 @@ def run_manual_compilation_album(
     persist_track_authority: Any | None = None,
     verify_embedded_artwork: Any | None = None,
     refresh_verified_track: Any | None = None,
+    embed_matching_tracks: Any | None = None,
     local_artwork_lookup: Any | None = None,
     verify_comp_identity: Any | None = None,
     musicbrainz_results_first: bool = False,
@@ -1635,8 +1646,10 @@ def run_manual_compilation_album(
                 f"{core.gray('not explicitly selected')} · skipped"
             )
             continue
-        if track_context is not None:
-            track_context(track)
+        if track_context is not None and track_context(track) is False:
+            # Already written and verified by an earlier choice in this review.
+            completed_paths.add(str(track.path))
+            continue
         if str(track.path) in completed_paths and str(track.path) not in explicit_targets:
             print(
                 f"    {core.cyan('Progress:'):11} "
@@ -1844,11 +1857,14 @@ def run_manual_compilation_album(
                             cache,
                             str(cfg.get("output", {}).get("file_name") or "cover"),
                         )
+                diagnostics = [search_error, *(getattr(discovery_identity, "warnings", ()) or ())]
+                http_codes = sorted(set(re.findall(r"\bHTTP\s+(\d{3})\b", " ".join(map(str, diagnostics)))))
                 core.debug_log(
                     "compilation.manual.discovery "
                     f"file={str(track.path)!r} results={len(discovery_results)} "
                     f"local_artwork={len(discovery_existing_rows)} local_first={local_first} "
                     f"comp_matches={comp_matches} cached={used_discovery_cache} "
+                    f"mb_http={','.join(http_codes) or '-'} "
                     f"elapsed_ms={int((core.time.perf_counter() - discovery_started) * 1000)}"
                 )
                 if (
@@ -1943,6 +1959,17 @@ def run_manual_compilation_album(
                         discovery_results = []
                         remote_search_requested = True
                         continue
+                    if decision == "embed-matches":
+                        if mode != "write" or embed_matching_tracks is None:
+                            raise ValueError("Matching tracks require a writable COMP report")
+                        paths = embed_matching_tracks(discovered_item, changes)
+                        completed_paths.update(str(t.path) for t in tracks if str(t.path) in paths)
+                        summary.installed += len(paths)
+                        summary.resolved += len(paths)
+                        summary.selected += len(paths)
+                        resolved_tracks += 1
+                        leave_track_unchanged = True
+                        break
                     if decision == "uploaded":
                         selected = discovered_item
                         selected_artwork_request = changes["webgui_artwork"]

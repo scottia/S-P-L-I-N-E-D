@@ -3362,6 +3362,109 @@ function appendMusicBrainzAuthorityEditor(host, decision) {
   });
   fields.append(apply); details.append(fields); host.append(details);
 }
+function matchingCompTracks(item, decision) {
+  const scope = queuedCompDecisionScope(decision);
+  if (!state.compReportVisible || !scope?.artist_id || scope.artist_id !== state.artist?.id ||
+      !item?.match_keys?.length || item.kind !== "artist-album-cover" || item.comp_match !== "navidrome") return [];
+  const keys = new Set(item.match_keys);
+  const matches = compReportGroups().flatMap(group => group.tracks.filter(track => keys.has(track.key))
+    .map(track => ({group, track, current: group.id === scope.album_id && track.key === scope.track_key})));
+  return matches.some(entry => entry.current) ? matches : [];
+}
+
+function preferCompAlbum(decision, index, preferred) {
+  const item = decision.existingArtwork[index], artistId = decision.payload.artist_id;
+  const matches = matchingCompTracks(item, decision);
+  const preferOnly = () => {
+    state.compPreferredAlbum = preferred ? null : {artistId, albumRef: item.album_ref};
+    if (preferred) renderMusicBrainzWorkspace();
+    else return selectExistingMusicBrainzArtwork(index);
+  };
+  if (matches.length < 2) return preferOnly();
+
+  const dialog = node("dialog", "comp-match-dialog");
+  dialog.setAttribute("aria-label", "Preferred album artwork");
+  const header = node("div", "comp-match-heading");
+  if (item.image) header.append(image(item.image, "", item.title));
+  const copy = node("div");
+  copy.append(node("strong", "", item.title), node("p", "", item.artist || state.artist.name),
+    node("span", "", "Use the saved album cover for matching tracks in this report."));
+  header.append(copy);
+  const list = node("div", "comp-match-list");
+  const actions = node("div", "album-category-actions");
+  const cancel = node("button", "", "Cancel");
+  const remember = node("button", "", preferred ? "Clear preference" : "Prefer only");
+  const embed = node("button", "album-category-save");
+  const choices = matches.map(({group, track, current}) => {
+    const row = node("label"), check = node("input");
+    const verified = compTrackVerified(track) || track.completed === true;
+    check.type = "checkbox";
+    check.checked = !verified;
+    check.disabled = current && !verified;
+    const text = node("span");
+    text.append(node("strong", "", compTrackTitle(track)), node("small", "", group.name));
+    row.append(check, text);
+    if (verified) row.append(node("small", "verified", "Verified"));
+    if (current) row.append(node("small", "", "Current"));
+    list.append(row);
+    return {check, verified, current, key: track.key};
+  });
+  const verified = choices.filter(entry => entry.verified);
+  const include = node("input");
+  if (verified.length) {
+    const label = node("label", "comp-match-verified");
+    include.type = "checkbox";
+    include.onchange = () => {
+      for (const entry of verified) entry.check.checked = include.checked;
+      update();
+    };
+    label.append(include, node("span", "", "Include verified tracks (" + verified.length + ")"));
+    copy.append(label);
+  }
+  const selected = () => choices.filter(entry => entry.check.checked);
+  const update = () => {
+    const targets = selected();
+    include.checked = verified.every(entry => entry.check.checked);
+    include.indeterminate = !include.checked && verified.some(entry => entry.check.checked);
+    embed.disabled = !targets.some(entry => entry.current);
+    embed.textContent = "Embed matches (" + targets.length + ")";
+  };
+  list.addEventListener("change", update);
+  update();
+  const submit = action => {
+    dialog.close();
+    runAction(() => {
+      const live = activeArtworkDecision();
+      if (decision.jobId !== live?.jobId || decision.nonce !== live?.nonce ||
+          live.existingArtwork?.[index]?.album_ref !== item.album_ref || state.artist?.id !== artistId)
+        throw new Error("This review changed. Select the album again.");
+      return action();
+    });
+  };
+  cancel.onclick = () => dialog.close();
+  remember.onclick = () => submit(preferOnly);
+  embed.onclick = () => submit(async () => {
+    const targets = selected();
+    state.compPreferredAlbum = {artistId, albumRef: item.album_ref};
+    state.pendingCompWrite = {jobId: decision.jobId, nonce: decision.nonce};
+    try {
+      await submitQueuedDecision(JSON.stringify({action: "webgui-embed-matches", number: index + 1,
+        track_keys: targets.map(entry => entry.key), verified_keys: targets.filter(entry => entry.verified).map(entry => entry.key)}),
+        {embeddingComp: true});
+    } catch (error) {
+      finishQueuedCompWrite({id: decision.jobId});
+      throw error;
+    }
+  });
+  actions.append(cancel, remember, embed);
+  dialog.append(header, list, node("p", "comp-match-help",
+    "Include the current track to embed. Verified tracks stay unchanged unless selected."), actions);
+  dialog.addEventListener("close", () => dialog.remove(), {once: true});
+  (document.fullscreenElement || document.body).append(dialog);
+  dialog.showModal();
+  cancel.focus();
+}
+
 function renderMusicBrainzWorkspace() {
   const host = $("musicbrainzReview"), decision = activeArtworkDecision();
   const pane = $("taskChoices");
@@ -3441,16 +3544,18 @@ function renderMusicBrainzWorkspace() {
   const existing = decision.existingArtwork || [];
   if (existing.some(Boolean)) {
     const section = node("section", "musicbrainz-result-section existing");
-    if (!comp || !decision.context?.local_first)
-      section.append(node("h3", "", directAlbum ? "BEST MATCH · EXISTING SPLINED ALBUM ARTWORK" : "Local artwork"));
-    const cards = node("div", "musicbrainz-existing-grid");
+    // Keep original prompt numbers even when grouping matching albums above other options.
+    const albums = node("div", "musicbrainz-existing-grid");
+    const other = node("div", "musicbrainz-existing-grid");
     existing.forEach((item, index) => {
       if (!item) return;
+      const cards = comp && item.kind === "artist-album-cover" && item.comp_match === "navidrome" ? albums : other;
       const selected = decision.selectedExisting === index;
       const card = node("div", "musicbrainz-existing-card" + (selected ? " selected" : ""));
       card.setAttribute("role", "group");
       if (item.image) card.append(image(item.image, "", item.title || "Existing Album artwork"));
-      card.append(node("strong", "", item.title || "Existing Album"), node("span", "", item.artist || trackArtist),
+      const details = [item.artist || trackArtist, item.year].filter(Boolean).join(" · ");
+      card.append(node("strong", "", item.title || "Existing Album"), node("span", "", details),
         node("small", "", item.related ? "Review cover · " + item.related
           : item.comp_match === "navidrome"
           ? (item.kind === "embedded-track" ? "Existing COMP artwork" : "Artist album cover") + " · Navidrome song match"
@@ -3474,11 +3579,9 @@ function renderMusicBrainzWorkspace() {
             preferred ? "Clear preference" : "Prefer for matches");
           useAlbum.type = "button";
           useAlbum.setAttribute("aria-pressed", String(preferred));
-          useAlbum.addEventListener("click", () => {
-            state.compPreferredAlbum = preferred ? null : {artistId, albumRef: item.album_ref};
-            if (preferred) renderMusicBrainzWorkspace();
-            else runAction(() => selectExistingMusicBrainzArtwork(index));
-          });
+          const count = matchingCompTracks(item, decision).length;
+          if (count > 1) useAlbum.textContent = (preferred ? "Preferred" : "Prefer for matches") + " (" + count + ")";
+          useAlbum.addEventListener("click", () => runAction(() => preferCompAlbum(decision, index, preferred)));
           card.append(useAlbum);
         }
       } else {
@@ -3496,7 +3599,14 @@ function renderMusicBrainzWorkspace() {
       card.addEventListener("pointerleave", () => { if (decision.hoveredExisting === index) { clearCompDerivedPreview(); decision.hoveredExisting = null; renderReview(); } });
       cards.append(card);
     });
-    section.append(cards); host.append(section);
+    if (albums.childElementCount)
+      section.append(node("h3", "", "Matching albums (" + albums.childElementCount + ")"), albums);
+    if (other.childElementCount) {
+      const label = directAlbum ? "BEST MATCH · EXISTING SPLINED ALBUM ARTWORK"
+        : albums.childElementCount ? "Other local artwork" : "Local artwork";
+      section.append(node("h3", "", label), other);
+    }
+    host.append(section);
   }
   if (decision.jobKind === "comp" && $("taskReport")) appendPreviousReleases(host, decision);
   const controls = node("div", "musicbrainz-results-controls");
