@@ -24,7 +24,10 @@ use std::time::{Duration, Instant};
 const ARTIST: &str = "P1-01 Fixture Artist";
 const ALBUM: &str = "23 Track Live Fixture";
 const OTHER_ALBUM: &str = "Scope Sentinel Album";
-const TEST_NAME: &str = "single_album_launch_tests::single_unresolved_ordinary_album_skips_without_comp";
+const TEST_NAME: &str = concat!(
+    module_path!(),
+    "::single_unresolved_ordinary_album_skips_without_comp"
+);
 
 struct FixturePlatform(Rc<MinimalSoftwareWindow>);
 
@@ -40,7 +43,7 @@ fn single_unresolved_ordinary_album_skips_without_comp() {
     // an independent scan session and send no synthetic credit data to providers.
     if std::env::var_os("SPLINED_SINGLE_ALBUM_TEST_CHILD").is_none() {
         let output = Command::new(std::env::current_exe().unwrap())
-            .args([TEST_NAME, "--exact", "--nocapture"])
+            .args([TEST_NAME.trim_start_matches("splined::"), "--exact", "--nocapture"])
             .env("SPLINED_SINGLE_ALBUM_TEST_CHILD", "1")
             .env("HTTPS_PROXY", "http://127.0.0.1:0")
             .env("HTTP_PROXY", "http://127.0.0.1:0")

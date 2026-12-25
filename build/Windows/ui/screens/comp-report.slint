@@ -65,7 +65,7 @@ export component DesktopReport inherits Rectangle {
                                 init => { root.thumbnail(track.path); }
                                 changed key => { root.thumbnail(track.path); }
                                 property <image> cover: track.path == root.selected && root.has-preview ? root.preview : track.artwork;
-                                if self.cover.width > 0: Image { source: parent.cover; image-fit: contain; }
+                                if self.cover.width > 0: Image { width: parent.width; height: parent.height; source: parent.cover; image-fit: contain; }
                                 if self.cover.width == 0: Text { text: track.status == "Green" ? "✓" : "♪"; color: track.status == "Green" ? root.complete-color : AppTheme.cyan; horizontal-alignment: center; vertical-alignment: center; }
                             }
                             VerticalLayout { alignment: center; spacing: 4px;

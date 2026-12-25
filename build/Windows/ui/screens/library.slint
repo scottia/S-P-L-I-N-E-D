@@ -113,7 +113,7 @@ export component DesktopLibrary inherits Rectangle {
                         Rectangle {
                             width: parent.width; height: self.width; border-radius: item.kind == "artist" ? self.width / 2 : 6px;
                             clip: true; background: AppTheme.card;
-                            if item.has-artwork: Image { source: item.artwork; image-fit: cover; }
+                            if item.has-artwork: Image { width: parent.width; height: parent.height; source: item.artwork; image-fit: cover; }
                             if !item.has-artwork: Text { text: item.icon; font-size: 18px; color: AppTheme.secondary-foreground; horizontal-alignment: center; vertical-alignment: center; }
                         }
                         Rectangle { x: 0px; y: parent.height - 14px; width: 9px; height: 9px; border-radius: 5px;

@@ -43,14 +43,14 @@ export component DesktopOverview inherits Rectangle {
             hero := Rectangle {
                 height: max(180px, min(content.visible-width,root.height * 1.16) * root.hero-fraction);
                 clip: true; background: AppTheme.card;
-                if root.banner.width > 0: Image { source: root.banner; image-fit: contain; }
+                if root.banner.width > 0: Image { width: parent.width; height: parent.height; source: root.banner; image-fit: contain; }
                 Rectangle { background: @linear-gradient(0deg, #02060acc, #02060a00 68%); }
                 portrait := Rectangle {
                     x: 24px; y: parent.height - self.height - 21px;
                     width: clamp(hero.width * 0.14, 96px, 170px); height: self.width;
                     background: AppTheme.card; border-width: 2px; border-color: #fffc; border-radius: self.width/2;
                     Rectangle { width: parent.width - 4px; height: self.width; clip: true; border-radius: self.width/2;
-                        Image { source: root.portrait; image-fit: cover; }
+                        Image { width: parent.width; height: parent.height; source: root.portrait; image-fit: cover; }
                     }
                     TouchArea { enabled: !root.busy; mouse-cursor: pointer; clicked => { root.artist-art(); } }
                 }
@@ -80,7 +80,7 @@ export component DesktopOverview inherits Rectangle {
                         width: self.tagged ? 45px : 38px; height: self.width;
                         x: i * 45px; border-radius: self.width / 2; clip: true;
                         background: AppTheme.card;
-                        Image { source: guest.artwork; image-fit: cover; opacity: guest.available ? 1 : 0.55; }
+                        Image { width: parent.width; height: parent.height; source: guest.artwork; image-fit: cover; opacity: guest.available ? 1 : 0.55; }
                         Rectangle { border-radius: self.width/2; border-width: 1px; border-color: guest.available ? AppTheme.green : AppTheme.secondary-foreground; }
                         TouchArea { mouse-cursor: pointer; clicked => {
                             if root.selected-name == guest.name && guest.available {

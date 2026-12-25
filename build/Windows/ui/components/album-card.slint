@@ -18,7 +18,7 @@ export component AlbumCard inherits Rectangle {
             Rectangle {
                 x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px;
                 border-radius: 8px; clip: true;
-                if root.item.has-artwork: Image { source: root.item.artwork; image-fit: contain; }
+                if root.item.has-artwork: Image { width: parent.width; height: parent.height; source: root.item.artwork; image-fit: contain; }
                 if !root.item.has-artwork: Text { text: "♫"; font-size: 38px; color: AppTheme.secondary-foreground; horizontal-alignment: center; vertical-alignment: center; }
             }
             if root.item.banner-display != "": Rectangle {

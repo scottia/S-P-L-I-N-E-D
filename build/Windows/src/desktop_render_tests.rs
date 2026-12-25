@@ -74,7 +74,7 @@ fn desktop_screens_render_offline() {
                 key: (*name).into(),
                 primary: (*name).into(),
                 kind: "artist".into(),
-                artwork: art.clone(),
+                artwork: portrait.clone(),
                 has_artwork: true,
                 secondary: "(4 Albums)".into(),
                 expanded: *name == "The Lanterns",
