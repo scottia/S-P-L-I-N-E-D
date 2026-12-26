@@ -4760,7 +4760,7 @@ dependencies = [
 
 [[package]]
 name = "splined-windows"
-version = "3.0.55"
+version = "4.0.1"
 dependencies = [
  "aes",
  "base64",

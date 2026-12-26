@@ -1,6 +1,6 @@
 [package]
 name = "splined-windows"
-version = "3.0.55"
+version = "4.0.1"
 edition = "2024"
 build = "build.rs"
 publish = false
