@@ -28,6 +28,12 @@ def deployment_database_url():
     return "postgresql://"
 
 
+def earlier_major_patterns(application_version: str) -> list[str]:
+    """Match only prior majors. A v4 candidate can precede a 3.x release."""
+    current = int(application_version.partition(".")[0])
+    return [f"{major}.%" for major in range(current)]
+
+
 class Row(dict):
     def __getitem__(self, key):
         return (
@@ -341,19 +347,15 @@ class Database:
         }
 
     def upgrade_status(self, application_version: str) -> dict[str, object]:
-        """Report version drift that requires content revalidation, not relabeling."""
-        major = application_version.split(".", 1)[0]
+        """Report older records without changing their original version stamps."""
+        earlier = earlier_major_patterns(application_version)
         with closing(self.connect()) as db:
-            pattern = major + ".%"
             catalog_row = db.raw.execute(
                 "SELECT "
-                "(SELECT count(*) FROM artists WHERE splined_version<>'' "
-                "AND splined_version NOT LIKE %s) AS artists,"
-                "(SELECT count(*) FROM albums WHERE splined_version<>'' "
-                "AND splined_version NOT LIKE %s) AS albums,"
-                "(SELECT count(*) FROM tracks WHERE splined_version<>'' "
-                "AND splined_version NOT LIKE %s) AS tracks",
-                (pattern, pattern, pattern),
+                "(SELECT count(*) FROM artists WHERE splined_version LIKE ANY(%s)) AS artists,"
+                "(SELECT count(*) FROM albums WHERE splined_version LIKE ANY(%s)) AS albums,"
+                "(SELECT count(*) FROM tracks WHERE splined_version LIKE ANY(%s)) AS tracks",
+                (earlier, earlier, earlier),
             ).fetchone()
             catalog_by_table = {
                 name: int(catalog_row[name]) for name in ("artists", "albums", "tracks")
@@ -361,9 +363,8 @@ class Database:
             catalog = sum(catalog_by_table.values())
             audit = int(
                 db.raw.execute(
-                    "SELECT count(*) AS n FROM web_audit WHERE application_version<>'' "
-                    "AND application_version NOT LIKE %s",
-                    (major + ".%",),
+                    "SELECT count(*) AS n FROM web_audit WHERE application_version LIKE ANY(%s)",
+                    (earlier,),
                 ).fetchone()["n"]
             )
         recommendations = []

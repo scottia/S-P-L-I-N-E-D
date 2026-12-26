@@ -1,6 +1,7 @@
 **
 !Dockerfile
 !requirements.txt
+!docker_start.py
 !webgui/
 !webgui/**
 **/__pycache__/

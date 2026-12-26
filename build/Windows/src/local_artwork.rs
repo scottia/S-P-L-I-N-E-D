@@ -535,6 +535,43 @@ fn local_candidate_key(candidate: &Candidate, range: &Range, config: &Config) ->
     )
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum AlbumCover {
+    Missing,
+    Review,
+    Approved(PathBuf),
+}
+
+/// Keeping a local cover is distinct from ranking a new search result.
+/// A larger original within the ladder may be retained without conversion.
+pub fn album_cover_for_batch(folder: &Path, config: &Config) -> Result<AlbumCover, String> {
+    let files = canonical_local_files(folder, &config.output.file_name)?;
+    let range = Range {
+        min: config.range.min,
+        ideal: config.range.ideal,
+        max: config.range.max,
+        ladder: config.range.ladder,
+    };
+    let mut stills = files.jpeg.into_iter().chain(files.png);
+    let Some(path) = stills.next() else {
+        return Ok(if files.webp.is_empty() { AlbumCover::Missing } else { AlbumCover::Review });
+    };
+    if stills.next().is_some() {
+        return Ok(AlbumCover::Review);
+    }
+    let local = DownloadedCandidate::from_existing_path("local", path.clone(), 0, "")?;
+    let source = &local.candidate;
+    let projected = project_configured_artwork(source, &range, &config.output);
+    let policy = crate::source_policy::effective_candidate_decision(source, &range, &config.source_policies);
+    let deviation = f64::from(source.width.abs_diff(source.height)) / f64::from(source.long_side());
+    let accepted = matches!(range.classify(source.width.min(source.height)),
+        RangeClass::Ideal | RangeClass::UpperRange | RangeClass::Ladder)
+        && projected.acceptable && !projected.cropped && !projected.upscaled
+        && policy.status == crate::source_policy::SourcePolicyStatus::Accept
+        && deviation <= crate::final_artwork::SQUARE_EQUIVALENT_TOLERANCE;
+    Ok(if accepted { AlbumCover::Approved(path) } else { AlbumCover::Review })
+}
+
 struct CanonicalFiles {
     webp: Vec<PathBuf>,
     jpeg: Vec<PathBuf>,
@@ -820,6 +857,29 @@ mod tests {
                 .with_file_name("embedded-preview.jpg.splined-backup")
                 .exists()
         );
+    }
+
+    #[test]
+    fn batch_keeps_approved_originals_through_ladder_and_separates_review_from_missing() {
+        let temp = tempdir().unwrap();
+        let folder = temp.path();
+        let file = folder.join("Cover.JPG");
+        let mut config = Config::default();
+        config.range.ideal = 1800;
+        config.range.max = 2200;
+        config.range.ladder = 3000;
+        assert_eq!(album_cover_for_batch(folder, &config).unwrap(), AlbumCover::Missing);
+        for (width,height) in [(1800,1804), (2400,2400), (3000,3000)] {
+            write_image(&file, width, height, ImageFormat::Jpeg);
+            assert_eq!(album_cover_for_batch(folder, &config).unwrap(), AlbumCover::Approved(file.clone()));
+        }
+        write_image(&file, 1200, 1200, ImageFormat::Jpeg);
+        assert_eq!(album_cover_for_batch(folder, &config).unwrap(), AlbumCover::Review);
+        write_image(&file, 2400, 1800, ImageFormat::Jpeg);
+        assert_eq!(album_cover_for_batch(folder, &config).unwrap(), AlbumCover::Review);
+        fs::remove_file(file).unwrap();
+        fs::write(folder.join("cover.webp"), b"retain").unwrap();
+        assert_eq!(album_cover_for_batch(folder, &config).unwrap(), AlbumCover::Review);
     }
 
     #[test]

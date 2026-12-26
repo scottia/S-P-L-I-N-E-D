@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod biography_layout;
+mod artist_album_checks;
 mod artist_art_v351;
 #[cfg(test)]
 mod single_album_launch_tests;
@@ -1907,6 +1908,7 @@ fn capture_ui_preferences(
         backup_interface: ui.get_backup_interface(),
         backup_diagnostics: ui.get_backup_diagnostics(),
         artist_filter: state.library.artist_filter.clone(),
+        artist_album_view: state.library.artist_album_view,
         album_filter: state.library.album_filter.clone(),
         artist_lookup_overrides: {
             let mut hints = state
@@ -6822,6 +6824,7 @@ fn preserve_filter_state(replacement: &mut ApplicationState, previous: &Applicat
     replacement.media_indicator_exclusions = previous.media_indicator_exclusions.clone();
     replacement.candidate_filter_locked = previous.candidate_filter_locked;
     replacement.library.set_view(previous.library.view);
+    replacement.library.artist_album_view = previous.library.artist_album_view;
     if previous.media_filter_locked {
         replacement
             .library
@@ -6881,6 +6884,7 @@ fn migrate_legacy_media_presentation(config: &mut Config, preferences: &UiPrefer
 }
 
 fn apply_ui_preferences(state: &mut ApplicationState, preferences: &UiPreferences) {
+    state.library.artist_album_view = preferences.artist_album_view;
     state.artist_lookup_overrides = preferences
         .artist_lookup_overrides
         .iter()
@@ -13346,6 +13350,19 @@ fn bind_callbacks(
     {
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
+        ui.on_cycle_artist_albums(move || {
+            if let Ok(mut app) = state.lock() {
+                app.library.artist_album_view = app.library.artist_album_view.next();
+            }
+            if let Some(ui) = weak.upgrade() {
+                ui.set_library_scroll_y(0.);
+            }
+            refresh_weak(&weak, &state);
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
         ui.on_change_library_view(move |value| {
             if let Ok(mut app) = state.lock() {
                 app.library.set_top_level_view(match value {
@@ -16000,6 +16017,9 @@ fn bind_callbacks(
                     candidate_filter_expanded,
                 );
                 apply_workspace_layout(&ui, &layout);
+            }
+            if artist_album_checks::launch(&weak, &state, &controller) {
+                return;
             }
             if let Err(error) = controller.start()
                 && let Ok(mut app) = state.lock()
@@ -23052,7 +23072,8 @@ fn sync_media_filter_ui(
         && state.library.view == LibraryView::Albums
         && library_rows.iter().all(|row| row.kind == "album-category");
     let reset_short_scroll = library_rows.len() < 8;
-    ui.set_artist_inventory_count(state.library.artist_inventory_count() as i32);
+    ui.set_artist_album_action(state.library.artist_album_view.action().into());
+    ui.set_artist_inventory_count(library_rows.iter().filter(|row| row.kind == "artist").count() as i32);
     ui.set_album_inventory_count(state.library.va_ost_album_inventory_count() as i32);
     ui.set_fallback_inventory_count(state.library.fallback_album_inventory_count() as i32);
     let compilation_tracks = compilation_track_ui_rows(state);
@@ -23333,6 +23354,7 @@ fn sync_operation_status_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>
 }
 
 fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
+    artist_album_checks::schedule_recovery(&ui.as_weak(), shared);
     let Ok(mut state) = shared.lock() else {
         return;
     };
@@ -23342,6 +23364,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     let artist_overview_active = !state.library.show_tracks
         && state.library.view == LibraryView::Artists
         && state.library.focused_artist.is_some();
+    ui.set_artist_comp_complete(artist_overview_active && artist_report_complete(&state));
     let artist_report_visible = state.library.view == LibraryView::Artists
         && !state.library.show_tracks
         && state
@@ -24914,7 +24937,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
                         .iter()
                         .any(|row| row.status.as_str() != "Green")
             } else {
-                state.can_launch()
+                state.can_launch() || artist_album_checks::can_verify(&state)
             },
     );
     ui.set_running(!artist_artwork_mode && state.phase != RunPhase::Idle);
@@ -25369,7 +25392,13 @@ fn album_policy_conditions(
 ) -> Vec<&'static str> {
     let fallback = state.library.is_curated_fallback(album);
     let fallback_progress = artist
-        .and_then(|artist| LibraryState::artist_fallback_track_progress(album, artist))
+        .and_then(|artist| {
+            if state.library.navidrome_directory.is_some() && state.library.focused_artist.as_deref() == Some(artist) {
+                state.artist_fallback_track_progress(album)
+            } else {
+                LibraryState::artist_fallback_track_progress(album, artist)
+            }
+        })
         .or_else(|| {
             fallback.then(|| {
                 let tracks = &album.snapshot.compilation_tracks;
@@ -25424,17 +25453,17 @@ fn album_policy_conditions(
 }
 
 fn comp_album_thumbnails_verified(
-    state: &ApplicationState,
+    _state: &ApplicationState,
     paths: &[PathBuf],
     embedded_check: Option<AlbumEmbeddedCheck>,
 ) -> bool {
-    embedded_check.is_some_and(|check| check.tracks > 0 && !check.needs_attention())
+    embedded_check.is_some_and(|check| check.tracks > 0 && check.tracks == paths.len() && !check.needs_attention())
 }
 
 fn album_policy_conditions_from_evidence(
     state: &ApplicationState,
     album: &AlbumEntry,
-    artist: Option<&str>,
+    _artist: Option<&str>,
     fallback: bool,
     fallback_progress: Option<(usize, usize)>,
     embedded_check: Option<AlbumEmbeddedCheck>,
@@ -25442,9 +25471,8 @@ fn album_policy_conditions_from_evidence(
     let webp_without_still = canonical_webp_status(&album.snapshot).1;
     let static_cover = classification_static_cover(state, &album.snapshot);
     let fallback_complete =
-        fallback_progress.is_some_and(|(_, total)|
+        fallback_progress.is_some_and(|(done, total)| done == total &&
             embedded_check.is_some_and(|check| check.tracks == total));
-    let completion_identity = artist.map(|artist| state.library.artist_completion_identity(artist));
     let fallback_incomplete = !fallback_complete && fallback_progress.is_some_and(|(done, total)| done < total);
     let fully_complete = artist_overview_is_fully_complete(
         fallback,
@@ -25651,7 +25679,8 @@ fn flush_windows_classification() {
 fn present_album_check(
     state: &ApplicationState, album: &AlbumEntry, key: &str, current: Option<AlbumEmbeddedCheck>,
 ) -> Option<AlbumEmbeddedCheck> {
-    current.filter(|check| check.tracks > 0).or_else(|| state.last_known_classification.albums.get(key).copied().filter(|check| {
+    current.filter(|check| check.tracks > 0 && (album.snapshot.track_count <= 0
+        || check.tracks as i64 == album.snapshot.track_count)).or_else(|| state.last_known_classification.albums.get(key).copied().filter(|check| {
         album.snapshot.track_count > 0 && check.tracks as i64 == album.snapshot.track_count
     }))
 }
@@ -25805,7 +25834,7 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                             (
                                 None,
                                 fallback_embedded_checks_by_artist(album, side, state),
-                                if album.snapshot.album_mbid.trim().is_empty() {
+                                if state.library.navidrome_directory.is_some() || album.snapshot.album_mbid.trim().is_empty() {
                                     state
                                         .library
                                         .fallback_track_progress_by_identity(album_index)
@@ -26724,7 +26753,7 @@ fn artist_overview_ui_model_with_show_all(
             };
             let check_embedded = embedded_check.is_some_and(AlbumEmbeddedCheck::needs_attention);
             let fallback_complete = fallback_progress.is_some_and(|(done, total)| {
-                total > 0 && (done == total || embedded_check.is_some_and(|check| check.tracks == total))
+                total > 0 && done == total
             });
             let fully_complete = if fallback {
                 fallback_complete
@@ -27983,6 +28012,9 @@ fn artist_fallback_embedded_track_paths(
     album: &splined_core::application::AlbumEntry,
 ) -> Vec<PathBuf> {
     let artist = state.library.focused_artist.as_deref().unwrap_or_default();
+    if let Some(paths) = state.library.imported_artist_tracks(album, artist) {
+        return paths;
+    }
     let mut paths = album
         .snapshot
         .compilation_tracks
@@ -28006,6 +28038,18 @@ fn artist_fallback_embedded_track_paths(
         }
     }
     paths
+}
+
+fn artist_report_complete(app: &ApplicationState) -> bool {
+    let side = app.config.output.embedded_thumbnail_size;
+    let tracks = artist_compilation_report_tracks(app);
+    if tracks.is_empty() || app.artist_overview_hydrating || app.artist_overview_loading {
+        return false;
+    }
+    let Ok(cache) = EMBEDDED_METADATA_CACHE.get_or_init(Default::default).lock() else { return false };
+    tracks.iter().all(|track| track.completed &&
+        saved_or_checked_comp_dimensions(&cache, &app.last_known_classification, &track.path.to_string_lossy())
+            == Some(Some((side, side))))
 }
 
 fn artist_compilation_report_tracks(app: &ApplicationState) -> Vec<ArtistCompReportTrack> {
@@ -29314,6 +29358,7 @@ fn schedule_artist_album_embedded_checks(
         path: String,
         side: u32,
         expected_tracks: usize,
+        files: Option<Vec<PathBuf>>,
     }
     if ALBUM_EMBEDDED_CHECK_ACTIVE.load(Ordering::Acquire)
         || CATALOG_INDEX_REFRESH_ACTIVE.load(Ordering::Relaxed)
@@ -29335,7 +29380,7 @@ fn schedule_artist_album_embedded_checks(
         let connected = app.library.navidrome_directory.is_some();
         let bulk = connected && artist_mode && app.artist_bulk_reprocess_requested
             && app.library.artist_run_scope_active && app.library.focused_album_key.is_none();
-        if connected && app.library.focused_album_key.is_none() && !bulk {
+        if connected && (app.operation_busy || (app.library.focused_album_key.is_none() && !bulk)) {
             return;
         }
         if artist_mode && app.artist_overview_hydrating {
@@ -29413,6 +29458,7 @@ fn schedule_artist_album_embedded_checks(
                 path: album.snapshot.path.clone(),
                 side,
                 expected_tracks: album.snapshot.track_count.max(0) as usize,
+                files: app.library.imported_album_files(album),
             })
             .collect::<Vec<_>>();
         targets
@@ -29448,9 +29494,14 @@ fn schedule_artist_album_embedded_checks(
             path,
             side,
             expected_tracks,
+            files,
         } in pending
         {
-            let mut check = album_embedded_check(Path::new(&path), side);
+            let mut check = if let Some(files) = files {
+                artist_album_checks::check_indexed_files(&files, expected_tracks, side)
+            } else {
+                album_embedded_check(Path::new(&path), side)
+            };
             if expected_tracks > 0 && check.tracks != expected_tracks {
                 // An incomplete inventory cannot prove completion, even if
                 // every track that happened to be visible had the right size.
@@ -29503,7 +29554,9 @@ fn update_artist_bulk_completion(state: &Arc<Mutex<ApplicationState>>) {
             Some(check) if check.tracks > 0 && !check.needs_attention() => {
                 complete.insert(album.snapshot.album_key.to_ascii_lowercase());
             }
-            None if app.artist_bulk_reprocess_requested => pending = true,
+            // A finished but inconclusive read must not strand LAUNCH in
+            // "Checking" forever. The explicit pass will retry the album.
+            None if app.artist_bulk_reprocess_requested && cache.get(&key).is_none_or(Option::is_none) => pending = true,
             None => {}
             _ => {}
         }
@@ -33940,8 +33993,37 @@ mod tests {
         assert!(super::comp_album_thumbnails_verified(&app, &paths, check));
         assert_eq!(super::comp_report_visual_status(&app, &track, true, "Checking"), "Green");
 
+        // A connected COMP can carry a MusicBrainz release ID. Its saved
+        // evidence must be visible before running any report action.
+        comp.album_key = "nd:home:1:comp".into();
+        comp.path = comp_root.join("Billboard").to_string_lossy().into_owned();
+        comp.compilation = true;
+        comp.compilation_track_art_eligible = true;
+        comp.album_mbid = "release".into();
+        let mut connected = inventory.clone();
+        connected.albums.push(comp.clone());
+        let mut cold = ApplicationState::new(config.clone(), connected).unwrap();
+        let mut imported = splined_core::navidrome_library::Directory::default();
+        imported.ids.insert("ABBA".into(), "artist".into());
+        imported.albums.insert("ABBA".into(), ["abba-arrival".into(), comp.album_key.clone()].into());
+        cold.library.navidrome_directory = Some(Arc::new(imported));
+        cold.library.apply_album_category_override(&comp.album_key, "fallback").unwrap();
+        cold.library.view = LibraryView::Artists;
+        cold.library.artist_art_presence = app.library.artist_art_presence.clone();
+        cold.last_known_classification = app.last_known_classification.clone();
+        cold.last_known_classification.file = None;
+        cold.last_known_classification.artist_names.clear();
+        super::refresh_artist_classification_statuses(&mut cold);
+        assert_eq!(cold.artist_indicator_keys["abba"], "artist_complete");
+        cold.library.focused_artist = Some("ABBA".into());
+        assert!(super::artist_report_complete(&cold));
+        cold.config.output.embedded_thumbnail_size = side / 2;
+        assert!(!super::artist_report_complete(&cold));
+        cold.config.output.embedded_thumbnail_size = side;
+
         let live = super::EMBEDDED_METADATA_CACHE.get().unwrap();
         live.lock().unwrap().insert(track_key.clone(), (1, 1, Some((side / 2, side / 2, 1))));
+        assert!(!super::artist_report_complete(&cold));
         let check = super::scoped_comp_embedded_check_from_cache(&comp, &paths, side, &app);
         assert!(check.is_some_and(AlbumEmbeddedCheck::needs_attention));
         live.lock().unwrap().remove(&track_key);

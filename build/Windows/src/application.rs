@@ -40,6 +40,33 @@ pub enum LibraryView {
     Folders,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArtistAlbumView {
+    #[default]
+    Collapsed,
+    Expanded,
+    Nonempty,
+}
+
+impl ArtistAlbumView {
+    pub fn action(self) -> &'static str {
+        match self {
+            Self::Collapsed => "Albums",
+            Self::Expanded => "Hide 0 Albums",
+            Self::Nonempty => "Show All",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Collapsed => Self::Expanded,
+            Self::Expanded => Self::Nonempty,
+            Self::Nonempty => Self::Collapsed,
+        }
+    }
+}
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlbumLibraryGroup {
@@ -329,6 +356,7 @@ pub struct LibraryState {
     pub status_filters: BTreeSet<StatusFilter>,
     pub text_filter: String,
     pub artist_filter: String,
+    pub artist_album_view: ArtistAlbumView,
     pub album_filter: String,
     album_searches: [String; 3],
     pub show_tracks: bool,
@@ -574,6 +602,7 @@ impl LibraryState {
             status_filters: all_status_filters(),
             text_filter: String::new(),
             artist_filter: String::new(),
+            artist_album_view: ArtistAlbumView::Expanded,
             album_filter: String::new(),
             album_searches: Default::default(),
             show_tracks: false,
@@ -738,6 +767,7 @@ impl LibraryState {
             status_filters: all_status_filters(),
             text_filter: String::new(),
             artist_filter: String::new(),
+            artist_album_view: ArtistAlbumView::Expanded,
             album_filter: String::new(),
             album_searches: Default::default(),
             show_tracks: false,
@@ -2261,10 +2291,32 @@ impl LibraryState {
     }
 
     pub fn fallback_track_completion_identities(&self, album: &AlbumEntry, track: &MediaTrackSnapshot) -> HashSet<String> {
+        if let Some(directory) = &self.navidrome_directory
+            && let Ok(relative) = Path::new(&track.path).strip_prefix(&self.local_root)
+            && let Some(credits) = directory.track_credits.get(&relative.to_string_lossy().replace('\\', "/").to_ascii_lowercase())
+        {
+            return credits.iter().map(|name| self.artist_completion_identity(name)).collect();
+        }
         let lookups = self.artist_presentation_lookups();
         Self::fallback_track_artist_identities(album, track).into_iter().map(|identity| {
             lookups.aliases.get(&identity).cloned().unwrap_or(identity)
         }).collect()
+    }
+
+    pub fn imported_album_files(&self, album: &AlbumEntry) -> Option<Vec<PathBuf>> {
+        let files = self.navidrome_directory.as_ref()?.album_files.get(&album.snapshot.album_key)?;
+        Some(files.iter().map(|path| crate::navidrome_library::mapped(Path::new(&self.local_root), path)).collect())
+    }
+
+    pub fn imported_artist_tracks(&self, album: &AlbumEntry, artist: &str) -> Option<Vec<PathBuf>> {
+        let directory = self.navidrome_directory.as_ref()?;
+        let key = &album.snapshot.album_key;
+        if !directory.album_files.contains_key(key) {
+            return None;
+        }
+        Some(directory.tracks.get(artist).and_then(|albums| albums.get(key))
+            .into_iter().flatten()
+            .map(|path| crate::navidrome_library::mapped(Path::new(&self.local_root), path)).collect())
     }
 
     pub fn fallback_track_progress_by_identity(
@@ -2445,6 +2497,15 @@ impl LibraryState {
                     // COMP fallback folders are reviewed by track in the
                     // overview/report, not as Artist albums in the sidebar.
                     let artist_album_indices = self.artist_album_indices(indices);
+                    // WebGUI counts primary album ownership. Keep every credit
+                    // in the overview, search and expanded list.
+                    let album_count = self.navidrome_directory.as_ref().map_or_else(
+                        || artist_album_indices.len(),
+                        |directory| directory.owners.get(artist).map_or(0, BTreeSet::len),
+                    );
+                    if self.artist_album_view == ArtistAlbumView::Nonempty && album_count == 0 {
+                        continue;
+                    }
                     let partial_timeout = searching_albums
                         && self.status_filters.contains(&StatusFilter::PartialTimeout)
                         && self.artist_inventory_is_partial(&artist_album_indices);
@@ -2466,14 +2527,14 @@ impl LibraryState {
                     if visible.is_empty() && (self.navidrome_directory.is_none() || searching_albums) {
                         continue;
                     }
-                    let expanded = searching_albums || self
+                    let expanded = searching_albums || self.artist_album_view != ArtistAlbumView::Collapsed && self
                         .focused_artist
                         .as_ref()
                         .is_some_and(|focused| focused.eq_ignore_ascii_case(artist));
                     rows.push(LibraryRow {
                         key: artist.clone(),
                         primary: artist.clone(),
-                        secondary: format!("( {} Albums )", artist_album_indices.len()),
+                        secondary: format!("( {album_count} Albums )"),
                         status: self
                             .artist_classification_statuses
                             .get(&artist_projection_identity(artist))
@@ -2489,7 +2550,7 @@ impl LibraryState {
                         eligible: artist_album_indices
                             .iter()
                             .any(|index| self.albums[*index].eligible_by_default()),
-                        album_count: artist_album_indices.len(),
+                        album_count,
                     });
                     if expanded {
                         rows.extend(visible.into_iter().map(|index| {
@@ -3248,7 +3309,10 @@ impl LibraryState {
         let Some(canonical) = canonical else {
             return false;
         };
-        if self
+        if self.artist_album_view == ArtistAlbumView::Collapsed {
+            self.artist_album_view = ArtistAlbumView::Expanded;
+            self.focused_artist = Some(canonical);
+        } else if self
             .focused_artist
             .as_ref()
             .is_some_and(|focused| focused.eq_ignore_ascii_case(artist))
@@ -4088,6 +4152,7 @@ impl LibraryState {
                 })
         });
         refreshed.focused_artist = refreshed_artist.clone();
+        refreshed.artist_album_view = self.artist_album_view;
         refreshed.focused_album_key = focused_album_key;
         refreshed.completed_fallback_return_key = completed_fallback_return_key;
         refreshed.selected_compilation_track_paths = selected_compilation_track_paths;
@@ -4469,6 +4534,10 @@ pub struct LastKnownClassification {
     pub albums: HashMap<String, AlbumEmbeddedCheck>,
     pub compilation_thumbs: HashMap<String, Option<(u32, u32)>>,
     #[serde(default)]
+    pub comp_measurements: HashMap<String, (u64, u128, String)>,
+    #[serde(default)]
+    pub album_mismatches: HashMap<String, u64>,
+    #[serde(default)]
     pub static_covers: HashSet<String>,
     #[serde(default)]
     pub artist_names: HashMap<String, SavedArtistName>,
@@ -4629,6 +4698,8 @@ pub struct ApplicationState {
     /// so a user can deliberately reprocess completed Artist Albums.
     pub artist_bulk_reprocess_requested: bool,
     pub artist_bulk_validation_pending: bool,
+    pub artwork_recovery_revision: Option<(u64, u32)>,
+    pub artist_album_check_run: u64,
     pub artist_overview_featured_album_keys: BTreeSet<String>,
     /// Validated Navidrome song paths for the focused artist, kept separate
     /// from the sparse SQLite compilation inventory and never used to scan.
@@ -4951,6 +5022,8 @@ impl ApplicationState {
             artist_bulk_complete_keys: BTreeSet::new(),
             artist_bulk_reprocess_requested: false,
             artist_bulk_validation_pending: false,
+            artwork_recovery_revision: None,
+            artist_album_check_run: 0,
             artist_overview_featured_album_keys: BTreeSet::new(),
             artist_overview_track_paths: HashMap::new(),
             artist_overview_album_ratings: HashMap::new(),
@@ -5570,6 +5643,12 @@ impl ApplicationState {
         // different times. Use their union so an appearance subset cannot
         // hide a completed track that still needs a thumbnail repair.
         let artist = self.library.focused_artist.as_deref()?;
+        if let Some(paths) = self.library.imported_artist_tracks(album, artist) {
+            let done = paths.iter().filter(|path| album.snapshot.compilation_tracks.iter().any(|track| {
+                track.embedded_artwork_recorded && track.path.eq_ignore_ascii_case(&path.to_string_lossy())
+            })).count();
+            return (!paths.is_empty()).then_some((done, paths.len()));
+        }
         let mut paths = album
             .snapshot
             .compilation_tracks
@@ -7605,6 +7684,84 @@ mod tests {
         fallback.snapshot.cover_path = r"C:\Music\Alpha\Compilation\cover.webp".into();
         let row = state.fallback_album_rows().into_iter().find(|row| row.key == "fallback").unwrap();
         assert!(row.artwork_path.is_empty());
+    }
+
+    #[test]
+    fn webgui_album_modes_count_owners_but_preserve_guest_overviews() {
+        let mut directory = crate::navidrome_library::Directory::default();
+        let key = "nd:home:1:record";
+        for name in ["Owner", "Guest"] {
+            directory.ids.insert(name.into(), name.into());
+            directory.albums.entry(name.into()).or_default().insert(key.into());
+        }
+        directory.owners.entry("Owner".into()).or_default().insert(key.into());
+        let snapshot = MediaSnapshot {
+            artist_catalog: Some(crate::media_database::ArtistCatalogInventory::connected(Arc::new(directory))),
+            schema_version: crate::media_database::SCHEMA_VERSION,
+            database_path: String::new(),
+            canonical_root: "/music".into(),
+            local_root: r"C:\Music".into(),
+            albums: vec![album(key, "Owner", "Duet", "processed")],
+        };
+        let mut state = LibraryState::from_snapshot(snapshot.clone()).unwrap();
+        state.set_top_level_view(LibraryView::Artists);
+        state.focused_artist = Some("Guest".into());
+        state.artist_album_view = ArtistAlbumView::default();
+        assert_eq!(state.artist_album_view.action(), "Albums");
+        assert_eq!(state.rows().len(), 2);
+        assert_eq!(state.rows().iter().find(|row| row.key == "Guest").unwrap().album_count, 0);
+        state.artist_album_view = state.artist_album_view.next();
+        assert_eq!(state.artist_album_view.action(), "Hide 0 Albums");
+        assert!(state.rows().iter().any(|row| row.kind == "album-child"));
+        state.artist_album_view = state.artist_album_view.next();
+        assert_eq!(state.artist_album_view.action(), "Show All");
+        state.replace_snapshot(snapshot).unwrap();
+        assert_eq!(state.artist_album_view, ArtistAlbumView::Nonempty);
+        assert_eq!(state.rows().len(), 1);
+        assert_eq!(state.rows()[0].primary, "Owner");
+        assert_eq!(state.artist_overview_album_indices(&BTreeSet::new(), true), vec![0]);
+        state.set_artist_filter("Guest");
+        assert!(state.rows().is_empty());
+        state.artist_album_view = state.artist_album_view.next();
+        assert_eq!(state.rows().len(), 1);
+        assert_eq!(state.rows()[0].primary, "Guest");
+    }
+
+    #[test]
+    fn credited_comp_track_uses_imported_identity_with_a_release_id() {
+        let mut directory = crate::navidrome_library::Directory::default();
+        let key = "nd:home:1:charts";
+        let mut comp = album(key, "Charts", "Singles", "processed");
+        comp.compilation = true;
+        comp.album_mbid = "release".into();
+        for name in ["Owner", "Guest"] {
+            directory.ids.insert(name.into(), name.into());
+            directory.albums.entry(name.into()).or_default().insert(key.into());
+        }
+        for (name, relative) in [("Guest","Charts/01.mp3"), ("Owner","Charts/02.mp3")] {
+            directory.tracks.entry(name.into()).or_default().entry(key.into()).or_default().insert(relative.into());
+            directory.track_credits.insert(relative.to_ascii_lowercase(), vec![name.into()]);
+            directory.album_files.entry(key.into()).or_default().push(relative.into());
+            comp.compilation_tracks.push(MediaTrackSnapshot {
+                path: crate::navidrome_library::mapped(Path::new(r"C:\Music"), relative).to_string_lossy().into_owned(),
+                title: "Track".into(),
+                artist: "Combined text tag".into(),
+                embedded_artwork_recorded: name == "Guest",
+            });
+        }
+        let mut app = ApplicationState::new(Config::default(), MediaSnapshot {
+            artist_catalog: Some(crate::media_database::ArtistCatalogInventory::connected(Arc::new(directory))),
+            schema_version: crate::media_database::SCHEMA_VERSION,
+            database_path: String::new(),
+            canonical_root: "/music".into(),
+            local_root: r"C:\Music".into(),
+            albums: vec![comp],
+        }).unwrap();
+        app.library.focused_artist = Some("Guest".into());
+        let progress = app.library.fallback_track_progress_by_identity(0);
+        assert_eq!(progress.get(&app.library.artist_completion_identity("Guest")), Some(&(1, 1)));
+        assert_eq!(progress.get(&app.library.artist_completion_identity("Owner")), Some(&(0, 1)));
+        assert_eq!(app.artist_fallback_track_progress(&app.library.albums[0]), Some((1,1)));
     }
 
     #[test]

@@ -542,6 +542,64 @@ fn windows_setup_browsing_existing_configuration_populates_saved_paths_and_sqlit
 
 
 #[test]
+fn artist_count_cycles_album_views_only_in_artists() {
+    if !in_gui_fixture_process("artist_count_cycles_album_views_only_in_artists") {
+        return;
+    }
+    use slint::platform::{PointerEventButton, WindowEvent};
+    use splined_core::application::ArtistAlbumView;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (sender, _) = mpsc::channel();
+    slint::platform::set_platform(Box::new(TestPlatform(window.clone(), sender))).unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.set_setup_required(false);
+    ui.set_media_pane_width(300.);
+    let view = Rc::new(std::cell::Cell::new(ArtistAlbumView::default()));
+    let current = view.clone();
+    ui.on_cycle_artist_albums(move || current.set(current.get().next()));
+    let (width, height) = (1500, 900);
+    window.set_size(PhysicalSize::new(width, height));
+    ui.show().unwrap();
+    let render = |count| {
+        ui.set_artist_inventory_count(count);
+        let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
+        window.request_redraw();
+        assert!(window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, width as usize);
+        }));
+        pixels
+    };
+    // Locate the actual digits so the test follows the layout and system font.
+    let before = render(5381);
+    let after = render(5387);
+    let digit = before.iter().zip(&after).position(|(a, b)| a != b).unwrap() as u32;
+    let x = (digit % width) as f32;
+    let y = (digit / width) as f32;
+    assert!(x > 240. && x < 300., "Count should be right aligned at {x}, {y}");
+    let click = |x| {
+        let position = slint::LogicalPosition::new(x, y);
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        ui.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+    };
+    click(x - 90.);
+    assert_eq!(view.get(), ArtistAlbumView::Collapsed);
+    for next in [ArtistAlbumView::Expanded, ArtistAlbumView::Nonempty, ArtistAlbumView::Collapsed] {
+        ui.set_artist_album_action(view.get().action().into());
+        click(x);
+        assert_eq!(view.get(), next);
+    }
+    ui.set_library_view_label("V/A OST".into());
+    ui.set_album_inventory_count(3896);
+    click(x);
+    assert_eq!(view.get(), ArtistAlbumView::Collapsed);
+    ui.set_show_tracks(true);
+    ui.set_fallback_inventory_count(1000);
+    click(x);
+    assert_eq!(view.get(), ArtistAlbumView::Collapsed);
+}
+
+#[test]
 fn windows_settings_source_card_click_loads_provider_policy() {
     if !in_gui_fixture_process("windows_settings_source_card_click_loads_provider_policy") {
         return;

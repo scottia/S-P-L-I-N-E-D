@@ -8,6 +8,8 @@ import logging
 import re
 import threading
 
+import splined as core
+
 from . import database, library
 from .navidrome_api import Navidrome
 from .setup import settings
@@ -81,6 +83,7 @@ class Directory:
                         t.path, self.albums[t.album_key][0], {self.identities[c] for c in t.credits})):
                     self.comp_by_album[t.album_key].update(keys)
         self.updated = ""
+        self.restoring_artwork = False
 
     def _song_identity(self, track):
         return library.song_title(track.title), frozenset(self.identities[c] for c in track.credits)
@@ -130,7 +133,7 @@ class Directory:
             result.append(dict(id=key, identity=key, identity_aliases=[], name=name,
                                albums=len(self.owned.get(key, set())),
                                roles=artist["roles"], status="unprocessed",
-                               portrait=catalog.artist_thumbnail_url(key), projection_pending=False))
+                               portrait=catalog.artist_thumbnail_url(key), projection_pending=self.restoring_artwork))
         return sorted(result, key=lambda row: (row["name"].casefold(), row["id"])), len(self.primary)
 
     def song_matches(self, connection, track, *, review=False):
@@ -305,7 +308,7 @@ class Directory:
                     item = self.artists[key]
                     artist, _ = self.identity(key)
                     copy.write_row((key, item["name"], artist["musicbrainz_artistid"], artist["primary_path"],
-                                    artist["album_count"], now, now, now, "4.0.0",
+                                    artist["album_count"], now, now, now, core.VERSION,
                                     item.get("sortName", ""), item["roles"], item.get("coverArt", "")))
             with cur.copy("""COPY nd_albums(album_key,artist_key,album_name,musicbrainz_albumid,
                     musicbrainz_releasegroupid,release_year,compilation,path,representative_file,
@@ -316,7 +319,7 @@ class Directory:
                     copy.write_row((key, owner, t.album, t.release_id, data.get("mbz_release_group_id") or "",
                                     str(data.get("date") or "")[:4], int(key in self.comp), str(file.parent),
                                     str(file), t.source_track, counts[key], int(bool(t.cover)),
-                                    str(self.music / t.cover) if t.cover else "", now, now, now, "4.0.0"))
+                                    str(self.music / t.cover) if t.cover else "", now, now, now, core.VERSION))
             with cur.copy("""COPY nd_tracks(track_key,album_key,path,title,artist_name,
                     musicbrainz_recordingid,musicbrainz_artistid,file_size,file_mtime_ns,
                     updated_at,splined_version) FROM STDIN""") as copy:
@@ -324,7 +327,7 @@ class Directory:
                     data = json.loads(t.participants)
                     copy.write_row((t.source_track, t.album_key, str(self.music / t.path), t.title,
                                     t.artist, t.recording, data.get("mbz_artist_id") or "",
-                                    data.get("size") or 0, 0, now, "4.0.0"))
+                                    data.get("size") or 0, 0, now, core.VERSION))
             for table, key, fields in (
                 ("artists", "artist_key", "artist_name musicbrainz_artistid primary_path album_count navidrome_sort_name navidrome_roles navidrome_cover navidrome_artist_id"),
                 ("albums", "album_key", "artist_key album_name musicbrainz_albumid musicbrainz_releasegroupid release_year compilation path representative_file tag_signature track_count cover_found cover_path"),
@@ -398,8 +401,25 @@ class Imports:
         catalog.appearance_cache.clear()
         catalog.metadata_cache.clear()
         catalog.portrait_cache.clear()
+        # The browser can show the directory immediately and retry its
+        # existing artist-list request while old evidence is being repaired.
+        directory.restoring_artwork = True
         catalog.navidrome_directory = directory
         self.message = f"Navidrome · {count} tracks · {directory.updated}"
+
+    def _restore_artwork(self, directory):
+        # Manual refresh can already hold the processing lock. Release the
+        # import lock before taking it here on the background worker.
+        try:
+            service = self.context.require()
+            if service.catalog.navidrome_directory is directory:
+                service.reconcile_navidrome_artwork(
+                    lambda: self.stop.is_set() or service.catalog.navidrome_directory is not directory
+                )
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Artwork verification deferred (%s)", type(exc).__name__)
+        finally:
+            directory.restoring_artwork = False
 
     def restore(self):
         with self.lock:
@@ -412,8 +432,9 @@ class Imports:
                 previous = saved_directory(db, cfg)
             if previous:
                 self._install(catalog, *previous)
-                return True
-            return False
+        if previous:
+            self._restore_artwork(previous[0])
+        return bool(previous)
 
     def schedule(self, minutes=None):
         if not self.context.navidrome_connected:
@@ -476,7 +497,9 @@ class Imports:
                     database.refresh(db, tracks)
             if directory:
                 self._install(catalog, directory, len(tracks))
-            return len(tracks)
+        if directory:
+            self._restore_artwork(directory)
+        return len(tracks)
 
     def run(self):
         try:
