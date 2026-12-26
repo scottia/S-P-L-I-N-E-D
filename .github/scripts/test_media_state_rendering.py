@@ -19,13 +19,12 @@ class MediaStateRenderingContracts(unittest.TestCase):
             (ROOT / "build/Windows/src/media_classification_settings.rs").read_text(encoding="utf-8"),
             r'include_str!\s*\(\s*"(?:\.\./){3}schema/media-classification-settings\.json"\s*,?\s*\)',
         )
-        self.assertIn('source_root() / "schema" / "media-state-classification.json"', python)
-        self.assertIn(
-            "media-classification-settings.json",
-            (ROOT / "build/WEBGui/webgui/media_classification_settings.py").read_text(encoding="utf-8"),
-        )
-        self.assertIn("schema/media-state-classification.json", manifest)
-        self.assertIn("schema/media-classification-settings.json", manifest)
+        self.assertIn("from .media_rules import MEDIA_RULES", python)
+        settings = (ROOT / "build/WEBGui/webgui/media_classification_settings.py").read_text(encoding="utf-8")
+        self.assertIn("from .classification import CLASSIFICATION", settings)
+        self.assertIn("COPY webgui webgui", manifest)
+        from validate_release_policy_contracts import check_v4_defaults
+        check_v4_defaults()
 
     def test_rev5_defaults_are_the_presentation_authority(self):
         contract = json.loads(

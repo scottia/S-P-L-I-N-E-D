@@ -1,16 +1,27 @@
 # WebGUI Docker deployment
 
-## V4 requirements under review on `dev-v4`
+## WebGUI validation from PR #520
 
-[AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
+[Workflow 21 RC.23](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/51756752413)
+uses [build/WEBGui](../build/WEBGui/) as its Docker context. The supplied
+[Compose stack](../build/WEBGui/compose.yaml) uses the local candidate tag
+`dev-splined-v4:candidate` and a dedicated PostgreSQL service.
 
-Stage 2 requires [new service mounts](storage-architecture-v4.md).
-Use isolated `/v4_common` resources, a fresh private PostgreSQL deployment
-and a separate mapped media root. Check permissions and persistence in
-both Compose variants. Remove snapshot binds, outboxes, legacy paths and
-Windows connection assumptions. Never attach a previous data volume.
-[Stage 8](splined-v4-design.md#stage-8--client-builds-and-testing) requires
-fresh and restarted installs.
+Keep the validated image and its ZIP for comparison. For a separate validation
+deployment use a different Compose project, port, image tag and empty
+`v4_common` directory. Set `SPLINED_MUSIC` to a test music directory,
+`SPLINED_UID` and `SPLINED_GID` to the directory owner's IDs and
+`SPLINED_WEB_TOKEN` to a private administrator setup token.
+On first installation mount the empty directory at `/v4_common` and
+run `python -m webgui.setup --root /v4_common --music /music` in the
+image as that user before starting Compose. Setup creates the database
+secret. Skip initialization on an existing RC.23 installation.
+
+The default address is `http://127.0.0.1:9757/` on the Docker host.
+A single-service installation using an existing PostgreSQL server
+requires `PGDATABASE=splined_dev4`. Keep the v3 database, credentials,
+snapshots and `v2_common` separate. Pin v3 deployments to their known
+working image before publishing a new `latest`.
 
 ## V3 reference
 
@@ -25,10 +36,10 @@ it does not independently certify runtime migration or shared policy parity.
 
 ## Files
 
-- [Compose](../build/WEBGui/docker/compose.yaml)
-- [Existing splined-dev service with v2 paths](../build/WEBGui/docker/compose.splined-dev.yaml)
-- [Environment template](../build/WEBGui/docker/.env.example)
-- [Config v5 example](../build/WEBGui/docker/config.example.toml)
+- [Compose](../build/WEBGui/compose.yaml)
+- [Existing splined-dev service with v2 paths](https://github.com/scottia/S-P-L-I-N-E-D/blob/d4b0192c77f0b8b3d275fe5660e874986d8cea9b/build/WEBGui/docker/compose.splined-dev.yaml)
+- [Environment template](https://github.com/scottia/S-P-L-I-N-E-D/blob/d4b0192c77f0b8b3d275fe5660e874986d8cea9b/build/WEBGui/docker/.env.example)
+- [Config v5 example](../build/WEBGui/webgui/config.example.toml)
 - [WebGUI Dockerfile](../build/WEBGui/Dockerfile)
 - [Shared SQL and behavioral contracts](../schema)
 - [Official release build and publication map](build-layout.md)

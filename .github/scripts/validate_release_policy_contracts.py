@@ -1,7 +1,7 @@
 """Read-only pre-release check of the five canonical /schema contracts.
 
-Use the actual WebGUI policy validators rather than inventing another policy
-definition. This checks checked-in sources only; it never loads or seeds an
+Keep the approved repository validators and also check the active WebGUI
+contracts with their own runtime validators. This checks checked-in sources only; it never loads or seeds an
 installed credential-directory policy or a PostgreSQL singleton row.
 """
 from __future__ import annotations
@@ -14,9 +14,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "build" / "WEBGui"))
 
-from webgui.comp_report_policy import validate_comp_report_policy
-from webgui.lifecycle_policy import validate_lifecycle_policy
-from webgui.media_state_policy import validate_media_state_policy
+from canonical_comp_report_policy import validate_comp_report_policy
+from canonical_lifecycle_policy import validate_lifecycle_policy
+from canonical_media_state_policy import validate_media_state_policy
 
 CONTRACTS = ROOT / "schema"
 
@@ -87,7 +87,31 @@ def check_settings_ui_contract() -> None:
                 raise ValueError(f"inverted settings/UI bounds: {field['path']}")
 
 
+def check_v4_defaults() -> None:
+    from webgui.comp_report_policy import COMP_RULES, validate_comp_report_policy as check_comp
+    from webgui.media_state_policy import MEDIA_RULES, validate_media_state_policy as check_media
+
+    check_comp(COMP_RULES)
+    check_media(MEDIA_RULES)
+    if MEDIA_RULES["database_monitor"]["backends"] != {"current": "Current", "postgres": "Postgres"}:
+        raise ValueError("WebGUI must use its own PostgreSQL database")
+    web = ROOT / "build" / "WEBGui" / "webgui"
+    paths = json.loads((web / "storage-paths.json").read_text(encoding="utf-8"))
+    for relative in paths.values():
+        path = Path(relative)
+        if (not path.parts or path.parts[0] not in {"_cache", "_db", "_shared", "_logs", "_config",
+                                                     "_credentials", "_backups"}
+                or ".." in path.parts or chr(92) in relative):
+            raise ValueError(f"Invalid storage path {relative}")
+    if paths["sqlite"] != "_db/sqlite" or paths["pgdata"] != "_db/postgres/data":
+        raise ValueError("Unexpected database location")
+    with sqlite3.connect(":memory:") as database:
+        database.executescript((web / "library.sql").read_text(encoding="utf-8"))
+        database.execute("SELECT * FROM local_covers LIMIT 1")
+
+
 def check_all() -> None:
+    check_v4_defaults()
     check_behavioural_policies()
     check_sqlite_index_schema()
     check_settings_ui_contract()

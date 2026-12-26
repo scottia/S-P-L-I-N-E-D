@@ -26,7 +26,7 @@ The instructions and evidence below apply to v3 only.
 This is the permanent field and behavior reference opened by **Settings HELP**
 in the SPLINED WebGUI. Browser Settings is the normal editor; Config v5 is its
 saved, validated configuration contract. The container-ready example is
-[`build/WEBGui/docker/config.example.toml`](../build/WEBGui/docker/config.example.toml). The native
+[`build/WEBGui/docker/config.example.toml`](../build/WEBGui/webgui/config.example.toml). The native
 Windows application shares the same policy schema where noted but keeps its
 own SQLite catalog and interface state.
 

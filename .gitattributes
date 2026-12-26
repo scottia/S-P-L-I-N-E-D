@@ -1,3 +1,5 @@
+build/WEBGui/** text=auto eol=lf
+build/navidrome_*.py text eol=lf
 build/WEBGui/webgui/** text eol=lf
 schema/*.sql text eol=lf
 docker/*.yaml text eol=lf

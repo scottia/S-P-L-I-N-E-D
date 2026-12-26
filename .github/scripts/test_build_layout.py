@@ -9,16 +9,16 @@ ROOT = Path(__file__).resolve().parents[2]
 class BuildLayoutTests(unittest.TestCase):
     def test_only_two_build_target_directories(self):
         root = ROOT / "build"
-        self.assertEqual(sorted(x.name for x in root.iterdir()), ["WEBGui", "Windows"])
+        self.assertEqual(sorted(x.name for x in root.iterdir() if x.is_dir() and x.name != "__pycache__"), ["WEBGui", "Windows"])
         self.assertTrue((root / "Windows/Cargo.toml").is_file())
         self.assertTrue((root / "Windows/src/main.rs").is_file())
         self.assertTrue((root / "Windows/ui/app.slint").is_file())
         self.assertTrue((root / "WEBGui/Dockerfile").is_file())
-        self.assertTrue((root / "WEBGui/docker/compose.yaml").is_file())
-        self.assertTrue((root / "WEBGui/docker/.env.example").is_file())
-        self.assertTrue((root / "WEBGui/docker/config.example.toml").is_file())
+        self.assertTrue((root / "WEBGui/compose.yaml").is_file())
+        self.assertTrue((root / "WEBGui/webgui/setup.py").is_file())
+        self.assertTrue((root / "WEBGui/webgui/config.example.toml").is_file())
         self.assertFalse((ROOT / "docker").exists())
-        self.assertTrue((root / "WEBGui/webgui/__main__.py").is_file())
+        self.assertTrue((root / "WEBGui/webgui/server.py").is_file())
         self.assertTrue((root / "WEBGui/webgui/static/index.html").is_file())
 
     def test_build_folders_have_no_markdown_docs(self):
@@ -31,18 +31,18 @@ class BuildLayoutTests(unittest.TestCase):
 
     def test_ghcr_uses_exact_webgui_runtime_inputs(self):
         dockerfile = (ROOT / "build/WEBGui/Dockerfile").read_text(encoding="utf-8")
-        dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
-        self.assertIn("COPY build/WEBGui/webgui /app/webgui", dockerfile)
-        self.assertIn("COPY schema/media.sql schema/settings-ui.json", dockerfile)
-        self.assertIn("CMD [\"python\", \"-m\", \"webgui\"]", dockerfile)
-        self.assertIn("!build/WEBGui/webgui/**", dockerignore)
-        self.assertIn("!build/WEBGui/docker/config.example.toml", dockerignore)
-        self.assertIn("COPY build/WEBGui/docker/config.example.toml /app/build/WEBGui/docker/config.example.toml", dockerfile)
-        compose = (ROOT / "build/WEBGui/docker/compose.yaml").read_text(encoding="utf-8")
-        self.assertIn("context: ../../..", compose)
-        self.assertIn("dockerfile: build/WEBGui/Dockerfile", compose)
-        self.assertIn("build/WEBGui/docker/config.example.toml", (ROOT / "build/WEBGui/webgui/runtime.py").read_text(encoding="utf-8"))
-        self.assertIn("build/WEBGui/webgui/tests/", dockerignore)
+        dockerignore = (ROOT / "build/WEBGui/.dockerignore").read_text(encoding="utf-8")
+        self.assertIn("COPY webgui webgui", dockerfile)
+        self.assertIn("COPY requirements.txt ./", dockerfile)
+        self.assertIn('CMD ["python", "-m", "uvicorn", "webgui.server:application", "--factory"', dockerfile)
+        self.assertIn("!webgui/**", dockerignore)
+        self.assertIn("**/*.secret", dockerignore)
+        self.assertIn("**/v4_common/", dockerignore)
+        compose = (ROOT / "build/WEBGui/compose.yaml").read_text(encoding="utf-8")
+        self.assertIn("build: .", compose)
+        self.assertIn("dev-splined-v4:candidate", compose)
+        for helper in ("navidrome_inventory.py", "navidrome_export.py"):
+            self.assertTrue((ROOT / "build" / helper).is_file())
 
     def test_official_release_uses_relocated_sources(self):
         workflow = (ROOT / ".github/workflows/01-build-all-release.yml").read_text(
@@ -52,7 +52,7 @@ class BuildLayoutTests(unittest.TestCase):
             "cargo build --locked --release --manifest-path build/Windows/Cargo.toml",
             workflow,
         )
-        self.assertIn("--file build/WEBGui/Dockerfile", workflow)
+        self.assertIn("--file build/WEBGui/Dockerfile --tag splined-webgui:release-test build/WEBGui", workflow)
         self.assertNotIn("webgui-tests:", workflow)
         self.assertIn('docker buildx build --progress=plain "${cache_args[@]}" --load', workflow)
         self.assertIn("cp -R schema docs release-package/", workflow)
@@ -60,16 +60,13 @@ class BuildLayoutTests(unittest.TestCase):
     def test_configuration_examples_are_runtime_owned(self):
         self.assertFalse((ROOT / "config.example.toml").exists())
         windows_example = ROOT / "build/Windows/config.example.toml"
-        webgui_example = ROOT / "build/WEBGui/docker/config.example.toml"
+        webgui_example = ROOT / "build/WEBGui/webgui/config.example.toml"
         self.assertTrue(windows_example.is_file())
         self.assertTrue(webgui_example.is_file())
         windows_source = (ROOT / "build/Windows/src/config.rs").read_text(encoding="utf-8")
         self.assertIn('include_str!("../config.example.toml")', windows_source)
-        webgui_source = (ROOT / "build/WEBGui/webgui/runtime.py").read_text(encoding="utf-8")
-        self.assertIn("build/WEBGui/docker/config.example.toml", webgui_source)
-        webgui_tests = (ROOT / "build/WEBGui/webgui/tests/test_config_v5.py").read_text(encoding="utf-8")
-        self.assertNotIn('load_example("config.example.toml")', webgui_tests)
-        self.assertNotIn('            "config.example.toml",', webgui_tests)
+        server = (ROOT / "build/WEBGui/webgui/server.py").read_text(encoding="utf-8")
+        self.assertIn('source_root() / "config.example.toml"', server)
 
     def test_cliff_config_and_release_consumers_are_colocated(self):
         self.assertFalse((ROOT / "cliff.toml").exists())

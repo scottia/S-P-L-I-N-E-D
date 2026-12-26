@@ -18,7 +18,7 @@ DOCS = ROOT / "docs" / "lifecycle-policy.md"
 DOCS_README = ROOT / "docs" / "README.md"
 WINDOWS_LOADER = ROOT / "build" / "Windows" / "src" / "lifecycle_policy.rs"
 WINDOWS_MAIN = ROOT / "build" / "Windows" / "src" / "main.rs"
-WEBGUI_LOADER = ROOT / "build" / "WEBGui" / "webgui" / "lifecycle_policy.py"
+RELEASE_LOADER = ROOT / ".github/scripts/canonical_lifecycle_policy.py"
 WEBGUI_SERVER = ROOT / "build" / "WEBGui" / "webgui" / "server.py"
 PROTECTION = ROOT / ".github" / "scripts" / "check_protected_policies.py"
 
@@ -107,14 +107,18 @@ class SharedLifecyclePolicyContractTests(unittest.TestCase):
     def test_native_consumers_and_automated_protection_are_source_bound(self):
         windows = WINDOWS_LOADER.read_text(encoding="utf-8")
         windows_main = WINDOWS_MAIN.read_text(encoding="utf-8")
-        webgui = WEBGUI_LOADER.read_text(encoding="utf-8")
+        loader = RELEASE_LOADER.read_text(encoding="utf-8")
+        # PR #520 validates the installation before creating its workspace.
+        # The canonical lifecycle JSON is checked by the repository release gate.
+        from validate_release_policy_contracts import check_behavioural_policies
+        check_behavioural_policies()
         webgui_server = WEBGUI_SERVER.read_text(encoding="utf-8")
         protection = PROTECTION.read_text(encoding="utf-8")
         self.assertIn('include_str!("../../../schema/lifecycle-policy.json")', windows)
         self.assertIn("lifecycle_policy::policy()", windows_main)
-        self.assertIn('"schema" / "lifecycle-policy.json"', webgui)
+        self.assertIn('"schema" / "lifecycle-policy.json"', loader)
         self.assertLess(
-            webgui_server.index("lifecycle_policy()"),
+            webgui_server.index("database.initialize(db, installation"),
             webgui_server.index("context = Context("),
         )
         self.assertIn('"schema/lifecycle-policy.json"', protection)
