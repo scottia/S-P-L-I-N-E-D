@@ -2600,6 +2600,8 @@ function renderOverviewSongsAndGenresVisibility() {
 
 function renderFallbackOverview() {
   const album = state.album;
+  $("artistName").textContent = "";
+  renderHeroPortrait(null);
   clear($("topGenres"));
   const checkErrors = state.fallbackTracks.filter(t => t.checkError || t.status === "check-error").length;
   const hero = $("hero");
@@ -2614,10 +2616,14 @@ function renderFallbackOverview() {
     $("albumStatusKey").hidden = true;
     document.querySelector(".overview-actions").hidden = true;
     document.querySelector(".meta-heading").textContent = "COMP Albums";
-    renderAlbumCountSummary([], state.artist);
+    clear($("albumCount"));
+    const pending = state.pendingAlbumSelection;
+    const loading = pending?.request === state.selectionRequest;
+    const name = loading && state.albumsIndex.find(item => item.id === pending.id)?.name;
     const grid = $("albumGrid"); clear(grid);
     grid.append(node("p", "empty-copy fallback-empty-copy",
-      state.libraryLoading ? "Loading Fallback Albums…" : "Select an Album in the Fallback list to open its COMP Report."));
+      loading ? `Loading COMP Report · ${name || "Selected album"}…` :
+        state.libraryLoading ? "Loading Fallback Albums…" : "Select an Album in the Fallback list to open its COMP Report."));
     const report = $("fallbackReport"); clear(report); report.hidden = true;
     $("topSongs").textContent = "";
     return;
@@ -4997,7 +5003,10 @@ async function chooseAlbum(id, toggleFallback = false) {
   } catch (error) {
     if (request === state.selectionRequest) setStatus(error.message, "error");
   } finally {
-    if (state.pendingAlbumSelection === pending) state.pendingAlbumSelection = null;
+    if (state.pendingAlbumSelection === pending) {
+      state.pendingAlbumSelection = null;
+      if (request === state.selectionRequest && state.editorMode === "fallback" && !state.album) renderHero();
+    }
   }
   // Use the normal Find Images action only after the selection has settled.
   // The action also owns Stop/Skip, so never invoke it over active work.
@@ -5015,14 +5024,15 @@ async function loadSelectedAlbum(id, toggleFallback, request) {
   const collapse = toggleFallback && state.editorMode === "fallback" && state.album?.id === id;
   clearFocusCandidates(); resetFocusAdjustments();
   state.reviewCleared = false;
-  state.album = null; state.editorMode = collapse ? "fallback" : "album"; state.workspace = "find";
+  state.album = null; state.editorMode = collapse || state.libraryMode === "fallback" ? "fallback" : "album"; state.workspace = "find";
   if (collapse) {
     renderAll();
     setStatus("Fallback library ready");
     return;
   }
+  if (state.editorMode === "fallback") renderHero();
   renderSources(); renderCandidates(); renderWorkspace();
-  setStatus("Loading album and existing cover…", "busy");
+  setStatus(state.editorMode === "fallback" ? "Loading COMP Report…" : "Loading album and existing cover…", "busy");
   try {
     const album = await api("/api/album?id=" + encodeURIComponent(id));
     if (request !== state.selectionRequest) return;

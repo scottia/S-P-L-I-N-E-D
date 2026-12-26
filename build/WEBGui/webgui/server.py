@@ -98,7 +98,9 @@ class Context:
         self.invalidate_database_monitor()
         database = Database(url, storage=configured_storage(self.config_file, {}))
         self.database_migration = database.migrate()
-        self.database_migration.update(database.upgrade_status(core.VERSION))
+        self.database_migration.update(database.upgrade_status(
+            core.VERSION, navidrome_connected=self.navidrome_connected
+        ))
         policy_record = database_media_state_policy(database)
         self.media_state_policy_revision = int(policy_record["revision"])
         comp_policy_record = database_comp_report_policy(database)
