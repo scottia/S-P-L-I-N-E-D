@@ -30,10 +30,20 @@ class BuildLayoutTests(unittest.TestCase):
         self.assertFalse((ROOT / "windows").exists())
 
     def test_ghcr_uses_exact_webgui_runtime_inputs(self):
-        dockerfile = (ROOT / "build/WEBGui/Dockerfile").read_text(encoding="utf-8")
+        dockerfile = (ROOT / "build/WEBGui/Dockerfile.ghcr").read_text(encoding="utf-8")
+        candidate = (ROOT / "build/WEBGui/Dockerfile").read_text(encoding="utf-8")
+        # Only the deployment-specific instructions can differ between images.
+        def common(recipe):
+            return [line for line in recipe.splitlines()
+                    if not line.startswith(("COPY docker_start.py", "HEALTHCHECK ", "ENTRYPOINT "))]
+        self.assertEqual(common(dockerfile), common(candidate.replace(" SPLINED_STORAGE_ROOT=/v4_common", "")))
         dockerignore = (ROOT / "build/WEBGui/.dockerignore").read_text(encoding="utf-8")
         self.assertIn("COPY webgui webgui", dockerfile)
         self.assertIn("COPY requirements.txt ./", dockerfile)
+        self.assertIn("COPY docker_start.py ./", dockerfile)
+        self.assertIn('ENTRYPOINT ["python", "/app/docker_start.py"]', dockerfile)
+        self.assertIn("USER 1000:1000", dockerfile)
+        self.assertIn("!docker_start.py", dockerignore)
         self.assertIn('CMD ["python", "-m", "uvicorn", "webgui.server:application", "--factory"', dockerfile)
         self.assertIn("!webgui/**", dockerignore)
         self.assertIn("**/*.secret", dockerignore)
@@ -52,7 +62,9 @@ class BuildLayoutTests(unittest.TestCase):
             "cargo build --locked --release --manifest-path build/Windows/Cargo.toml",
             workflow,
         )
-        self.assertIn("--file build/WEBGui/Dockerfile --tag splined-webgui:release-test build/WEBGui", workflow)
+        self.assertIn("--file build/WEBGui/Dockerfile.ghcr --tag splined-webgui:release-test build/WEBGui", workflow)
+        validation = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf-8")
+        self.assertIn("--file build/WEBGui/Dockerfile.ghcr --tag splined-webgui:test build/WEBGui", validation)
         self.assertNotIn("webgui-tests:", workflow)
         self.assertIn('docker buildx build --progress=plain "${cache_args[@]}" --load', workflow)
         self.assertIn("cp -R schema docs release-package/", workflow)

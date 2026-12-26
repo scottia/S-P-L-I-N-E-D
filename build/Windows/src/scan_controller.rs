@@ -477,7 +477,11 @@ impl ScanController {
     }
 
     pub fn start(&self) -> Result<(), String> {
-        self.start_internal(false)
+        self.start_internal(false, None)
+    }
+
+    pub fn start_missing_covers(&self, missing: &std::collections::HashSet<String>) -> Result<(), String> {
+        self.start_internal(false, Some(missing))
     }
 
     pub fn open_musicbrainz(&self) -> Result<(), String> {
@@ -512,10 +516,10 @@ impl ScanController {
                 }
             };
         }
-        self.start_internal(true)
+        self.start_internal(true, None)
     }
 
-    fn start_internal(&self, open_musicbrainz: bool) -> Result<(), String> {
+    fn start_internal(&self, open_musicbrainz: bool, missing: Option<&std::collections::HashSet<String>>) -> Result<(), String> {
         if self
             .running
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -542,7 +546,12 @@ impl ScanController {
                     }
                 }
             } else {
-                state.launch_targets()
+                let mut targets = state.launch_targets();
+                if let Some(missing) = missing {
+                    targets.retain(|target| target.compilation_track_path.is_none()
+                        && missing.contains(&target.album_key.to_ascii_lowercase()));
+                }
+                targets
             };
             if queue.is_empty() {
                 self.running.store(false, Ordering::SeqCst);

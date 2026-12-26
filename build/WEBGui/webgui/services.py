@@ -39,12 +39,14 @@ from splined_artist_separator import parse as parse_artist_separator, warning as
 
 from webgui.catalog import (
     Catalog,
+    WEB_ALBUM_MISMATCH,
     AUDIO_EXTENSIONS,
     inside,
     embedded_album_artwork_summary,
     embedded_track_artwork_bytes,
 )
 from webgui.runtime import Runtime
+from webgui.workspace_database import earlier_major_patterns
 from webgui.tempfiles import discard_committed_conversion, mark_conversion_backup
 from webgui import imaging
 from webgui import index_coordinator as indexer
@@ -138,6 +140,8 @@ def _track_has_preferred_embedded_artwork(path: Path, preferred_side: int) -> bo
     try:
         with Image.open(BytesIO(artwork)) as opened:
             width, height = opened.size
+            if width == height == preferred_side:
+                opened.load()
     except (OSError, ValueError):
         # The track was readable, so corrupt/unreadable artwork is confirmed
         # attention evidence rather than a transient media access failure.
@@ -1054,16 +1058,16 @@ class Services:
             ).fetchone()
             earlier_albums = set()
             if lease.mode == "full":
-                current_major = core.VERSION.split(".", 1)[0] + ".%"
+                earlier = earlier_major_patterns(core.VERSION)
                 earlier_albums = {
                     str(row["album_key"])
                     for row in db.execute(
                         "SELECT albums.album_key FROM albums JOIN artists USING(artist_key) "
-                        "WHERE (albums.splined_version<>'' AND albums.splined_version NOT LIKE ?) "
-                        "OR (artists.splined_version<>'' AND artists.splined_version NOT LIKE ?) "
+                        "WHERE albums.splined_version LIKE ANY(?) "
+                        "OR artists.splined_version LIKE ANY(?) "
                         "UNION SELECT album_key FROM tracks "
-                        "WHERE splined_version<>'' AND splined_version NOT LIKE ?",
-                        (current_major, current_major, current_major),
+                        "WHERE splined_version LIKE ANY(?)",
+                        (earlier, earlier, earlier),
                     )
                 }
         indexed_separator = ""
@@ -2096,6 +2100,87 @@ class Services:
         refreshed = {str(item["track_key"]): item for item in records}
         return [refreshed[key] for key in track_keys if key in refreshed]
 
+    def reconcile_navidrome_artwork(self, cancelled):
+        """Recover missing COMP evidence and stale negative album checks during import, never on artist clicks."""
+        catalog = self.catalog
+        with closing(catalog.connect()) as db:
+            saved = catalog._saved_comp_classifications(db)
+            missing = [
+                (row["album_key"], row["track_key"]) for row in db.execute(
+                    "SELECT t.album_key,t.track_key FROM tracks t JOIN compilation_track_artwork a "
+                    "ON a.track_path=t.path WHERE a.outcome IN ('embedded-existing','embedded-replaced')"
+                ) if row["track_key"] not in saved
+            ]
+            mismatches = db.execute(
+                "SELECT a.*, array_agg(t.path ORDER BY t.path) AS indexed_paths, "
+                "(SELECT payload_json FROM cache_entries WHERE cache_key=?||a.album_key) AS last_check "
+                "FROM albums a JOIN tracks t USING(album_key) "
+                "WHERE a.embedded_validation_status='verified' AND a.embedded_tracks<a.track_count "
+                "AND a.bypassed=0 AND a.status NOT IN ('bypassed','timeout','error') "
+                "GROUP BY a.album_key", (WEB_ALBUM_MISMATCH + ":",)
+            ).fetchall()
+
+        for album_id, key in missing:
+            if cancelled():
+                return
+            try:
+                # A ledger entry alone cannot prove the current size or digest.
+                with self.runtime.processing:
+                    if cancelled():
+                        return
+                    catalog.comp_track_status(album_id, key)
+            except (KeyError, OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+                LOGGER.debug("Deferred COMP thumbnail validation for %s", key)
+        for row in mismatches:
+            if cancelled():
+                return
+            if catalog.is_fallback_album(row):
+                continue
+            try:
+                with self.runtime.processing:
+                    self._recheck_album_mismatch(row, cancelled)
+            except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+                LOGGER.debug("Deferred album thumbnail validation for %s", row["album_key"])
+
+    def _recheck_album_mismatch(self, row, cancelled):
+        folder = Path(row["path"])
+        files = [Path(path) for path in row["indexed_paths"]]
+        if (not inside(folder, self.runtime.music) or len(files) != row["track_count"]
+                or any(path.is_symlink() or not inside(path, folder) for path in files)):
+            return
+        side = self.catalog.comp_thumbnail_side
+
+        def signature():
+            stamps = []
+            for path in files:
+                stat = path.stat()
+                stamps.append((str(path), stat.st_size, stat.st_mtime_ns))
+            return hashlib.sha256(json.dumps([side, stamps]).encode()).hexdigest()
+
+        # Old counts have no trustworthy file stamps or preference. Check
+        # those once, then avoid reopening unchanged negative results.
+        before = signature()
+        if row["last_check"] == json.dumps(before):
+            return
+        count = 0
+        for path in files:
+            if cancelled():
+                return
+            count += _track_has_preferred_embedded_artwork(path, side)
+        if cancelled() or side != self.catalog.comp_thumbnail_side or signature() != before:
+            return
+        key = row["album_key"]
+        with closing(self.catalog.connect()) as db, db:
+            updated = db.execute(
+                "UPDATE albums SET embedded_tracks=?,embedded_validated_at=now() "
+                "WHERE album_key=? AND embedded_validated_at IS NOT DISTINCT FROM ? "
+                "AND track_count=? AND embedded_validation_status='verified' "
+                "AND (SELECT array_agg(path ORDER BY path) FROM tracks WHERE album_key=albums.album_key)=?::text[]",
+                (count, key, row["embedded_validated_at"], len(files), row["indexed_paths"]),
+            )
+            if updated.rowcount == 1 and count < len(files):
+                self.catalog._write_classifications(db, WEB_ALBUM_MISMATCH, [(key, before, key)])
+
     def refresh_embedding_stats(self, row):
         current = int(row["embedded_tracks"] or 0) if "embedded_tracks" in row else 0
         validation = "verified"
@@ -2235,8 +2320,16 @@ class Services:
             # resized or upscaled version of a different source.
             candidate = scan.inspect_candidate_file(cover, "local", -2)
             cfg = self.runtime.cfg
-            if (core.classify_range(min(candidate.width, candidate.height), cfg) != "Ideal"
-                    or not scan.select_auto_ideal([candidate], cfg, core.formats(cfg))):
+            # A larger, approved local cover needs no conversion to be kept.
+            # The exact Ideal tier is for selecting new provider candidates.
+            tier = core.classify_range(min(candidate.width, candidate.height), cfg)
+            projected = scan.project_candidate(candidate, cfg, core.formats(cfg))
+            if (tier not in {"Ideal", "UpperRange", "Ladder"}
+                    or not strict_policy.auto_eligible(candidate) or projected["policy_status"] != "accept"
+                    or not projected["square"] or projected["upscaled"] or projected["cropped"]):
+                core.debug_log(f"album.batch.existing review={album_id!r} "
+                               f"cover={candidate.width}x{candidate.height} range={tier} "
+                               f"policy={projected['policy_status']} square={projected['square']}")
                 return None
         files = self.album_files(row)
         total = len(files)
@@ -3140,6 +3233,7 @@ class Services:
                     (row["album_key"], record["track_key"], track_path, str(row["path"])),
                 ).fetchone():
                     return False
+                digest = hashlib.sha256(body).hexdigest()
                 written = db.execute(
                     "INSERT INTO compilation_track_artwork"
                     "(track_path,recording_mbid,artist_mbid,source_kind,source_locator,"
@@ -3155,7 +3249,7 @@ class Services:
                         ),
                         "comp-report",
                         None,
-                        hashlib.sha256(body).hexdigest(),
+                        digest,
                         outcome,
                         now,
                         core.VERSION,
@@ -3163,6 +3257,7 @@ class Services:
                 )
                 if existing_only and written.rowcount != 1:
                     return False
+                self.catalog.record_comp_classification(db, row["album_key"], record, body, digest)
             else:
                 # A verified artwork write is not authoritative completion.
                 # Remove any stale row so refresh cannot leave the track green.

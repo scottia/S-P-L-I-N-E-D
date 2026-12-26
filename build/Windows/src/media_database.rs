@@ -2192,6 +2192,59 @@ fn media_snapshot_inner(
     load_snapshot(&connection, &db_path, &mapper)
 }
 
+/// An Artist Albums verification keeps the files unchanged. Do not replace
+/// Navidrome's track inventory with a directory walk, even on multi-disc sets.
+pub fn record_verified_artist_album(
+    config: &Config,
+    key: &str,
+    folder: &Path,
+    cover: &Path,
+    files: &[PathBuf],
+) -> Result<(), String> {
+    if config.mode == crate::config::Mode::Read {
+        return Ok(());
+    }
+    let (mut db, mapper) = runtime_connection_and_mapper(config)?;
+    let dimensions = image::image_dimensions(cover).map_err(|error| error.to_string())?;
+    let expected = files.iter().map(|file| mapper.to_canonical(&file.to_string_lossy()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error("begin album verification"))?;
+    update_verified_artist_album(&tx, key, &mapper.to_canonical(&folder.to_string_lossy())?,
+        &mapper.to_canonical(&cover.to_string_lossy())?, dimensions, &expected)?;
+    tx.commit().map_err(db_error("commit album verification"))
+}
+
+fn update_verified_artist_album(
+    tx: &Connection, key: &str, folder: &str, cover: &str,
+    dimensions: (u32, u32), files: &[String],
+) -> Result<(), String> {
+    let mut statement = tx.prepare("SELECT path FROM tracks WHERE album_key=?")
+        .map_err(db_error("prepare verified album membership"))?;
+    let normalize = |path: &str| path.replace('\\', "/").to_ascii_lowercase();
+    let actual = statement.query_map([key], |row| row.get::<_, String>(0))
+        .map_err(db_error("query verified album membership"))?
+        .map(|path| path.map(|path| normalize(&path)))
+        .collect::<Result<HashSet<_>, _>>().map_err(db_error("read verified album membership"))?;
+    let expected = files.iter().map(|file| normalize(file)).collect::<HashSet<_>>();
+    if expected.is_empty() || files.len() != expected.len() || actual != expected {
+        return Err("Album tracks changed during verification".into());
+    }
+    let now = sqlite_now(tx)?;
+    let updated = tx.execute(
+        "UPDATE albums SET status='processed', processed_at=?1, updated_at=?1,
+            selected_source=COALESCE(NULLIF(selected_source,''),'local'), cover_found=1,
+            cover_path=?2, cover_width=?3, cover_height=?4
+         WHERE album_key=?5 AND path=?6 COLLATE NOCASE AND track_count=?7 AND bypassed=0
+         AND lower(status) NOT IN ('bypassed','timeout','partial','error')",
+        params![now,cover,dimensions.0,dimensions.1,key,folder,files.len() as i64],
+    ).map_err(db_error("save album verification"))?;
+    if updated != 1 {
+        return Err("Album changed or is no longer eligible for automatic completion".into());
+    }
+    Ok(())
+}
+
 pub fn record_album_outcome(
     config: &Config,
     local_album_path: &Path,
@@ -6952,6 +7005,26 @@ fn insert_album(transaction: &Transaction<'_>, row: &AlbumRow, now: &str) -> Res
 
 /// Join verified COMP records by exact indexed Track path and physical Album
 /// ancestors. The legacy LIKE join compared each record to every COMP Album.
+/// Read the successful writes in one query. Callers verify the actual front
+/// against the recorded bytes before restoring a missing classification.
+pub fn recorded_comp_digests(config: &Config) -> Result<HashMap<String, String>, String> {
+    let (db, mapper) = runtime_connection_and_mapper(config)?;
+    let mut statement = db.prepare(
+        "SELECT track_path, artwork_sha256 FROM compilation_track_artwork
+         WHERE outcome IN ('embedded-replaced','embedded-existing')"
+    ).map_err(db_error("prepare COMP evidence"))?;
+    let mut records = HashMap::new();
+    let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .map_err(db_error("query COMP evidence"))?;
+    for row in rows {
+        let (path, hash) = row.map_err(db_error("read COMP evidence"))?;
+        if let Ok(local) = mapper.to_local(&path) {
+            records.insert(local.replace('\\', "/").to_ascii_lowercase(), hash);
+        }
+    }
+    Ok(records)
+}
+
 fn load_compilation_track_snapshots(
     connection: &Connection,
     mapper: &PathMapper,
@@ -6969,7 +7042,7 @@ fn load_compilation_track_snapshots(
         .map_err(db_error("read verified COMP paths"))?;
     let verified_paths = verified
         .iter()
-        .map(|value| value.to_ascii_lowercase())
+        .map(|value| value.replace('\\', "/").to_ascii_lowercase())
         .collect::<HashSet<_>>();
 
     let mut folders = HashMap::<String, Vec<String>>::new();
@@ -7031,7 +7104,7 @@ fn load_compilation_track_snapshots(
         if track.artist.trim().is_empty() {
             track.artist = artist;
         }
-        track.embedded_artwork_recorded |= verified_paths.contains(&path.to_ascii_lowercase());
+        track.embedded_artwork_recorded |= verified_paths.contains(&path.replace('\\', "/").to_ascii_lowercase());
     }
     for path in verified {
         let mut remaining = path.as_str();
@@ -7213,7 +7286,10 @@ fn load_pinned_snapshot(
         local_root: mapper.local_root().to_string(),
         albums,
         artist_catalog: Some(match directory {
-            Some(directory) => ArtistCatalogInventory::connected(directory),
+            Some(directory) => ArtistCatalogInventory {
+                overrides: read_album_category_overrides(connection)?,
+                ..ArtistCatalogInventory::connected(directory)
+            },
             None => read_artist_catalog_inventory(connection)?,
         }),
     })
@@ -8049,6 +8125,25 @@ fn db_error(context: &'static str) -> impl FnOnce(rusqlite::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verified_album_update_rejects_same_count_replacements_and_bypassed_albums() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE albums(album_key,path,track_count,status,bypassed,
+                processed_at,updated_at,selected_source,cover_found,cover_path,cover_width,cover_height);
+            CREATE TABLE tracks(album_key,path);
+            INSERT INTO albums VALUES ('nd:album','music',2,'new',0,NULL,NULL,NULL,0,NULL,NULL,NULL);
+            INSERT INTO tracks VALUES ('nd:album','one'), ('nd:album','two');").unwrap();
+        let apply = |last: &str| update_verified_artist_album(&db, "nd:album", "music", "music/cover.jpg",
+            (3000,3000), &["one".into(), last.into()]);
+        assert!(apply("replacement").is_err());
+        db.execute("UPDATE albums SET bypassed=1", []).unwrap();
+        assert!(apply("two").is_err());
+        db.execute("UPDATE albums SET bypassed=0", []).unwrap();
+        apply("two").unwrap();
+        assert_eq!(db.query_row("SELECT status FROM albums", [], |row| row.get::<_,String>(0)).unwrap(),
+            "processed");
+    }
 
     #[test]
     fn read_only_wal_transaction_cannot_guard_catalog_publication() {

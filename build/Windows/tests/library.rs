@@ -340,6 +340,46 @@ fn navidrome_import_keeps_primary_and_ordered_guests() -> Result<()> {
     let local = splined_core::navidrome_library::local_covers(&config, &target, "")?;
     assert_eq!(local[0].cover_path, music.join("Album/cover.png"));
     assert!(splined_core::navidrome_library::local_covers(&config, &target, "wrong")?.is_empty());
+    let album = library.albums.iter().find(|entry| entry.snapshot.album_key == "nd:house:1:record").unwrap();
+    let files = library.imported_album_files(album).unwrap();
+    assert_eq!(files, vec![music.join("Album/song.mp3")]);
+    let cover = music.join("Album/cover.png");
+    splined_core::embedded_artwork::replace_embedded_front(&files[0], &fs::read(&cover)?)?;
+    let original = fs::read(&files[0])?;
+    let status = || db.query_row("SELECT status FROM albums WHERE album_key='nd:house:1:record'", [],
+        |row| row.get::<_,String>(0));
+    let initial = status()?;
+    for mode in [splined_core::config::Mode::Read, splined_core::config::Mode::Write] {
+        config.mode = mode;
+        assert!(splined_core::embedded_artwork::front_artwork_at_size(&files[0],64,true).is_ok());
+        splined_core::media_database::record_verified_artist_album(
+            &config, &album.snapshot.album_key, &music.join("Album"), &cover, &files)?;
+        assert_eq!(status()?, if mode == splined_core::config::Mode::Read { initial.as_str() } else { "processed" });
+        assert_eq!(fs::read(&files[0])?, original);
+    }
+    // A manual choice belongs to the Navidrome album key, even when titles coincide.
+    use splined_core::media_database::{media_snapshot, save_album_category_override};
+    let key = "nd:house:1:record";
+    config.library.various_artist_path = music.join("Album").to_string_lossy().into_owned();
+    let check_category = |refresh, category: &str| -> Result<()> {
+        let snapshot = media_snapshot(&config, refresh)?;
+        let mut restored = splined_core::application::LibraryState::from_snapshot(snapshot)?;
+        restored.configure_library_categories(&config);
+        let album = restored.albums.iter().find(|a| a.snapshot.album_key == key).unwrap();
+        assert_eq!(restored.album_category_dialog(key).unwrap().1, category);
+        assert_eq!(restored.is_curated_fallback(album), category == "fallback");
+        assert!(restored.album_category_dialog("nd:house:1:comp").unwrap().1.is_empty());
+        Ok(())
+    };
+    save_album_category_override(&config, key, "fallback")?;
+    check_category(false, "fallback")?;
+    let updated = rows.replace("Same title", "Updated album title");
+    let mut updated_footer = footer.clone();
+    updated_footer["sha256"] = splined_core::review_storage::sha256_hex(updated.as_bytes()).into();
+    fs::write(&input, format!("{updated}{updated_footer}\n"))?;
+    check_category(true, "fallback")?;
+    save_album_category_override(&config, key, "")?;
+    check_category(false, "")?;
     fs::write(&input, rows)?;
     assert!(refresh(&mut db, &cfg).is_err());
     assert_eq!(choices(&db, &cfg)?[0].album_key, "nd:house:1:record");
@@ -448,6 +488,10 @@ fn navidrome_comp_uses_song_evidence_and_verified_pictures() -> Result<()> {
         true,
     )?;
     assert_eq!(fs::read(&target)?, original);
+    let saved = media_database::recorded_comp_digests(&config)?;
+    let key = target.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    assert_eq!(embedded_artwork::verified_front_metadata(&target,64,Some(&saved[&key]))?,
+        Some((64,64,verified.len() as u64)));
     assert!(
         media_database::completed_compilation_track_paths(
             &config,

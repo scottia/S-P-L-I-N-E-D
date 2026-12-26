@@ -71,6 +71,7 @@ ARTIST_PRESENTATION_FIELDS = (
     "has_embedding_issues", "all_albums_complete",
 )
 WEB_ALBUM_CLASSIFICATION = "webgui-album-classification-v1"
+WEB_ALBUM_MISMATCH = "webgui-album-mismatch-v1"
 WEB_COVER_CLASSIFICATION = "webgui-album-cover-classification-v1"
 WEB_COMP_CLASSIFICATION = "webgui-comp-classification-v1"
 
@@ -690,26 +691,31 @@ class Catalog:
     def _remember_classifications(self, kind, entries, *, ordered=False):
         if not entries or not isinstance(self.database, Database):
             return False
-        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         try:
             with closing(self.connect()) as db, db:
-                db.executemany(
-                    "INSERT INTO cache_entries(cache_key,cache_type,album_key,payload_json,created_at,updated_at) "
-                    "VALUES(?,?,?,?,?,?) ON CONFLICT(cache_key) DO UPDATE SET "
-                    "payload_json=excluded.payload_json,updated_at=excluded.updated_at "
-                    "WHERE cache_entries.payload_json IS DISTINCT FROM excluded.payload_json"
-                    + (" AND cache_entries.payload_json::jsonb->>'order' < excluded.payload_json::jsonb->>'order'"
-                       if ordered else ""),
-                    [
-                        (f"{kind}:{identity}", kind, album_key,
-                         json.dumps(evidence, separators=(",", ":"), sort_keys=True), now, now)
-                        for identity, evidence, album_key in entries
-                    ],
-                )
+                self._write_classifications(db, kind, entries, ordered=ordered)
             return True
         except Exception as error:
             LOGGER.debug("WebGUI classification cache write unavailable: %s", type(error).__name__)
             return False
+
+    @staticmethod
+    def _write_classifications(db, kind, entries, *, ordered=False):
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        db.executemany(
+            "INSERT INTO cache_entries(cache_key,cache_type,album_key,payload_json,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?) ON CONFLICT(cache_key) DO UPDATE SET "
+            "album_key=excluded.album_key,payload_json=excluded.payload_json,updated_at=excluded.updated_at "
+            "WHERE (cache_entries.payload_json IS DISTINCT FROM excluded.payload_json "
+            "OR cache_entries.album_key IS DISTINCT FROM excluded.album_key)"
+            + (" AND cache_entries.payload_json::jsonb->>'order' < excluded.payload_json::jsonb->>'order'"
+               if ordered else ""),
+            [
+                (f"{kind}:{identity}", kind, album_key,
+                 json.dumps(evidence, separators=(",", ":"), sort_keys=True), now, now)
+                for identity, evidence, album_key in entries
+            ],
+        )
 
     def _artist_presentation_scope(self, db, token=None):
         token = token or self._artist_projection_token(self._artist_projection_generation(db), db)
@@ -863,6 +869,18 @@ class Catalog:
             restored.append(row)
         return restored
 
+    def record_comp_classification(self, db, album_id, record, body, digest):
+        """Commit the measured front alongside the successful COMP ledger entry."""
+        with Image.open(BytesIO(body)) as picture:
+            width, height = picture.size
+        side = self.comp_thumbnail_side
+        self._write_classifications(db, WEB_COMP_CLASSIFICATION, [(record["track_key"], {
+            "path": str(record["path"]), "file_size": record["file_size"],
+            "file_mtime_ns": record["file_mtime_ns"], "artwork_sha256": digest,
+            "width": width, "height": height, "side": side,
+            "status": "green" if width == height == side else "purple",
+        }, album_id)])
+
     def _saved_comp_classifications(self, db, album_ids=None):
         if not isinstance(self.database, Database) or album_ids == []:
             return {}
@@ -870,17 +888,18 @@ class Catalog:
         parameters = (WEB_COMP_CLASSIFICATION + ":", WEB_COMP_CLASSIFICATION, *(album_ids or ()))
         rows = db.execute(
             "SELECT tracks.track_key,tracks.album_key,tracks.path,tracks.file_size,tracks.file_mtime_ns,"
-            "cache_entries.payload_json,cache_entries.updated_at AS verified_at "
+            "cache_entries.payload_json,cache_entries.updated_at AS verified_at,artwork.artwork_sha256 "
             "FROM cache_entries JOIN tracks ON cache_entries.cache_key=?||tracks.track_key "
             "AND cache_entries.album_key=tracks.album_key AND cache_entries.cache_type=? "
-            "WHERE EXISTS (SELECT 1 FROM compilation_track_artwork "
-            "WHERE track_path=tracks.path AND outcome IN ('embedded-replaced','embedded-existing'))" + scope,
+            "JOIN compilation_track_artwork artwork ON artwork.track_path=tracks.path "
+            "WHERE artwork.outcome IN ('embedded-replaced','embedded-existing')" + scope,
             parameters,
         )
         result = {}
         for row in rows:
             evidence = self._matching_file_evidence(row["payload_json"], row["file_size"], row["file_mtime_ns"])
             if (evidence and evidence.get("path") == row["path"]
+                    and evidence.get("artwork_sha256", row["artwork_sha256"]) == row["artwork_sha256"]
                     and evidence.get("side") == self.comp_thumbnail_side
                     and evidence.get("status") in {"green", "purple"}):
                 result[str(row["track_key"])] = {
@@ -5070,6 +5089,7 @@ class Catalog:
         if stamp_columns:
             self._remember_classification(WEB_COMP_CLASSIFICATION, track_key, {
                 "path": str(path), "file_size": row["file_size"], "file_mtime_ns": row["file_mtime_ns"],
+                "artwork_sha256": expected_artwork_sha256 or recorded["artwork_sha256"],
                 "status": states[condition], "width": width, "height": height, "side": self.comp_thumbnail_side,
             }, album_id)
         return {"status": states[condition], "completed": True,

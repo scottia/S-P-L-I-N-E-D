@@ -623,7 +623,7 @@ jobs:
             --label "org.opencontainers.image.source=https://github.com/scottia/S-P-L-I-N-E-D" \
             --label "org.opencontainers.image.version=$RELEASE_VERSION" \
             --label "org.opencontainers.image.revision=$RELEASE_COMMIT" \
-            --file build/WEBGui/Dockerfile --tag splined-webgui:release-test build/WEBGui
+            --file build/WEBGui/Dockerfile.ghcr --tag splined-webgui:release-test build/WEBGui
           bash .github/scripts/start_webgui_smoke.sh splined-webgui:release-test splined-webgui-release-test
           ready=false
           for attempt in $(seq 1 30); do
