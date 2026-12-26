@@ -1,19 +1,12 @@
-//! Shared COMP report matching, batching, and coordination policy.
-//!
-//! The repository JSON is the standalone default. Coordinated Windows uses a
-//! validated local mirror immediately, checks PostgreSQL after the UI is ready,
-//! and swaps revisions only while processing is idle. A `PolicySnapshot` is
-//! captured by each `CompilationMatchCache`, pinning one revision for a batch.
+//! The Windows COMP matcher pins the local policy for each batch.
 
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, RwLock};
 use unicode_normalization::UnicodeNormalization;
 
-const DEFAULT_POLICY: &str = include_str!("../../../schema/comp-report-policy.json");
-pub const POLICY_ENV: &str = "SPLINED_COMP_REPORT_POLICY";
+const DEFAULT_POLICY: &str = include_str!("../defaults/comp-report-policy.json");
 pub const POLICY_FILENAME: &str = "comp-report-policy.json";
 const CURRENT_POLICY_ID: &str = "splined-comp-report-v1";
 
@@ -27,8 +20,6 @@ pub struct CompReportPolicy {
     pub classification: CompClassification,
     pub existing_artwork: ExistingArtworkPolicy,
     pub batch: BatchPolicy,
-    pub coordination: CoordinationPolicy,
-    pub synchronization: SynchronizationPolicy,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -36,7 +27,6 @@ pub struct CompClassification {
     pub track_rows: BTreeMap<String, CompTrackRule>,
     pub report_error_color: String,
     pub preserve_on_pending: Vec<String>,
-    pub opposing_transitions: Vec<CompTransition>,
     pub actions: BTreeMap<String, CompAction>,
     pub album_card_frames: Vec<String>,
     pub embedding_action: String,
@@ -50,18 +40,9 @@ pub struct CompTrackRule {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-pub struct CompTransition {
-    pub current: String,
-    pub opposing: String,
-    pub result: String,
-    pub requires_opposing_change: bool,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct CompAction {
     pub from: String,
     pub current: String,
-    pub opposing: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reversible: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -132,29 +113,9 @@ pub struct BatchPolicy {
     pub refresh_report_after_each_track: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct CoordinationPolicy {
-    pub publish_verified_artwork_write: bool,
-    pub publish_unresolved_identity_write: bool,
-    pub completion_requires_authoritative_ids: bool,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct SynchronizationPolicy {
-    pub startup_source: String,
-    pub async_revision_check: bool,
-    pub activate_only_when_idle: bool,
-}
-
 #[derive(Debug, Clone)]
 pub struct PolicySnapshot {
     pub policy: CompReportPolicy,
-    pub revision: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PostgresPolicySnapshot {
-    pub policy_json: String,
     pub revision: i64,
 }
 
@@ -175,19 +136,6 @@ pub fn policy() -> CompReportPolicy {
 
 pub fn album_card_frame_conditions() -> Vec<String> {
     policy().classification.album_card_frames
-}
-
-pub fn resolve_track_state(current: &str, opposing: &str, opposing_changed: bool) -> String {
-    policy()
-        .classification
-        .opposing_transitions
-        .into_iter()
-        .find(|rule| {
-            rule.current == current
-                && rule.opposing == opposing
-                && (!rule.requires_opposing_change || opposing_changed)
-        })
-        .map_or_else(|| current.to_owned(), |rule| rule.result)
 }
 
 pub fn track_state_for_condition(condition: &str) -> String {
@@ -242,59 +190,6 @@ pub fn save_policy(path: &Path, text: &str, revision: i64) -> Result<(), String>
         revision: revision.max(0),
     };
     Ok(())
-}
-
-pub async fn fetch_postgres_policy(pool: &PgPool) -> Result<PostgresPolicySnapshot, String> {
-    let row = sqlx::query(
-        "SELECT policy::text AS policy_json,revision FROM comp_report_policy WHERE singleton=TRUE",
-    )
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("PostgreSQL COMP report policy is unavailable: {error}"))?
-    .ok_or_else(|| {
-        "PostgreSQL COMP report policy has not been initialized by WebGUI.".to_string()
-    })?;
-    let raw = row
-        .try_get::<String, _>("policy_json")
-        .map_err(|error| format!("PostgreSQL COMP report policy is unreadable: {error}"))?;
-    let parsed = parse_policy(&raw)?;
-    let canonical = serde_json::to_string_pretty(&parsed)
-        .map_err(|error| format!("PostgreSQL COMP report policy cannot be serialized: {error}"))?
-        + "\n";
-    Ok(PostgresPolicySnapshot {
-        policy_json: canonical,
-        revision: row.try_get::<i64, _>("revision").map_err(|error| {
-            format!("PostgreSQL COMP report policy revision is unreadable: {error}")
-        })?,
-    })
-}
-
-pub async fn save_postgres_policy(
-    pool: &PgPool,
-    text: &str,
-) -> Result<PostgresPolicySnapshot, String> {
-    let parsed = parse_policy(text)?;
-    let canonical_input = serde_json::to_string(&parsed)
-        .map_err(|error| format!("Unable to serialize COMP report policy: {error}"))?;
-    let row = sqlx::query(
-        "INSERT INTO comp_report_policy(singleton,policy,revision,updated_by) VALUES(TRUE,$1::jsonb,1,'windows-settings') ON CONFLICT(singleton) DO UPDATE SET policy=excluded.policy,revision=comp_report_policy.revision+1,updated_at=now(),updated_by=excluded.updated_by RETURNING policy::text AS policy_json,revision",
-    )
-    .bind(canonical_input)
-    .fetch_one(pool)
-    .await
-    .map_err(|error| format!("Unable to save PostgreSQL COMP report policy: {error}"))?;
-    let raw = row
-        .try_get::<String, _>("policy_json")
-        .map_err(|error| format!("Saved PostgreSQL COMP report policy is unreadable: {error}"))?;
-    let parsed = parse_policy(&raw)?;
-    Ok(PostgresPolicySnapshot {
-        policy_json: serde_json::to_string_pretty(&parsed).map_err(|error| {
-            format!("Saved PostgreSQL COMP report policy cannot be serialized: {error}")
-        })? + "\n",
-        revision: row.try_get::<i64, _>("revision").map_err(|error| {
-            format!("Saved PostgreSQL COMP report policy revision is unreadable: {error}")
-        })?,
-    })
 }
 
 pub fn policy_path(config: &crate::config::Config) -> Result<PathBuf, String> {
@@ -509,9 +404,6 @@ fn load_policy() -> CompReportPolicy {
 
 fn policy_candidates() -> Vec<PathBuf> {
     let mut result = Vec::new();
-    if let Some(path) = std::env::var_os(POLICY_ENV).filter(|value| !value.is_empty()) {
-        result.push(PathBuf::from(path));
-    }
     if let Ok(config) = crate::config::load_config()
         && let Ok(path) = policy_path(&config)
     {
@@ -533,14 +425,7 @@ fn parse_policy(text: &str) -> Result<CompReportPolicy, String> {
     let expected: CompClassification = serde_json::from_value(seed["classification"].clone())
         .map_err(|error| format!("invalid repository COMP classification: {error}"))?;
     if value.classification != expected {
-        let mut previous = expected.clone();
-        previous
-            .opposing_transitions
-            .retain(|rule| !(rule.current == "blue" && rule.opposing == "green"));
-        if value.classification != previous {
             return Err("COMP classification differs from owner policy".to_string());
-        }
-        value.classification = expected;
     }
     if value.schema_version != 1 || value.policy_id != CURRENT_POLICY_ID {
         return Err("unsupported COMP report policy schema or policy_id".to_string());
@@ -621,15 +506,9 @@ fn parse_policy(text: &str) -> Result<CompReportPolicy, String> {
         || value.batch.completion_states != required_states
         || !value.batch.pin_policy_revision
         || !value.batch.refresh_report_after_each_track
-        || !value.coordination.publish_verified_artwork_write
-        || !value.coordination.publish_unresolved_identity_write
-        || !value.coordination.completion_requires_authoritative_ids
-        || value.synchronization.startup_source != "local_mirror"
-        || !value.synchronization.async_revision_check
-        || !value.synchronization.activate_only_when_idle
     {
         return Err(
-            "COMP report batch, coordination, or synchronization rules are incomplete".to_string(),
+            "COMP report batch rules are incomplete".to_string(),
         );
     }
     Ok(value)

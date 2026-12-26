@@ -1,10 +1,4 @@
-"""Shared COMP report matching, batching, and coordination policy.
-
-PostgreSQL owns the revision for WebGUI and coordinated Windows clients.  A
-standalone client uses the repository default or its validated local mirror.
-Dynamic track identity, artwork, and completion evidence remains in the
-database; this document contains only deterministic workflow rules.
-"""
+"""WebGUI COMP matching and batching."""
 
 from __future__ import annotations
 from webgui import source_root
@@ -23,9 +17,7 @@ import unicodedata
 from typing import Iterator
 
 
-POLICY_ENV = "SPLINED_COMP_REPORT_POLICY"
-DEFAULT_POLICY = source_root() / "schema" / "comp-report-policy.json"
-POLICY_FILENAME = "comp-report-policy.json"
+from .comp_rules import COMP_RULES
 CURRENT_POLICY_ID = "splined-comp-report-v1"
 _DATABASE_POLICY: dict | None = None
 _DATABASE_POLICY_REVISION = 0
@@ -33,36 +25,6 @@ _DATABASE_POLICY_LOCK = threading.RLock()
 _PINNED_POLICY: ContextVar[tuple[dict, int] | None] = ContextVar(
     "splined_comp_report_policy", default=None
 )
-
-
-def _configured_policy_path() -> Path | None:
-    config_value = os.environ.get("SPLINED_CONFIG", "").strip()
-    if not config_value:
-        return None
-    config_file = Path(config_value)
-    try:
-        config = tomllib.loads(config_file.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
-        return None
-    configured = str(config.get("credentials", {}).get("credential_dir", "")).strip()
-    if not configured:
-        return None
-    directory = Path(configured)
-    if not directory.is_absolute():
-        directory = config_file.parent / directory
-    return directory / POLICY_FILENAME
-
-
-def _candidate_paths() -> tuple[Path, ...]:
-    configured = os.environ.get(POLICY_ENV, "").strip()
-    values: list[Path] = []
-    if configured:
-        values.append(Path(configured))
-    path = _configured_policy_path()
-    if path is not None:
-        values.append(path)
-    values.append(DEFAULT_POLICY)
-    return tuple(dict.fromkeys(values))
 
 
 def _integer(value: object, name: str, minimum: int, maximum: int) -> int:
@@ -78,16 +40,9 @@ def validate_comp_report_policy(value: object) -> dict:
         raise ValueError("unsupported COMP report policy schema_version")
     if str(value.get("policy_id", "")) != CURRENT_POLICY_ID:
         raise ValueError(f"policy_id must be {CURRENT_POLICY_ID}")
-    classification = json.loads(DEFAULT_POLICY.read_text(encoding="utf-8"))["classification"]
-    previous = {
-        **classification,
-        "opposing_transitions": [
-            rule for rule in classification["opposing_transitions"]
-            if (rule["current"], rule["opposing"]) != ("blue", "green")
-        ],
-    }
-    if "classification" not in value or value["classification"] == previous:
-        value = {**value, "classification": classification}
+    if set(value) != set(COMP_RULES):
+        raise ValueError("Unknown or missing COMP settings")
+    classification = COMP_RULES["classification"]
     if value["classification"] != classification:
         raise ValueError("COMP classification differs from owner policy")
 
@@ -145,8 +100,6 @@ def validate_comp_report_policy(value: object) -> dict:
 
     existing = value.get("existing_artwork")
     batch = value.get("batch")
-    coordination = value.get("coordination")
-    synchronization = value.get("synchronization")
     if not isinstance(existing, dict) or not all(
         existing.get(key) is True
         for key in (
@@ -162,52 +115,7 @@ def validate_comp_report_policy(value: object) -> dict:
         "refresh_report_after_each_track"
     ) is not True:
         raise ValueError("batch completion, pinning, and refresh rules are required")
-    if not isinstance(coordination, dict) or not all(
-        coordination.get(key) is True
-        for key in (
-            "publish_verified_artwork_write",
-            "publish_unresolved_identity_write",
-            "completion_requires_authoritative_ids",
-        )
-    ):
-        raise ValueError("coordination publishing rules are required")
-    if not isinstance(synchronization, dict) or synchronization != {
-        "startup_source": "local_mirror",
-        "async_revision_check": True,
-        "activate_only_when_idle": True,
-    }:
-        raise ValueError("deterministic synchronization rules are required")
     return value
-
-
-def editable_policy_path() -> Path:
-    configured = os.environ.get(POLICY_ENV, "").strip()
-    if configured:
-        return Path(configured)
-    path = _configured_policy_path()
-    if path is None:
-        raise RuntimeError("Provider Credential Directory is unavailable for the COMP report policy")
-    return path
-
-
-def save_comp_report_policy(value: object) -> dict:
-    policy = validate_comp_report_policy(value)
-    target = editable_policy_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(
-        prefix=".comp-report-policy-", suffix=".json", dir=target.parent
-    )
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as output:
-            json.dump(policy, output, indent=2)
-            output.write("\n")
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(temporary, target)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-    return activate_comp_report_policy(policy, revision=active_policy_revision())
 
 
 def activate_comp_report_policy(value: object, *, revision: int = 0) -> dict:
@@ -327,13 +235,8 @@ def _active_or_file_policy() -> dict:
 
 
 def _file_comp_report_policy() -> dict:
-    errors = []
-    for path in _candidate_paths():
-        try:
-            return validate_comp_report_policy(json.loads(path.read_text(encoding="utf-8")))
-        except (OSError, ValueError, TypeError) as error:
-            errors.append(f"{path}: {error}")
-    raise RuntimeError("Unable to load COMP report policy: " + "; ".join(errors))
+    return validate_comp_report_policy(COMP_RULES)
+
 
 
 def normalize_artist_name(value: object) -> str:

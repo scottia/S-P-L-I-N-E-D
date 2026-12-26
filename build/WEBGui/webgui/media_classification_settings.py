@@ -18,7 +18,7 @@ import tomlkit
 from webgui import source_root
 
 
-CONTRACT_FILE = source_root() / "schema/media-classification-settings.json"
+from .classification import CLASSIFICATION
 SPL_HEADER = "SPLINED-SETTINGS/1"
 SETTINGS_VERSION = 2
 CONFIG_VERSION = 5
@@ -33,7 +33,7 @@ PORTABLE_PATHS = (
     "scan.artist_separator_profile", "output", "range", "sources", "source_policies",
     "logging.retention_days", "logging.database_audit", "history",
     "aisplined.enabled", "aisplined.minimum_short_side",
-    "aisplined.allow_below_minimum_override", "media_classification",
+    "aisplined.allow_below_minimum_override",
 )
 PORTABLE_INTERFACE_PATHS = (
     "appearance", "status_bar", "display_scale_percent", "animate_webp_preview",
@@ -60,7 +60,7 @@ PORTABLE_INTERFACE_PATHS = (
 
 @lru_cache(maxsize=1)
 def _read_contract() -> dict:
-    return json.loads(CONTRACT_FILE.read_text(encoding="utf-8"))
+    return CLASSIFICATION
 
 
 def contract() -> dict:
@@ -89,7 +89,7 @@ def normalize(value: object) -> dict:
     baseline = defaults()
     source = value if isinstance(value, dict) else {}
     result = deepcopy(baseline)
-    for key in ("sharing_enabled", "banner_sync_frame_letters", "banner_random_harmony"):
+    for key in ("banner_sync_frame_letters", "banner_random_harmony"):
         if key in source:
             result[key] = bool(source[key])
     tables = ("disabled", "webp", "banners") if source.get("version", 1) == 1 else (
@@ -146,7 +146,7 @@ def validate_portable_settings(value: object) -> dict:
     version = value.get("version", 1)
     if type(version) is not int or version not in (1, SETTINGS_VERSION):
         raise ValueError(f"Portable Media Classification requires settings version {SETTINGS_VERSION}")
-    for key in ("sharing_enabled", "banner_sync_frame_letters", "banner_random_harmony"):
+    for key in ("banner_sync_frame_letters", "banner_random_harmony"):
         if key in value and not isinstance(value[key], bool):
             raise ValueError(f"Portable Media Classification field {key} must be boolean")
     for table in ("disabled", "enabled", "ranks", "colors", "webp", "banners", "types"):
@@ -176,56 +176,6 @@ def validate_portable_settings(value: object) -> dict:
         if not isinstance(name, str) or not name.strip() or len(name) > 12 or not all(isinstance(color, str) and HEX_COLOR.fullmatch(color) for color in colors):
             raise ValueError(f"Portable Media Classification has an invalid banner: {key}")
     return normalize(value)
-
-
-def shared_snapshot(database, seed=None, revision=None):
-    """Read, join, or update the shared presentation record in one transaction."""
-    with database.connect() as db:
-        return shared_snapshot_in_transaction(db, seed, revision)
-
-
-def shared_snapshot_in_transaction(db, seed=None, revision=None):
-    db.raw.execute("SET LOCAL statement_timeout = '3s'")
-    if seed is not None:
-        payload = json.dumps(validate_portable_settings(seed) | {"sharing_enabled": True})
-        if revision is None:
-            db.raw.execute(
-                "INSERT INTO media_classification_settings (settings) VALUES (%s::jsonb) "
-                "ON CONFLICT (singleton) DO NOTHING", (payload,),
-            )
-        else:
-            updated = db.raw.execute(
-                "UPDATE media_classification_settings "
-                "SET settings = %s::jsonb, revision = revision + 1 "
-                "WHERE singleton AND revision = %s RETURNING revision",
-                (payload, revision),
-            ).fetchone()
-            if updated is None:
-                raise ValueError("Shared Media Classification changed. Reopen Settings and try again.")
-    row = db.raw.execute(
-        "SELECT settings, revision FROM media_classification_settings WHERE singleton"
-    ).fetchone()
-    if row is None:
-        return None
-    settings = validate_portable_settings(row["settings"])
-    if not settings["sharing_enabled"]:
-        raise ValueError("Invalid shared Media Classification record")
-    if row["settings"].get("version", 1) == 1:
-        upgraded = db.raw.execute(
-            "UPDATE media_classification_settings SET settings=%s::jsonb, revision=revision+1 "
-            "WHERE singleton AND revision=%s RETURNING revision",
-            (json.dumps(settings), row["revision"]),
-        ).fetchone()
-        if upgraded is None:
-            row = db.raw.execute("SELECT settings, revision FROM media_classification_settings WHERE singleton").fetchone()
-            if row is None:
-                return None
-            settings = validate_portable_settings(row["settings"])
-            if not settings["sharing_enabled"]:
-                raise ValueError("Invalid shared Media Classification record")
-            return int(row["revision"]), settings
-        return int(upgraded["revision"]), settings
-    return int(row["revision"]), settings
 
 
 def from_config(config: dict) -> dict:
@@ -267,10 +217,8 @@ def move_rank(settings: dict, key: str, target: int) -> dict:
     return result
 
 
-def ranked_choice(settings: dict, applicable: set[str], override_key: str | None = None) -> str | None:
+def ranked_choice(settings: dict, applicable: set[str]) -> str | None:
     value = normalize(settings)
-    if value["sharing_enabled"] and override_key in applicable and value["enabled"].get(override_key, True):
-        return override_key
     candidates = [key for key in applicable if key in value["ranks"] and value["enabled"].get(key, True)]
     return min(candidates, key=lambda key: value["ranks"].get(key, 255), default=None)
 
@@ -284,7 +232,6 @@ def presentation(settings: dict, key: str, group: str, *, theme: str = "dark") -
 
 def export_spl(config: dict) -> str:
     source = deepcopy(config if isinstance(config, dict) else {})
-    source["media_classification"] = from_config(source)
     portable: dict = {}
     for path in PORTABLE_PATHS:
         found, value = get_path(source, path)
@@ -322,8 +269,6 @@ def import_spl(text: str) -> dict:
     for leaf in leaves:
         if not any(leaf == allowed or leaf.startswith(allowed + ".") for allowed in PORTABLE_PATHS):
             raise ValueError(f"Portable Settings contain unsupported or local-only field: {leaf}")
-    if "media_classification" in portable:
-        portable["media_classification"] = validate_portable_settings(portable["media_classification"])
     for leaf in iter_leaf_paths(interface):
         if not any(leaf == allowed or leaf.startswith(allowed + ".") for allowed in PORTABLE_INTERFACE_PATHS):
             raise ValueError(f"Portable Settings contain unsupported interface field: {leaf}")

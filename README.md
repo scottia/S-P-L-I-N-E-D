@@ -8,11 +8,14 @@
 </p>
 
 ---
-> **v4 development on `dev-v4`** · [Eight-stage design](docs/splined-v4-design.md) · [Policy status](docs/SCHEMA-VALIDATION.md) · [Production history and release rules](docs/release-management-v4.md)
+> **WebGUI validation** • [Workflow 21 RC.23](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/51756752413)
 >
-> Stage 1 is under review. The instructions below describe the existing
-> product. Continue using v3 procedures for v3 installations. V4 will start
-> with independent new catalogs and will leave `v2_common` untouched.
+> The [WebGUI source](build/WEBGui/) uses `v4_common` and an independent PostgreSQL database.
+> Keep existing v3 deployments, databases and `v2_common` separate. See the
+> [WebGUI setup notes](docs/webgui-docker-deployment.md) before switching images.
+> [Windows from PR #520](https://github.com/scottia/S-P-L-I-N-E-D/pull/520)
+> uses its own SQLite database. Its connected library import reads
+> `navidrome.jsonl`. WebGUI imports directly from the Navidrome API.
 
 ## 🎨 What is S:P:L:I:N:E:D?
 
@@ -110,7 +113,7 @@ SPLINED keeps its supported implementations separate:
 - [`build/WEBGui/`](build/WEBGui/) contains the GHCR Dockerfile and the
   [`webgui/`](build/WEBGui/webgui/) Python/browser package, including its CI tests.
 - [`schema/`](schema/) remains the single source of shared runtime JSON/SQL
-  contracts. WebGUI deployment inputs live under [`build/WEBGui/docker/`](build/WEBGui/docker/).
+  contracts. WebGUI deployment inputs live under [`build/WEBGui/`](build/WEBGui/).
 - The retired root-native CLI is not part of the supported `/main` build layout.
 
 They share configuration and artwork-policy concepts, but do not guarantee
@@ -237,7 +240,7 @@ connection authority with the deployment.
 
 Start with the [Config v5 reference](docs/config-v5-reference.md) and the
 checked-in [native](build/Windows/config.example.toml) or
-[Docker](build/WEBGui/docker/config.example.toml) example for the selected runtime.
+[Docker](build/WEBGui/webgui/config.example.toml) example for the selected runtime.
 
 ---
 

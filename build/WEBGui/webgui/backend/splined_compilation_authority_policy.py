@@ -21,7 +21,7 @@ import os
 from pathlib import Path
 import re
 import shutil
-import sqlite3
+import psycopg
 import tempfile
 import time
 from typing import Any, Iterable
@@ -33,7 +33,7 @@ from mutagen.flac import FLAC, Picture
 from mutagen.id3 import APIC, ID3, ID3NoHeaderError
 from mutagen.mp4 import MP4, MP4Cover
 import requests
-from splined_db_audit import connect_sqlite
+from catalog_access import connect_catalog
 
 from splined_audio_integrity import assert_artwork_only
 from webgui.comp_report_policy import (
@@ -207,7 +207,7 @@ def credential_options(
 
 
 def _database_path(core: Any, config_file: Path, cfg: dict[str, Any]) -> Path:
-    return core.runtime_cache_dir(config_file, cfg) / "splined.db"
+    return core.runtime_cache_dir(config_file, cfg) / "workspace"
 
 
 
@@ -222,11 +222,11 @@ def _artist_album_artwork_rows(
     if not artist_key or not title:
         return []
     has_overrides = connection.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='album_category_overrides'"
+        "SELECT 1 FROM (SELECT table_name AS name, 'table' AS type FROM information_schema.tables WHERE table_schema=current_schema()) AS local_tables WHERE type='table' AND name='album_categories'"
     ).fetchone()
     overrides = {
         row["album_key"]: row["category"] for row in connection.execute(
-            "SELECT album_key,category FROM album_category_overrides"
+            "SELECT album_key,category FROM album_categories"
         )
     } if has_overrides else {}
     albums = connection.execute(
@@ -258,7 +258,7 @@ def _artist_album_artwork_rows(
             continue
         category = overrides.get(album["album_key"], "")
         if catalog is not None:
-            curated = catalog.is_fallback_album({**dict(album), "art004_category_override": category})
+            curated = catalog.is_fallback_album({**dict(album), "art004_manual_category": category})
         else:
             curated = category in {"fallback", "misc-curated"} or (
                 not category and curated_root is not None and resolved_folder.is_relative_to(curated_root)
@@ -316,6 +316,11 @@ def _artist_album_artwork_rows(
     return sorted(matches, key=lambda item: item["kind"] != "artist-album-cover")
 
 
+def _track_isrc(track: Any) -> str:
+    value = re.sub(r"[-\s]", "", str(getattr(track, "isrc", "") or "")).upper()
+    return value if re.fullmatch(r"[A-Z]{2}[A-Z0-9]{3}[0-9]{7}", value) else ""
+
+
 def local_artwork_rows(
     core: Any,
     config_file: Path,
@@ -325,6 +330,7 @@ def local_artwork_rows(
     current_album_path: Path,
     release_mbid: str = "",
     include_artist_albums: bool = False,
+    original_track: Any | None = None,
     album_tracks: dict[Path, list[Any]] | None = None,
     catalog=None,
 ) -> list[dict[str, Any]]:
@@ -356,13 +362,17 @@ def local_artwork_rows(
         database = _database_path(core, config_file, cfg)
         if not database.is_file():
             return found
-        connection = connect_sqlite(database, timeout=10.0)
-        connection.row_factory = sqlite3.Row
+        connection = connect_catalog(database, timeout=10.0)
     else:
         connection = catalog.connect()
     seen = {item["track_path"].casefold() for item in found}
     try:
-        if include_artist_albums:
+        if include_artist_albums and (directory := getattr(catalog, "navidrome_directory", None)):
+            matches = directory.song_matches(connection, original_track or track, review=True)
+            found[:0] = directory.local_covers(connection, current_track, recording, linked_release, matches=matches)
+            if matches is not None:
+                return found
+        elif include_artist_albums:
             library = cfg.get("library", {})
             curated_root = library.get("curated_compilations_path")
             if curated_root and catalog is None:
@@ -377,26 +387,56 @@ def local_artwork_rows(
         if not (recording and artist_ids):
             return found
         library_root = catalog.music.resolve() if catalog is not None else None
-        for event in connection.execute(
-            "SELECT track_path, artist_mbid, release_mbid, artwork_sha256 "
-            "FROM compilation_track_artwork WHERE lower(recording_mbid)=? "
-            "AND outcome IN ('embedded-replaced','embedded-existing') "
-            "ORDER BY applied_at DESC, track_path COLLATE NOCASE",
-            (recording,),
-        ):
+        # Limit additional tag reads to previously completed tracks with the
+        # same indexed title. An ISRC links artwork, never Recording IDs.
+        isrc = _track_isrc(track)
+        matches = []
+        for event in connection.execute("""
+            SELECT a.track_path, a.recording_mbid, a.artist_mbid, a.release_mbid,
+                   a.artwork_sha256, a.source_kind
+            FROM compilation_track_artwork a
+            WHERE a.outcome IN ('embedded-replaced','embedded-existing')
+              AND (lower(a.recording_mbid)=? OR (? AND a.track_path IN
+                   (SELECT path FROM tracks WHERE lower(title)=lower(?))))
+            ORDER BY (lower(a.recording_mbid)=?) DESC, a.applied_at DESC, a.track_path
+        """, (recording, bool(isrc and title.strip() and not linked_release), title, recording)):
             path = Path(str(event["track_path"] or ""))
             release = str(event["release_mbid"] or "").casefold()
             digest = str(event["artwork_sha256"] or "")
             key = str(path).casefold()
+            credits = _mbids(event["artist_mbid"])
+            exact = event["recording_mbid"].casefold() == recording
+            verified = credits == artist_ids and event["source_kind"] != "operator-accepted-existing-artwork"
             if (
-                key in seen or not digest or not (_mbids(event["artist_mbid"]) & artist_ids)
-                or (linked_release and release != linked_release) or not path.is_file()
+                key in seen or not digest or not (credits & artist_ids) or (not exact and not verified)
+                or (linked_release and release != linked_release)
                 or (library_root is not None and not path.resolve().is_relative_to(library_root))
+                or not path.is_file()
             ):
                 continue
+            if verified:
+                try:
+                    source = core.read_track(path)
+                except (OSError, core.SplinedError):
+                    continue
+                if (_mbids(source.artist_mbid) != artist_ids or
+                        core.valid_mbid(source.recording_mbid) != event["recording_mbid"].casefold()):
+                    continue
+                if not exact and (_track_isrc(source) != isrc or source.title.casefold() != title.casefold()):
+                    continue
             seen.add(key)
-            found.append(row(path, release, digest))
-    except sqlite3.Error:
+            item = row(path, release if exact else "", digest)
+            if verified:
+                item["comp_match"] = "recording" if exact else "isrc"
+                matches.append(item)
+            else:
+                found.append(item)
+        # Keep artist albums first, followed by finished COMP covers ahead
+        # of the current file's own embedded image.
+        if matches:
+            position = next((i for i, item in enumerate(found) if item.get("embedded_track")), len(found))
+            found[position:position] = matches
+    except psycopg.Error:
         # Older catalog snapshots may omit the COMP artwork ledger.
         pass
     finally:
@@ -414,10 +454,9 @@ def _cached_releases(
     database = _database_path(core, config_file, cfg)
     if not database.is_file():
         return ()
-    connection: sqlite3.Connection | None = None
+    connection: Any | None = None
     try:
-        connection = connect_sqlite(database, timeout=3.0)
-        connection.row_factory = sqlite3.Row
+        connection = connect_catalog(database, timeout=3.0)
         rows = connection.execute(
             "SELECT c.* FROM recording_release_candidates c "
             "JOIN recording_release_lookups l "
@@ -442,7 +481,7 @@ def _cached_releases(
             )
             for row in rows
         )
-    except sqlite3.Error:
+    except psycopg.Error:
         return ()
     finally:
         if connection is not None:
@@ -458,7 +497,7 @@ def _cache_releases(
     if not candidates:
         return
     database = _database_path(core, config_file, cfg)
-    connection = connect_sqlite(database, timeout=10.0)
+    connection = connect_catalog(database, timeout=10.0)
     try:
         first = candidates[0]
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -865,7 +904,7 @@ def resolve_release_candidates(
     if candidates:
         try:
             _cache_releases(core, config_file, cfg, candidates)
-        except sqlite3.Error:
+        except psycopg.Error:
             # A busy or unavailable cache must not discard an otherwise valid
             # bounded lookup. The next compilation scan may perform it again.
             pass
@@ -890,7 +929,7 @@ def resolve_release_candidates(
         if fallback.candidates:
             try:
                 _cache_releases(core, config_file, cfg, fallback.candidates)
-            except sqlite3.Error:
+            except psycopg.Error:
                 pass
             return fallback
         return fallback
@@ -2451,7 +2490,7 @@ def record_application(
 ) -> bool:
     recording = next(iter(_mbids(getattr(track, "recording_mbid", None))), "")
     artist = _artist_key(_mbids(getattr(track, "artist_mbid", None)))
-    connection = connect_sqlite(
+    connection = connect_catalog(
         _database_path(core, config_file, cfg), timeout=10.0
     )
     try:
@@ -2523,7 +2562,7 @@ def record_application(
         connection.close()
 
 
-def _ensure_progress_table(connection: sqlite3.Connection) -> None:
+def _ensure_progress_table(connection: Any) -> None:
     connection.execute(
         "CREATE TABLE IF NOT EXISTS compilation_album_progress ("
         "album_path TEXT PRIMARY KEY COLLATE NOCASE, "
@@ -2536,7 +2575,7 @@ def _ensure_progress_table(connection: sqlite3.Connection) -> None:
 
 
 def _write_progress(
-    connection: sqlite3.Connection,
+    connection: Any,
     album_path: str,
     total_tracks: int,
     completed_tracks: int,
@@ -2576,7 +2615,7 @@ def record_progress(
     completed_tracks: int,
 ) -> None:
     """Persist compilation progress independently of an artwork write."""
-    connection = connect_sqlite(
+    connection = connect_catalog(
         _database_path(core, config_file, cfg), timeout=10.0
     )
     try:
@@ -2609,8 +2648,7 @@ def completed_track_paths(
     database = _database_path(core, config_file, cfg)
     if not database.exists() or not tracks:
         return set()
-    connection = connect_sqlite(database, timeout=10.0)
-    connection.row_factory = sqlite3.Row
+    connection = connect_catalog(database, timeout=10.0)
     try:
         _ensure_progress_table(connection)
         saved = {

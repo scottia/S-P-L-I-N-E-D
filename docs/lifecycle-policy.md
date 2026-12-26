@@ -112,11 +112,11 @@ The shared contract now has native, bounded, local fail-closed consumers:
 
 - Windows compiles `schema/lifecycle-policy.json` into the executable and
   validates it at [startup](../build/Windows/src/main.rs) using the
-  [Rust loader](../build/Windows/src/lifecycle_policy.rs). Invalid identity,
+  [Rust loader](https://github.com/scottia/S-P-L-I-N-E-D/blob/d4b0192c77f0b8b3d275fe5660e874986d8cea9b/build/Windows/src/lifecycle_policy.rs). Invalid identity,
   runtime scope, ordered IDs, refinement mapping or acceptance shape fails
   before database/provider/catalog work.
 - The [WebGUI image](../build/WEBGui/Dockerfile) packages the same file under
-  `/app/schema/`. Its [Python loader](../build/WEBGui/webgui/lifecycle_policy.py)
+  `/app/schema/`. Its [Python loader](https://github.com/scottia/S-P-L-I-N-E-D/blob/d4b0192c77f0b8b3d275fe5660e874986d8cea9b/build/WEBGui/webgui/lifecycle_policy.py)
   validates the file before `Context`, PostgreSQL, workers or providers are
   initialized and caches the parsed contract for the process.
 - The automated canonical-policy gate validates ordinary lifecycle-policy

@@ -105,20 +105,21 @@ jobs:
   webgui:
     needs: scope
     if: ${{ (github.event_name != 'pull_request' || github.base_ref != 'main' || github.head_ref != 'dev') && needs.scope.outputs.webgui == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:17
         env:
-          POSTGRES_USER: splined_test
+          POSTGRES_USER: splined_v4
           POSTGRES_PASSWORD: splined_ci_only
-          POSTGRES_DB: splined_test
+          POSTGRES_DB: splined_v4
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U splined_test -d splined_test"
+          --health-cmd "pg_isready -U splined_v4 -d splined_v4"
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      SPLINED_TEST_DATABASE_URL: postgresql://splined_test:splined_ci_only@127.0.0.1:5432/splined_test
+      SPLINED_WEB_TOKEN: ci-browser-only
+      SPLINEDEV4_PORT: "8080"
       PYTHONPATH: .:build/WEBGui:build/WEBGui/webgui/backend
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -130,27 +131,29 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
-      - run: pip install -r build/WEBGui/webgui/requirements-test.txt
-      - name: Validate WebGUI without retired writer routines
+      - name: Run WebGUI tests with a disposable PostgreSQL cluster
+        working-directory: build/WEBGui
         run: |
-          for test in build/WEBGui/webgui/tests/test_*.py; do
-            case "$(basename "$test")" in
-              test_splined_compilation_authority_policy.py|test_audio_integrity.py|test_comp_job_scope.py|test_cross_format_cover_overwrite.py) continue ;;
-            esac
-            python -m unittest discover -s build/WEBGui/webgui/tests -p "$(basename "$test")" -v
-          done
+          set -euo pipefail
+          python -m pip install -r requirements-test.txt
+          test -x /usr/lib/postgresql/16/bin/initdb || sudo apt-get install -y postgresql-16
+          export SPLINED_TEST_PG_BIN=/usr/lib/postgresql/16/bin
+          test -x "$SPLINED_TEST_PG_BIN/initdb"
+          python -m unittest discover -s tests -v
       - run: node --check build/WEBGui/webgui/static/app.js && node --check build/WEBGui/webgui/static/operations.js
       - name: Build and start browser container
         run: |
-          docker build --file build/WEBGui/Dockerfile --tag splined-webgui:test .
-          docker run -d --name splined-webgui-test --network host \
-            -e PGHOST=127.0.0.1 -e PGUSER=splined_test -e PGPASSWORD=splined_ci_only \
-            -e PGDATABASE=splined_test -e SPLINED_WEB_TOKEN=ci-browser-only splined-webgui:test
+          set -euo pipefail
+          export MEDIADIR3="$RUNNER_TEMP/webgui-smoke/music"
+          PYTHONPATH=build/WEBGui:build/WEBGui/tests python -c 'from test_clients import fixture, Path, os; fixture(Path(os.environ["MEDIADIR3"]))'
+          docker build --build-arg SOURCE_COMMIT="$VALIDATION_HEAD_SHA" --file build/WEBGui/Dockerfile --tag splined-webgui:test build/WEBGui
+          bash .github/scripts/start_webgui_smoke.sh splined-webgui:test splined-webgui-test
           for attempt in $(seq 1 30); do
             if curl --fail --silent http://127.0.0.1:8080/api/status > /tmp/splined-status.json; then break; fi
             sleep 1
           done
           python -c "import json; value=json.load(open('/tmp/splined-status.json')); assert value['database']=='PostgreSQL' and value['auth_required'] and value['database_ready']"
+          python .github/scripts/smoke_webgui.py
       - if: always()
         run: docker logs splined-webgui-test || true
   windows-advisory:

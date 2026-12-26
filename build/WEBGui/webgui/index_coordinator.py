@@ -405,178 +405,46 @@ def stage_batch(
             )
 
 
-# PostgreSQL can evaluate a cast before the filters in WHERE. Legacy Artist
-# credits in this TEXT column can contain JSON escapes that JSONB rejects.
-LIBRARY_REVIEW_JSON = (
-    "(CASE WHEN entry.cache_type='webgui-library-review' "
-    "THEN entry.payload_json::jsonb END)"
-)
-
-
-def _windows_inventory_difference(raw, inventory: str, root: Path, projection, *, include_saved=False, generation=None):
-    configured = raw.execute(
-        "SELECT 1 FROM catalog_sync_authority WHERE authority='windows' "
-        "AND entity_table IN ('artists','albums') LIMIT 1"
-    ).fetchone() is not None
-    if not configured:
-        return ()
-    if inventory == "catalog_change_manifest" and generation is None:
-        current = raw.execute("SELECT active_generation_id FROM catalog_index_state WHERE singleton=TRUE").fetchone()
-        generation = (current or {}).get("active_generation_id")
-    if generation:
-        observed = sql.SQL(
-            "SELECT a.* FROM catalog_generation_albums a JOIN catalog_generations g "
-            "ON g.generation_id=a.generation_id AND g.owner_token=a.scan_token "
-            "WHERE a.generation_id={generation}"
-        ).format(
-            generation=sql.Literal(generation),
-        )
-    else:
-        observed = sql.SQL("SELECT * FROM {}").format(sql.Identifier(inventory))
-    return raw.execute(
-        sql.SQL(
-            "WITH observed AS ({observed}), owned AS ("
-            " SELECT a.path,a.album_key,a.track_count FROM albums a JOIN catalog_sync_authority authority "
-            " ON authority.entity_table='albums' AND authority.entity_key=a.album_key AND authority.authority='windows' "
-            " WHERE starts_with(a.path,%s)"
-            "), differences(kind,path,signature) AS ("
-            " SELECT 'added', o.album_path,o.inventory_signature FROM observed o "
-            " WHERE NOT EXISTS (SELECT 1 FROM albums WHERE path=o.album_path) "
-            " UNION ALL SELECT 'changed', a.path,'' FROM owned a JOIN observed o ON o.album_path=a.path "
-            " LEFT JOIN catalog_change_manifest baseline ON baseline.album_path=a.path "
-            " WHERE a.track_count<>o.track_count OR "
-            " (baseline.inventory_signature<>o.inventory_signature OR baseline.artwork_signature<>o.artwork_signature) "
-            " UNION ALL SELECT 'removed', a.path,COALESCE(baseline.inventory_signature,'') FROM owned a "
-            " LEFT JOIN catalog_change_manifest baseline ON baseline.album_path=a.path "
-            " WHERE NOT EXISTS (SELECT 1 FROM observed o WHERE o.album_path=a.path) "
-            " AND (%s OR NOT EXISTS (SELECT 1 FROM cache_entries entry "
-            " WHERE entry.cache_key='webgui:library-review:'||a.album_key "
-            f" AND {LIBRARY_REVIEW_JSON}->>'path'=a.path "
-            f" AND {LIBRARY_REVIEW_JSON}->>'saved'='true'))"
-            ") {projection}"
-        ).format(observed=observed, projection=projection),
-        (str(root).rstrip("/\\") + os.sep, include_saved),
-    )
-
-
-def windows_inventory_changes(raw, inventory: str, root: Path, *, generation=None) -> dict[str, Any]:
-    """Summarize outstanding observations without publishing them as Windows catalog records."""
-    rows = _windows_inventory_difference(raw, inventory, root, sql.SQL(
-        ", moves AS ("
-        " SELECT signature FROM differences WHERE signature<>'' GROUP BY signature "
-        " HAVING count(*) FILTER(WHERE kind='added')=1 AND count(*) FILTER(WHERE kind='removed')=1"
-        "), ranked AS ("
-        " SELECT kind,path,count(*) OVER (PARTITION BY kind) AS total,"
-        " row_number() OVER (PARTITION BY kind ORDER BY path) AS position FROM differences"
-        ") SELECT kind,path,total,(SELECT count(*) FROM moves) AS moves FROM ranked WHERE position<=5 ORDER BY kind,path"
-    ), generation=generation)
-    summary = {"windows_added": 0, "windows_changed": 0, "windows_removed": 0,
-               "windows_move_pairs": 0, "windows_examples": []}
-    for row in rows:
-        summary["windows_" + row["kind"]] = int(row["total"])
-        summary["windows_move_pairs"] = int(row["moves"])
-        summary["windows_examples"].append({"kind": row["kind"], "path": row["path"]})
-    return summary
-
-
 def track_membership_changes(raw, observations, parameters=()):
     """Compare Track paths only in Albums that exist on both sides."""
     rows = raw.execute(sql.SQL(
         """
         WITH observed AS ({observations}), retained AS (
-            SELECT a.album_key, o.track_facts, EXISTS (
-                SELECT 1 FROM catalog_sync_authority owner
-                WHERE owner.entity_table='albums' AND owner.entity_key=a.album_key
-                  AND owner.authority='windows'
-            ) AS protected
+            SELECT a.album_key, o.track_facts
             FROM observed o JOIN albums a ON a.path=o.album_path
             WHERE o.track_facts IS NOT NULL
               AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_key=a.album_key)
         ), current_tracks AS (
-            SELECT a.album_key,a.protected,t.path,t.file_size,t.file_mtime_ns
+            SELECT a.album_key,t.path,t.file_size,t.file_mtime_ns
             FROM retained a CROSS JOIN LATERAL jsonb_to_recordset(a.track_facts)
                 AS t(path TEXT, file_size BIGINT, file_mtime_ns BIGINT)
         ), saved_tracks AS (
-            SELECT a.album_key,a.protected,t.path,t.file_size,t.file_mtime_ns
+            SELECT a.album_key,t.path,t.file_size,t.file_mtime_ns
             FROM retained a JOIN tracks t ON t.album_key=a.album_key
         ), candidates AS (
-            SELECT COALESCE(c.protected,s.protected) AS protected,
+            SELECT
                    COALESCE(c.file_size,s.file_size) AS size,
                    COALESCE(c.file_mtime_ns,s.file_mtime_ns) AS mtime,
                    count(c.path) AS added,count(s.path) AS removed
             FROM current_tracks c FULL JOIN saved_tracks s USING (album_key,path)
             WHERE c.path IS NULL OR s.path IS NULL
-            GROUP BY 1,2,3
+            GROUP BY 1,2
         ), pairs AS (
             SELECT *, CASE WHEN size>0 AND mtime>0 AND added=1 AND removed=1
                            THEN 1 ELSE 0 END AS moved
             FROM candidates
         )
-        SELECT protected,sum(added-moved) AS added,sum(moved) AS moved,
-               sum(removed-moved) AS removed FROM pairs GROUP BY protected
+        SELECT sum(added-moved) AS added,sum(moved) AS moved,
+               sum(removed-moved) AS removed FROM pairs
         """
     ).format(observations=observations), parameters)
-    counts = {"local_tracks": {}, "windows_tracks": {}}
-    for row in rows:
-        scope = "windows_tracks" if row["protected"] else "local_tracks"
-        counts[scope] = {kind: int(row[kind]) for kind in ("added", "moved", "removed")}
-    return counts
-
-
-def published_windows_track_membership(raw, generation=None):
-    return track_membership_changes(raw, sql.SQL(
-        """
-        SELECT a.album_path,a.review_payload->'track_membership_observation' AS track_facts
-        FROM catalog_generation_albums a JOIN catalog_generations g
-          ON g.generation_id=a.generation_id AND g.owner_token=a.scan_token
-        WHERE a.generation_id=COALESCE(%s, (
-            SELECT active_generation_id FROM catalog_index_state WHERE singleton=TRUE
-        )) AND a.disposition='protected' AND a.review_payload ? 'track_membership_observation'
-        """
-    ), (generation,))["windows_tracks"]
-
+    row = rows.fetchone()
+    return {"local_tracks": {kind: int(row[kind] or 0) for kind in ("added", "moved", "removed")}}
 
 def membership_summary(summary: Mapping[str, Any]) -> dict[str, int]:
-    local_moves = int(summary.get("moved", 0))
-    windows_added = int(summary.get("windows_added", 0))
-    # A local move can reuse an added path already counted in the Windows list.
-    windows_added -= min(local_moves, windows_added)
-    windows_moves = min(int(summary.get("windows_move_pairs", 0)), windows_added)
-    totals = {
-        "added": int(summary.get("added", 0)) + windows_added - windows_moves,
-        "moved": local_moves + windows_moves,
-        "removed": int(summary.get("removed", 0)) + int(summary.get("windows_removed", 0)) - windows_moves,
-    }
-    for scope in ("local_tracks", "windows_tracks"):
-        tracks = summary.get(scope, {})
-        for kind in totals:
-            totals[kind] += int(tracks.get(kind, 0))
-    return totals
-
-
-def windows_inventory_paths(raw, root: Path) -> dict[str, set[str]]:
-    paths: dict[str, set[str]] = {"added": set(), "changed": set(), "removed": set()}
-    for row in _windows_inventory_difference(
-        raw, "catalog_change_manifest", root, sql.SQL("SELECT kind,path FROM differences"), include_saved=True,
-    ):
-        paths[row["kind"]].add(str(row["path"]))
-    return paths
-
-
-def accept_windows_inventory(raw, paths):
-    if paths:
-        raw.execute(
-            "UPDATE catalog_change_manifest baseline SET inventory_signature=observed.inventory_signature,"
-            " artwork_signature=observed.artwork_signature,tag_signature=observed.tag_signature,"
-            " track_count=observed.track_count,total_size=observed.total_size,newest_mtime_ns=observed.newest_mtime_ns,"
-            " last_seen_generation=observed.generation_id,updated_at=now() "
-            " FROM catalog_generation_albums observed JOIN catalog_index_state state "
-            " ON state.active_generation_id=observed.generation_id JOIN catalog_generations g "
-            " ON g.generation_id=observed.generation_id AND g.owner_token=observed.scan_token "
-            " WHERE observed.album_path=baseline.album_path AND observed.album_path=ANY(%s)",
-            (sorted(paths),),
-        )
-
+    tracks = summary.get("local_tracks", {})
+    return {kind: int(summary.get(kind, 0)) + int(tracks.get(kind, 0))
+            for kind in ("added", "moved", "removed")}
 
 def update_change_summary(database, summary: Mapping[str, Any]):
     with closing(database.connect()) as db, db:

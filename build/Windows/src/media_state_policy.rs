@@ -1,20 +1,12 @@
-//! Shared Artist and Album file-list state classification.
-//!
-//! Standalone and SQLite-only installations load the local
-//! `media-state-classification.json`. A PostgreSQL configuration does not
-//! supersede that local authority until Windows has successfully authorized
-//! the connection and validated its policy snapshot. The validated PostgreSQL
-//! policy then activates in memory without reading or writing a local mirror.
+//! Windows artist and album presentation rules for this installation.
 
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{LazyLock, RwLock};
 
-const DEFAULT_POLICY: &str = include_str!("../../../schema/media-state-classification.json");
-pub const POLICY_ENV: &str = "SPLINED_MEDIA_STATE_POLICY";
+const DEFAULT_POLICY: &str = include_str!("../defaults/media-state-classification.json");
 pub const POLICY_FILENAME: &str = "media-state-classification.json";
 const CURRENT_POLICY_ID: &str = "splined-media-state-v2";
 const LEGACY_POLICY_ID: &str = "splined-media-state-v1";
@@ -52,12 +44,6 @@ pub struct DatabaseMonitorPresentation {
     pub description: String,
     pub color_name: String,
     pub color: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PostgresPolicySnapshot {
-    pub policy_json: String,
-    pub revision: i64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -125,7 +111,7 @@ static EMBEDDED_POLICY: LazyLock<MediaStatePolicy> = LazyLock::new(|| {
     parse_policy(DEFAULT_POLICY).expect("repository media-state policy seed must be valid")
 });
 static POLICY_GENERATION: AtomicU64 = AtomicU64::new(0);
-static ACTIVE_POSTGRES_REVISION: AtomicI64 = AtomicI64::new(0);
+static ACTIVE_REVISION: AtomicI64 = AtomicI64::new(0);
 
 pub fn policy() -> MediaStatePolicy {
     POLICY.read().expect("media-state policy lock").clone()
@@ -257,7 +243,7 @@ pub fn save_policy(path: &Path, text: &str) -> Result<(), String> {
         parse_policy(&value).map(|_| ())
     })?;
     set_policy(parsed)?;
-    ACTIVE_POSTGRES_REVISION.store(0, Ordering::SeqCst);
+    ACTIVE_REVISION.store(0, Ordering::SeqCst);
     Ok(())
 }
 
@@ -269,71 +255,12 @@ pub fn activate_policy(text: &str) -> Result<(), String> {
 
 pub fn activate_policy_revision(text: &str, revision: i64) -> Result<(), String> {
     activate_policy(text)?;
-    ACTIVE_POSTGRES_REVISION.store(revision.max(0), Ordering::SeqCst);
+    ACTIVE_REVISION.store(revision.max(0), Ordering::SeqCst);
     Ok(())
 }
 
 pub fn active_revision() -> i64 {
-    ACTIVE_POSTGRES_REVISION.load(Ordering::SeqCst)
-}
-
-pub fn postgres_authority_configured(config: &crate::config::Config) -> bool {
-    config.scan.postgres_coordination
-}
-
-pub async fn fetch_postgres_policy(pool: &PgPool) -> Result<PostgresPolicySnapshot, String> {
-    let row = sqlx::query(
-        "SELECT policy::text AS policy_json,revision FROM media_state_classification_policy WHERE singleton=TRUE",
-    )
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("PostgreSQL media-state policy is unavailable: {error}"))?
-    .ok_or_else(|| "PostgreSQL media-state policy has not been initialized by WebGUI.".to_string())?;
-    let raw = row
-        .try_get::<String, _>("policy_json")
-        .map_err(|error| format!("PostgreSQL media-state policy is unreadable: {error}"))?;
-    let parsed = parse_policy(&raw)?;
-    let canonical = serde_json::to_string_pretty(&parsed)
-        .map_err(|error| format!("PostgreSQL media-state policy cannot be serialized: {error}"))?
-        + "\n";
-    parse_policy(&canonical)?;
-    Ok(PostgresPolicySnapshot {
-        policy_json: canonical,
-        revision: row.try_get::<i64, _>("revision").map_err(|error| {
-            format!("PostgreSQL media-state policy revision is unreadable: {error}")
-        })?,
-    })
-}
-
-pub async fn save_postgres_policy(
-    pool: &PgPool,
-    text: &str,
-) -> Result<PostgresPolicySnapshot, String> {
-    let parsed = parse_policy(text)?;
-    let canonical_input = serde_json::to_string(&parsed)
-        .map_err(|error| format!("Unable to serialize media-state policy: {error}"))?;
-    let row = sqlx::query(
-        "INSERT INTO media_state_classification_policy(singleton,policy,revision,updated_by) VALUES(TRUE,$1::jsonb,1,'windows-settings') ON CONFLICT(singleton) DO UPDATE SET policy=excluded.policy,revision=media_state_classification_policy.revision+1,updated_at=now(),updated_by=excluded.updated_by RETURNING policy::text AS policy_json,revision",
-    )
-    .bind(canonical_input)
-    .fetch_one(pool)
-    .await
-    .map_err(|error| format!("Unable to save PostgreSQL media-state policy: {error}"))?;
-    let raw = row
-        .try_get::<String, _>("policy_json")
-        .map_err(|error| format!("Saved PostgreSQL media-state policy is unreadable: {error}"))?;
-    let value = serde_json::from_str::<serde_json::Value>(&raw)
-        .map_err(|error| format!("Saved PostgreSQL media-state policy JSON is invalid: {error}"))?;
-    let canonical = serde_json::to_string_pretty(&value)
-        .map_err(|error| format!("Saved PostgreSQL policy cannot be serialized: {error}"))?
-        + "\n";
-    parse_policy(&canonical)?;
-    Ok(PostgresPolicySnapshot {
-        policy_json: canonical,
-        revision: row
-            .try_get::<i64, _>("revision")
-            .map_err(|error| format!("Saved PostgreSQL policy revision is unreadable: {error}"))?,
-    })
+    ACTIVE_REVISION.load(Ordering::SeqCst)
 }
 
 pub fn policy_path(config: &crate::config::Config) -> Result<PathBuf, String> {
@@ -358,24 +285,8 @@ pub fn ensure_policy(config: &crate::config::Config) -> Result<PathBuf, String> 
             )
         })?;
         let parsed = parse_policy(&text)?;
-        let stored_id = serde_json::from_str::<serde_json::Value>(&text)
-            .ok()
-            .and_then(|value| {
-                value
-                    .get("policy_id")
-                    .and_then(|id| id.as_str())
-                    .map(str::to_string)
-            });
-        if stored_id.as_deref() == Some(LEGACY_POLICY_ID) {
-            save_policy(
-                &path,
-                &serde_json::to_string_pretty(&parsed)
-                    .map_err(|error| format!("Unable to migrate media-state policy: {error}"))?,
-            )?;
-            return Ok(path);
-        }
         set_policy(parsed)?;
-        ACTIVE_POSTGRES_REVISION.store(0, Ordering::SeqCst);
+        ACTIVE_REVISION.store(0, Ordering::SeqCst);
         return Ok(path);
     }
     save_policy(&path, &policy_json())?;
@@ -435,9 +346,6 @@ fn load_policy() -> MediaStatePolicy {
 
 fn policy_candidates() -> Vec<PathBuf> {
     let mut result = Vec::new();
-    if let Some(path) = std::env::var_os(POLICY_ENV).filter(|value| !value.is_empty()) {
-        result.push(PathBuf::from(path));
-    }
     if let Ok(config) = crate::config::load_config()
         && let Ok(path) = policy_path(&config)
     {
@@ -447,24 +355,8 @@ fn policy_candidates() -> Vec<PathBuf> {
 }
 
 fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
-    let mut raw = serde_json::from_str::<serde_json::Value>(text)
+    let raw = serde_json::from_str::<serde_json::Value>(text)
         .map_err(|error| format!("invalid media-state policy JSON: {error}"))?;
-    let seed: serde_json::Value = serde_json::from_str(DEFAULT_POLICY)
-        .map_err(|error| format!("invalid repository media-state policy: {error}"))?;
-    let id = raw["policy_id"].as_str();
-    if id == Some(LEGACY_POLICY_ID)
-        || (id == Some(CURRENT_POLICY_ID)
-            && raw.get("override_presentation").is_some()
-            && raw["album"].get("card_frames").is_none())
-    {
-        raw["policy_id"] = seed["policy_id"].clone();
-        raw["artist"] = seed["artist"].clone();
-        raw["album"] = seed["album"].clone();
-        raw.as_object_mut().unwrap().remove("override_presentation");
-        if let Some(statuses) = raw["ui_status_colors"].as_object_mut() {
-            statuses.remove("unprocessed");
-        }
-    }
     if raw.get("override_presentation").is_some() {
         return Err("Album frame policy belongs in album.card_frames".to_string());
     }
@@ -510,7 +402,7 @@ fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
             ));
         }
     }
-    for backend in ["current", "sqlite", "postgres"] {
+    for backend in ["current", "sqlite"] {
         if value
             .database_monitor
             .backends
@@ -562,7 +454,7 @@ fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
             "albums_remaining",
             "missing_artist_art",
             "embedding_issues",
-            "all_albums_complete_or_overridden",
+            "all_albums_complete",
         ],
     )?;
     validate_condition_inventory(
@@ -573,7 +465,6 @@ fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
             .iter()
             .map(|rule| rule.condition.as_str()),
         [
-            "opposing_override",
             "incomplete_tracks",
             "missing_art",
             "embedding_issues",
@@ -589,7 +480,6 @@ fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
             .iter()
             .map(|rule| rule.condition.as_str()),
         [
-            "opposing_override",
             "incomplete_tracks",
             "missing_art",
             "embedding_issues",
@@ -726,8 +616,7 @@ mod tests {
             vec!["missing_artist_art"],
             vec!["embedding_issues"],
             vec!["albums_remaining"],
-            vec!["opposing_override"],
-            vec!["all_albums_complete_or_overridden"],
+            vec!["all_albums_complete"],
             vec![],
         ] {
             let state = classify_artist(&conditions);
@@ -768,9 +657,6 @@ mod tests {
         let local = database_monitor_presentation("current", "current");
         assert_eq!(local.text, "Current");
         assert_eq!(local.color_name, "green");
-        let broken = database_monitor_presentation("postgres", "broken");
-        assert_eq!(broken.text, "Postgres");
-        assert_eq!(broken.color_name, "red");
         assert_eq!(database_monitor_poll_seconds(), 180);
     }
 
@@ -798,32 +684,16 @@ mod tests {
     }
 
     #[test]
-    fn setup_migrates_the_shipped_v1_classification_without_white_names() {
+    fn setup_rejects_an_unrecognized_policy_without_overwriting_it() {
         let temp = TempDir::new().unwrap();
         let path = temp.path().join(POLICY_FILENAME);
         let legacy = DEFAULT_POLICY.replace(CURRENT_POLICY_ID, LEGACY_POLICY_ID);
-        std::fs::write(&path, legacy).unwrap();
+        std::fs::write(&path, &legacy).unwrap();
         let mut config = crate::config::Config::default();
         config.credentials.credential_dir = temp.path().to_string_lossy().into_owned();
 
-        assert_eq!(ensure_policy(&config).unwrap(), path);
-        let migrated = std::fs::read_to_string(path).unwrap();
-        assert!(migrated.contains(CURRENT_POLICY_ID));
-        assert!(!migrated.contains("\"color\": \"white\""));
+        assert!(ensure_policy(&config).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), legacy);
     }
 
-    #[test]
-    fn postgres_authority_requires_explicit_coordination_in_either_sqlite_mode() {
-        let mut config = crate::config::Config::default();
-        assert!(!postgres_authority_configured(&config));
-
-        config.scan.sqlite_shared = true;
-        assert!(!postgres_authority_configured(&config));
-
-        config.scan.postgres_coordination = true;
-        assert!(postgres_authority_configured(&config));
-
-        config.scan.sqlite_shared = false;
-        assert!(postgres_authority_configured(&config));
-    }
 }

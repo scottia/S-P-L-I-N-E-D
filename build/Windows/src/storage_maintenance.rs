@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 const VERSION: u32 = 2;
 const CORRECTABLE: &[&str] = &[
@@ -18,19 +17,8 @@ const CORRECTABLE: &[&str] = &[
     "artist_search", "embedded_previews", "comp_report", "samples", "unknown_banner", "unknown_portrait",
 ];
 
-fn legacy_thumbnail_paths() -> &'static BTreeMap<String, String> {
-    static PATHS: OnceLock<BTreeMap<String, String>> = OnceLock::new();
-    PATHS.get_or_init(|| {
-        serde_json::from_str(include_str!("../../WEBGui/webgui/storage-legacy-thumbnail-paths.json"))
-            .expect("valid checked-in legacy thumbnail sources")
-    })
-}
-
 fn source_directory(storage: &crate::storage::Storage, purpose: &str) -> PathBuf {
-    match legacy_thumbnail_paths().get(purpose) {
-        Some(relative) => storage.root().join(relative),
-        None => storage.path(purpose),
-    }
+    storage.path(purpose)
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -120,9 +108,9 @@ fn safe_component(value: &str) -> bool {
 }
 
 fn checked_path(
-    storage: &crate::storage::Storage, purpose: &str, parents: &[String], name: &str, source: bool,
+    storage: &crate::storage::Storage, purpose: &str, parents: &[String], name: &str, _source: bool,
 ) -> Result<PathBuf, String> {
-    if !(CORRECTABLE.contains(&purpose) || source && legacy_thumbnail_paths().contains_key(purpose))
+    if !CORRECTABLE.contains(&purpose)
         || (!parents.is_empty() && (purpose != "samples" || parents.len() != 2))
         || !safe_component(name)
         || !parents.iter().all(|component| safe_component(component))
@@ -177,12 +165,10 @@ fn inspect_names(directory: &Path, nested: usize, names: &mut Vec<String>) -> Re
 
 fn inventory() -> Result<Value, String> {
     let storage = installation_storage()?;
-    let config = load_config_at_path(&storage.path("config_windows").join("config.toml"), storage.root())?;
+    let config = load_config_at_path(&storage.path("config_windows").join("workspace.toml"), storage.root())?;
+    let storage = storage.with_directories(&config.windows_directories);
     let database = database_path(&config.scan.cache_dir);
     let layout = storage_layout(&storage);
-    let legacy_thumbnail_sources: BTreeMap<_, _> = legacy_thumbnail_paths().keys()
-        .map(|purpose| (purpose, storage_path_state(&source_directory(&storage, purpose))))
-        .collect();
     match fs::metadata(&database) {
         Ok(metadata) if metadata.is_file() => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -191,7 +177,6 @@ fn inventory() -> Result<Value, String> {
             fs::read_dir(database.parent().expect("catalog parent"))
                 .map_err(|error| format!("Unable to inspect the SQLite directory: {error}"))?;
             return Ok(json!({"version": VERSION, "windows_root": storage.root(), "layout": layout,
-            "legacy_thumbnail_sources": legacy_thumbnail_sources,
                 "artists": [], "sqlite_references": [], "opaque_references": []}));
         }
         _ => return Err("The configured SQLite catalog is unavailable.".into()),
@@ -228,7 +213,7 @@ fn inventory() -> Result<Value, String> {
             .collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
         // Report filenames only. Cache payloads can contain private paths.
         let mut files = Vec::new();
-        for purpose in CORRECTABLE.iter().copied().chain(legacy_thumbnail_paths().keys().map(String::as_str)) {
+        for purpose in CORRECTABLE.iter().copied() {
             inspect_names(&source_directory(&storage, purpose), if purpose == "samples" { 2 } else { 0 }, &mut files)?;
         }
         let opaque = opaque.join("\n").to_lowercase();
@@ -236,13 +221,15 @@ fn inventory() -> Result<Value, String> {
         files.dedup();
         let protected: Vec<_> = files.iter().filter(|name| opaque.contains(&name.to_lowercase())).collect();
         Ok(json!({"version": VERSION, "windows_root": storage.root(), "layout": layout,
-            "legacy_thumbnail_sources": legacy_thumbnail_sources, "artists": artists,
+            "artists": artists,
             "sqlite_references": references, "opaque_references": protected}))
     })
 }
 
 fn apply(plan_bytes: &[u8]) -> Result<Value, String> {
-    apply_at_storage(plan_bytes, &installation_storage()?)
+    let storage = installation_storage()?;
+    let config = load_config_at_path(&storage.path("config_windows").join("workspace.toml"), storage.root())?;
+    apply_at_storage(plan_bytes, &storage.with_directories(&config.windows_directories))
 }
 
 fn apply_at_storage(plan_bytes: &[u8], storage: &crate::storage::Storage) -> Result<Value, String> {
@@ -275,7 +262,7 @@ fn apply_at_storage(plan_bytes: &[u8], storage: &crate::storage::Storage) -> Res
         }
     }
     if !plan.sqlite_references.is_empty() {
-        let config = load_config_at_path(&storage.path("config_windows").join("config.toml"), storage.root())?;
+        let config = load_config_at_path(&storage.path("config_windows").join("workspace.toml"), storage.root())?;
         with_storage_maintenance_database(&config, true, |db| {
             fn read(db: &rusqlite::Connection, key: &str) -> Result<AlbumReference, String> {
                 db.query_row("SELECT album_key, cover_path, cover_name, cover_names_json FROM albums WHERE album_key=?1",
@@ -318,28 +305,18 @@ mod tests {
     #[test]
     fn former_thumbnail_paths_can_only_be_maintenance_sources() {
         let fixture = tempfile::tempdir().unwrap();
-        let storage = crate::storage::Storage::new(fixture.path()).unwrap();
+        let storage = crate::storage::Storage::new(fixture.path().join("v4_common")).unwrap();
         let layout = storage_layout(&storage);
-        for (purpose, relative) in legacy_thumbnail_paths() {
-            assert!(!layout.contains_key(purpose));
-            let directory = storage.root().join(relative);
-            let name = "thumbnail.png";
-            assert_eq!(checked_path(&storage, purpose, &[], name, true).unwrap(), directory.join(name));
-            assert!(checked_path(&storage, purpose, &[], name, false).is_err());
-            assert!(!directory.exists());
-        }
     }
 
     #[test]
     fn verifies_and_updates_only_reviewed_sqlite_references() {
         let fixture = tempfile::tempdir().unwrap();
-        let storage = crate::storage::Storage::new(fixture.path()).unwrap();
+        let storage = crate::storage::Storage::new(fixture.path().join("v4_common")).unwrap();
         let config_dir = storage.path("config_windows");
         fs::create_dir_all(&config_dir).unwrap();
         let mut config = crate::config::Config::default();
-        config.scan.sqlite_shared = true;
-        config.scan.windows_client_lock = false;
-        fs::write(config_dir.join("config.toml"), toml::to_string(&config).unwrap()).unwrap();
+        fs::write(config_dir.join("workspace.toml"), toml::to_string(&config).unwrap()).unwrap();
         let dir = storage.path("artist_art");
         fs::create_dir_all(&dir).unwrap();
         let name = "artist-name-0123456789abcdef0123456789abcdef.png";

@@ -9,10 +9,10 @@ import re
 import secrets
 from contextlib import closing
 
-from webgui.database import Database
+from webgui.workspace_database import Database
 
 _USERNAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$")
-_ALGORITHM = "scrypt-n16384-r8-p1-v1"
+_ALGORITHM = "scrypt-n32768-r8-p3-v1"
 _DUMMY_SALT = b"SPLINED browser authentication"
 
 
@@ -20,9 +20,9 @@ def _password_hash(password: str, salt: bytes) -> bytes:
     return hashlib.scrypt(
         password.encode("utf-8"),
         salt=salt,
-        n=16384,
+        n=32768,
         r=8,
-        p=1,
+        p=3,
         dklen=32,
         maxmem=64 * 1024 * 1024,
     )
@@ -71,10 +71,12 @@ class AdminAuth:
     ) -> str:
         username = self.validate_username(username)
         password = self.validate_password(password)
-        if not hmac.compare_digest(password, confirmation):
+        if not hmac.compare_digest(password.encode(), confirmation.encode()):
             raise ValueError("Password confirmation does not match")
-        if not deployment_token or not hmac.compare_digest(supplied_token, deployment_token):
+        if not deployment_token or not hmac.compare_digest(supplied_token.encode(), deployment_token.encode()):
             raise PermissionError("The WebGUI setup token is incorrect")
+        if password == deployment_token:
+            raise ValueError("Choose a password different from the setup token")
         salt = secrets.token_bytes(24)
         digest = _password_hash(password, salt)
         with closing(self.database.connect()) as db, db:
@@ -129,10 +131,12 @@ class AdminAuth:
         """Replace only the WebGUI password hash after token authorization."""
         username = self.validate_username(username)
         password = self.validate_password(password)
-        if not hmac.compare_digest(password, confirmation):
+        if not hmac.compare_digest(password.encode(), confirmation.encode()):
             raise ValueError("Password confirmation does not match")
-        if not deployment_token or not hmac.compare_digest(supplied_token, deployment_token):
+        if not deployment_token or not hmac.compare_digest(supplied_token.encode(), deployment_token.encode()):
             raise PermissionError("The WebGUI recovery token is incorrect")
+        if password == deployment_token:
+            raise ValueError("Choose a password different from the setup token")
         salt = secrets.token_bytes(24)
         digest = _password_hash(password, salt)
         key = username.casefold()

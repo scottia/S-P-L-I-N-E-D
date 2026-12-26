@@ -59,14 +59,15 @@ class AudioIntegritySourceContract(unittest.TestCase):
         self.assertNotIn("  audio-integrity-webgui:", pr)
         self.assertNotIn("  audio-integrity-windows:", pr)
         self.assertNotIn("real artwork writer", pr)
-        self.assertIn("Validate WebGUI without retired writer routines", pr)
+        self.assertIn("python -m unittest discover -s tests -v", pr)
         for test in (
             "test_splined_compilation_authority_policy.py",
             "test_audio_integrity.py",
             "test_comp_job_scope.py",
             "test_cross_format_cover_overwrite.py",
         ):
-            self.assertIn(test, pr)
+            self.assertNotIn(test, pr)
+            self.assertFalse((ROOT / "build/WEBGui/tests" / test).exists())
 
 
 if __name__ == "__main__":

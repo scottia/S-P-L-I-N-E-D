@@ -2034,7 +2034,7 @@ mod tests {
     async fn companion_caches_validated_cover_art_once() {
         let server = MockNavidrome::start();
         let cache = tempfile::tempdir().unwrap();
-        let storage = crate::storage::Storage::new(cache.path()).unwrap();
+        let storage = crate::storage::Storage::new(cache.path().join("v4_common")).unwrap();
         let restart = || NavidromeCompanion::new(server.credential()).unwrap()
             .with_shared_storage(Some(storage.clone()));
         let companion = restart();
@@ -2121,10 +2121,6 @@ with patch("webgui.catalog.requests.get", side_effect=download) as request:
             assert_eq!(request_count(), 1);
             assert_eq!(fs::read_dir(storage.path("navidrome")).unwrap().count(), 2);
         }
-        let retired: std::collections::HashMap<String, String> = serde_json::from_str(include_str!(
-            "../../../WEBGui/webgui/storage-legacy-thumbnail-paths.json"
-        )).unwrap();
-        assert!(retired.values().all(|path| !storage.root().join(path).exists()));
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 use super::*;
 use crate::media_database::{
-    CompilationArtworkApplication, claim_shared_database, database_path, media_snapshot,
+    CompilationArtworkApplication, database_path, media_snapshot,
     media_snapshot_incremental, record_album_outcome, record_compilation_artwork_application,
     save_album_category_override,
 };
@@ -108,9 +108,6 @@ impl Fixture {
         config.library.curated_compilations_path =
             music.path().join("Various Artists").display().to_string();
         config.scan.cache_dir = database.path().display().to_string();
-        config.scan.sqlite_shared = shared;
-        config.scan.windows_client_lock = false;
-        config.scan.postgres_coordination = false;
         config.scan.scan_mode_timeout.0 = 0.0;
         config.mode = crate::config::Mode::Write;
         let snapshot = media_snapshot(&config, true).unwrap();
@@ -214,7 +211,6 @@ impl Fixture {
                 outcome: "embedded-existing",
                 total_tracks: 2,
                 completed_tracks: index + 1,
-                publish_coordination: false,
             },
         )
         .unwrap();
@@ -320,22 +316,6 @@ fn windows_catalog_publication_rejects_same_generation_album_and_comp_writes() {
     same_generation_race(&Fixture::new(true, None));
 }
 
-#[test]
-fn windows_catalog_preparation_releases_the_optional_shared_client_lock() {
-    let mut fixture = Fixture::new(true, None);
-    fixture.config.scan.windows_client_lock = true;
-    fixture.state.lock().unwrap().config.scan.windows_client_lock = true;
-    fixture.commit_album(0);
-    let (preparing, hook) = Gate::new(Stage::Preparing);
-    let worker = fixture.run(&fixture.ordinary[0], hook);
-    preparing.wait();
-    let peer_guard = claim_shared_database(&database_path(&fixture.config.scan.cache_dir))
-        .expect("projection must not hold the shared client lock");
-    assert!(fixture.state.try_lock().is_ok());
-    drop(peer_guard);
-    preparing.proceed();
-    worker.join().unwrap().unwrap();
-}
 
 #[test]
 fn windows_catalog_preparation_rejects_a_snapshot_without_pinned_artist_inventory() {

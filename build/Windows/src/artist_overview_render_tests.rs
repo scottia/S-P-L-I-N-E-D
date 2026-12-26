@@ -227,6 +227,7 @@ fn wait_for(events: &mpsc::Receiver<GuiEvent>, mut ready: impl FnMut() -> bool) 
 
 #[test]
 fn windows_artist_banner_samples_the_viewport_at_its_monitor_dpi() {
+        if !in_gui_fixture_process("windows_artist_banner_samples_the_viewport_at_its_monitor_dpi") { return; }
     use slint::platform::WindowEvent;
 
     let fixture = tempfile::tempdir().unwrap();
@@ -332,11 +333,10 @@ fn wait_for_local_artist_thumbnail(ui: &AppWindow, events: &mpsc::Receiver<GuiEv
 }
 
 fn fixture_config(root: &Path) -> (Config, splined_core::storage::Storage) {
-    let storage = splined_core::storage::Storage::new(root.join("v2_common")).unwrap();
+    let storage = splined_core::storage::Storage::new(root.join("v4_common")).unwrap();
     let mut config = Config::default();
     config.apply_storage(&storage);
     config.library.music_library = root.join("music").to_string_lossy().into_owned();
-    config.scan.sqlite_shared = true;
     (config, storage)
 }
 
@@ -361,13 +361,17 @@ fn windows_startup_window_centers_in_the_launch_monitor_work_area() {
 }
 
 fn in_gui_fixture_process(test: &str) -> bool {
+    isolated_gui_fixture(&format!("artist_overview_render_tests::{test}"))
+}
+
+pub(super) fn isolated_gui_fixture(test: &str) -> bool {
     // Each GUI fixture needs its own Slint platform instance.
     const CHILD: &str = "SPLINED_NATIVE_GUI_FIXTURE";
     if std::env::var(CHILD).is_ok_and(|name| name == test) {
         return true;
     }
     let result = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &format!("artist_overview_render_tests::{test}"), "--test-threads=1"])
+        .args(["--exact", test, "--test-threads=1"])
         .env(CHILD, test)
         .env_remove(splined_core::storage::ROOT_ENV)
         .output()
@@ -378,9 +382,9 @@ fn in_gui_fixture_process(test: &str) -> bool {
 }
 
 #[test]
-fn windows_setup_keeps_library_and_shared_sqlite_controls_available_after_portable_settings() {
+fn windows_setup_keeps_library_and_local_sqlite_controls_available_after_portable_settings() {
     if !in_gui_fixture_process(
-        "windows_setup_keeps_library_and_shared_sqlite_controls_available_after_portable_settings",
+        "windows_setup_keeps_library_and_local_sqlite_controls_available_after_portable_settings",
     ) {
         return;
     }
@@ -391,7 +395,7 @@ fn windows_setup_keeps_library_and_shared_sqlite_controls_available_after_portab
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(TestPlatform(window.clone(), sender))).unwrap();
     let fixture = tempfile::tempdir().unwrap();
-    let storage = splined_core::storage::Storage::new(fixture.path().join("v2_common")).unwrap();
+    let storage = splined_core::storage::Storage::new(fixture.path().join("v4_common")).unwrap();
     let mut draft = Config::default();
     draft.library.music_library.clear();
     draft.apply_storage(&storage);
@@ -414,21 +418,26 @@ fn windows_setup_keeps_library_and_shared_sqlite_controls_available_after_portab
     assert_eq!(Path::new(ui.get_setup_loaded_archive_path().as_str()), archive);
     assert_eq!(Path::new(ui.get_settings_log_dir().as_str()), logs);
 
-    ui.set_setup_database_network_path(true);
+    ui.set_settings_database_dir(r"\\server\media\v4_common\_db\sqlite".into());
+    assert!(!ui.get_setup_ready());
     assert!(ui.get_settings_music_library().is_empty());
-    assert!(!ui.get_settings_sqlite_shared());
+    ui.invoke_use_launch_database();
+    assert_eq!(
+        Path::new(ui.get_settings_database_dir().as_str()),
+        splined_core::portable::state_root().unwrap().join("v4_common/_db/sqlite"),
+    );
 
-    let browsed_music = Rc::new(Cell::new(false));
-    let clicked_music = Rc::clone(&browsed_music);
+    let browsed = Rc::new(RefCell::new(std::collections::HashSet::new()));
+    let clicked = Rc::clone(&browsed);
     ui.on_browse_setting_directory(move |target| {
-        if target == "music" {
-            clicked_music.set(true);
-        }
+        clicked.borrow_mut().insert(target.to_string());
     });
-    window.set_size(PhysicalSize::new(1600, 1620));
+    // Fit the entire scrollable Setup form, including the last two folder fields.
+    const HEIGHT: u32 = 2400;
+    window.set_size(PhysicalSize::new(1600, HEIGHT));
     ui.show().unwrap();
     window.draw_if_needed(|renderer| {
-        renderer.render(&mut vec![Rgb8Pixel::default(); 1600 * 1620], 1600);
+        renderer.render(&mut vec![Rgb8Pixel::default(); 1600 * HEIGHT as usize], 1600);
     });
     let click = |x: f32, y: f32| {
         let position = LogicalPosition::new(x, y);
@@ -441,18 +450,18 @@ fn windows_setup_keeps_library_and_shared_sqlite_controls_available_after_portab
         });
     };
 
-    for y in (365..650).step_by(10) {
+    for y in (365..HEIGHT).step_by(10) {
         click(1438.0, y as f32);
-        if browsed_music.get() { break; }
+        if browsed.borrow().contains("credentials") { break; }
     }
-    assert!(browsed_music.get(), "Music Library Browse is unreachable");
-    for y in (940..1500).step_by(10) {
-        click(65.0, y as f32);
-        if ui.get_settings_sqlite_shared() { break; }
+    for target in ["music", "database", "artist-art", "temporary", "logs", "credentials"] {
+        assert!(browsed.borrow().contains(target), "{target} Browse is unreachable. Reached {:?}", browsed.borrow());
     }
-    assert!(ui.get_settings_sqlite_shared(), "Shared SQLite is unreachable with the Music Library blank");
     assert!(ui.get_settings_music_library().is_empty());
-    assert!(!storage.path("sqlite").join("splined.db").exists());
+    assert!(!storage.path("sqlite").join("workspace-v4.sqlite").exists());
+    ui.set_settings_configuration_dir(storage.root().to_string_lossy().as_ref().into());
+    ui.set_settings_music_library(fixture.path().to_string_lossy().as_ref().into());
+    assert!(ui.get_setup_ready(), "A mapped root must not block saving a Windows-only catalog");
 }
 
 #[test]
@@ -468,21 +477,18 @@ fn windows_setup_browsing_existing_configuration_populates_saved_paths_and_sqlit
     let ui = AppWindow::new().unwrap();
     ui.set_setup_required(true);
     let fixture = tempfile::tempdir().unwrap();
-    let storage = splined_core::storage::Storage::new(fixture.path().join("v2_common")).unwrap();
+    let storage = splined_core::storage::Storage::new(fixture.path().join("v4_common")).unwrap();
     let music = fixture.path().join("Music");
     fs::create_dir_all(&music).unwrap();
     let logs = fixture.path().join("Custom Logs");
     let mut config = Config::default();
     config.library.music_library = splined_core::portable::display_path(&music);
     config.windows_directories.logs = splined_core::portable::display_path(&logs);
-    config.scan.sqlite_shared = true;
-    config.scan.windows_client_lock = false;
-    config.scan.postgres_coordination = false;
     config.apply_storage(&storage);
 
     let config_directory = storage.path("config_windows");
     fs::create_dir_all(&config_directory).unwrap();
-    let config_path = config_directory.join("config.toml");
+    let config_path = config_directory.join("workspace.toml");
     let original = toml::to_string_pretty(&config).unwrap();
     fs::write(&config_path, &original).unwrap();
 
@@ -496,46 +502,44 @@ fn windows_setup_browsing_existing_configuration_populates_saved_paths_and_sqlit
     assert_eq!(Path::new(ui.get_settings_music_library().as_str()), music);
     assert_eq!(Path::new(ui.get_settings_log_dir().as_str()), logs);
     assert_eq!(Path::new(ui.get_settings_database_dir().as_str()), storage.path("sqlite"));
-    assert!(ui.get_settings_sqlite_shared());
-    assert!(!ui.get_settings_windows_client_lock());
-    assert_eq!(ui.get_setup_postgres_choice(), "no");
-    assert!(draft.lock().unwrap().scan.sqlite_shared);
 
     let new_logs = fixture.path().join("New Logs");
     ui.set_settings_log_dir(new_logs.to_string_lossy().into_owned().into());
     let mut edited = draft.lock().unwrap().clone();
     apply_settings_ui(&ui, &mut edited, &storage).unwrap();
     assert_eq!(Path::new(&edited.scan.log_dir), new_logs);
-    assert!(edited.scan.sqlite_shared);
+
+    let local = fixture.path().join("Launch folder/v4_common/_db/sqlite");
+    let scratch = fixture.path().join("Scratch");
+    let credentials = fixture.path().join("Credentials");
+    ui.set_settings_database_dir(local.to_string_lossy().into_owned().into());
+    ui.set_settings_temporary_cache_dir(scratch.to_string_lossy().into_owned().into());
+    ui.set_settings_credential_dir(credentials.to_string_lossy().into_owned().into());
+    let other = splined_core::storage::Storage::new(fixture.path().join("Share/v4_common")).unwrap();
+    ui.invoke_setup_storage_edited("partial".into(), false);
+    ui.invoke_setup_storage_edited(other.root().to_string_lossy().into_owned().into(), true);
+    assert_eq!(Path::new(ui.get_settings_shared_artist_art_dir().as_str()), other.path("artist_art"));
+    apply_settings_ui(&ui, &mut edited, &other).unwrap();
+    assert_eq!(Path::new(&edited.scan.log_dir), new_logs);
+    assert_eq!(Path::new(&edited.scan.cache_dir), local);
+    assert_eq!(Path::new(&edited.scan.temporary_cache_dir), scratch);
+    assert_eq!(Path::new(&edited.credentials.credential_dir), credentials);
+
+    ui.set_setup_required(false);
+    set_settings_ui(&ui, &edited);
+    apply_settings_section_ui(&ui, &mut edited, "Library").unwrap();
+    apply_settings_section_ui(&ui, &mut edited, "Connections").unwrap();
+    assert_eq!(Path::new(&edited.scan.cache_dir), local);
+    assert_eq!(Path::new(&edited.scan.temporary_cache_dir), scratch);
+    assert_eq!(Path::new(&edited.credentials.credential_dir), credentials);
+    ui.set_settings_database_dir(other.path("sqlite").to_string_lossy().into_owned().into());
+    apply_settings_section_ui(&ui, &mut edited, "Library").unwrap();
+    assert!(edited.windows_directories.database.is_empty());
+    assert_eq!(Path::new(&edited.scan.cache_dir), other.path("sqlite"));
     assert_eq!(fs::read_to_string(config_path).unwrap(), original);
-    assert!(!storage.path("sqlite").join("splined.db").exists());
+    assert!(!storage.path("sqlite").join("workspace-v4.sqlite").exists());
 }
 
-#[test]
-fn windows_startup_checks_snapshot_off_the_ui_thread() {
-    if !in_gui_fixture_process("windows_startup_checks_snapshot_off_the_ui_thread") {
-        return;
-    }
-    let directory = tempfile::tempdir().unwrap();
-    fs::write(
-        directory.path().join("splined-snapshot-invalid.sqlite"),
-        b"invalid snapshot",
-    )
-    .unwrap();
-    let (sender, events) = mpsc::channel();
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(TestPlatform(window, sender))).unwrap();
-    let ui = AppWindow::new().unwrap();
-    let backup_directory = directory.path().to_string_lossy().into_owned();
-    ui.set_snapshot_backup_directory(backup_directory.into());
-
-    refresh_startup_backup_status_ui(&ui, None);
-    assert_eq!(
-        ui.get_snapshot_latest_status(),
-        "Checking the latest SQLite snapshot…"
-    );
-    wait_for(&events, || ui.get_snapshot_latest_status().contains("INVALID"));
-}
 
 #[test]
 fn windows_settings_source_card_click_loads_provider_policy() {
@@ -735,12 +739,12 @@ fn windows_storage_root_selection_uses_the_selected_workspace_after_close() {
     let pending = Arc::new(Mutex::new(None));
     bind_settings_storage_root(&ui, Arc::clone(&pending));
 
-    let alternative = splined_core::storage::Storage::new(root.path().join("alternate")).unwrap();
+    let alternative = splined_core::storage::Storage::new(root.path().join("alternate/v4_common")).unwrap();
     let config_dir = alternative.path("config_windows");
     fs::create_dir_all(&config_dir).unwrap();
     let mut legacy = config.clone();
     legacy.credentials.credential_dir = "credentials".into();
-    let config_path = config_dir.join("config.toml");
+    let config_path = config_dir.join("workspace.toml");
     let text = toml::to_string(&legacy).unwrap();
     fs::write(&config_path, &text).unwrap();
     ui.set_settings_next_storage_root(alternative.root().to_string_lossy().into_owned().into());
@@ -754,46 +758,6 @@ fn windows_storage_root_selection_uses_the_selected_workspace_after_close() {
     assert!(!alternative.path("credentials_windows").exists());
 }
 
-#[test]
-fn windows_artist_selection_renders_while_album_coordination_waits_on_artwork() {
-    if !in_gui_fixture_process("windows_artist_selection_renders_while_album_coordination_waits_on_artwork") {
-        return;
-    }
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    let (sender, events) = mpsc::channel();
-    slint::platform::set_platform(Box::new(TestPlatform(window.clone(), sender))).unwrap();
-
-    let root = tempfile::tempdir().unwrap();
-    let (config, _) = fixture_config(root.path());
-    let album = root.path().join("music").join(ARTIST).join("Fixture Album");
-    fs::create_dir_all(&album).unwrap();
-    let (ui, state) = open_overview(&config, &album);
-    window.set_size(PhysicalSize::new(1050, 850));
-    let worker_state = Arc::clone(&state);
-    let (reading, started) = mpsc::channel();
-    let (resume, waiting) = mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        let states = HashMap::from([("fixture-release".into(), AlbumWriteState {
-            writer: "webgui".into(), event_id: "fixture-write".into(), revision: 1,
-        })]);
-        apply_album_coordination_states(&worker_state, &states, &mut ObservedAlbumCoordination::default(), |_, _| {
-            reading.send(()).unwrap();
-            waiting.recv_timeout(Duration::from_secs(15)).unwrap();
-            Ok(None)
-        });
-    });
-
-    started.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert!(state.try_lock().is_ok());
-    ui.invoke_library_row_activated(ARTIST.into(), false);
-    wait_for(&events, || ui.get_artist_overview_name() == ARTIST);
-    assert!(window.draw_if_needed(|renderer| {
-        renderer.render(&mut vec![Rgb8Pixel::default(); 1050 * 850], 1050);
-    }));
-    assert!(!worker.is_finished(), "Artist Overview waited for artwork coordination");
-    resume.send(()).unwrap();
-    worker.join().unwrap();
-}
 
 #[test]
 fn windows_comp_report_preview_enables_selected_artwork_actions() {
@@ -808,7 +772,6 @@ fn windows_comp_report_preview_enables_selected_artwork_actions() {
     let (mut config, _) = fixture_config(root.path());
     config.mode = Mode::Write;
     config.output.embedded_thumbnail_size = 300;
-    config.media_classification.sharing_enabled = true;
     let curated = root.path().join("music").join("Curated");
     let album = curated.join("Fixture Compilation");
     config.library.curated_compilations_path = curated.to_string_lossy().into_owned();
@@ -847,8 +810,6 @@ fn windows_comp_report_preview_enables_selected_artwork_actions() {
         app.current_album_path = root.path().join("Queued Album").to_string_lossy().into_owned();
         let unrelated_album = app.current_album_path.to_lowercase();
         app.embed_locked_album_paths.insert(unrelated_album);
-        app.comp_track_override_writers
-            .insert(track_path.to_lowercase(), "webgui".into());
     }
     sync_ui(&ui, &state);
     ui.invoke_set_compilation_report_preview(true);
@@ -864,10 +825,6 @@ fn windows_comp_report_preview_enables_selected_artwork_actions() {
         assert!(ui.get_selected_artwork_write_ready());
         assert!(!ui.get_selected_artwork_embed_available());
     };
-    let report_rows = ui.get_compilation_report_rows();
-    assert!((0..report_rows.row_count())
-        .filter_map(|index| report_rows.row_data(index))
-        .any(|row| row.overridden));
     assert_preview_actions();
     ui.invoke_set_upscale_preview(true);
     wait_for(&events, || ui.get_selected_artwork_thumbnail_ready());
@@ -875,7 +832,6 @@ fn windows_comp_report_preview_enables_selected_artwork_actions() {
     assert_eq!(ui.get_selected_artwork_metric(), "cyan");
     assert!(ui.get_selected_artwork_size_comparison());
 
-    state.lock().unwrap().comp_track_override_writers.remove(&track_path.to_lowercase());
     sync_ui(&ui, &state);
     assert_preview_actions();
 
@@ -887,6 +843,7 @@ fn windows_comp_report_preview_enables_selected_artwork_actions() {
 
 #[test]
 fn renders_local_artwork_candidates_and_biography_across_provider_changes() {
+        if !in_gui_fixture_process("renders_local_artwork_candidates_and_biography_across_provider_changes") { return; }
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let (sender, events) = mpsc::channel();
     slint::platform::set_platform(Box::new(TestPlatform(window.clone(), sender))).unwrap();
@@ -977,7 +934,7 @@ fn renders_local_artwork_candidates_and_biography_across_provider_changes() {
         .save(album.join("cover.png"))
         .unwrap();
 
-    let profile_path = storage.path("default_thumb_cache").join(format!(
+    let profile_path = storage.path("cache").join("windows/artist-overview").join(format!(
         "artist-{}-overview.json",
         splined_core::storage::artist_art_name_key(ARTIST)
     ));
@@ -993,8 +950,8 @@ fn renders_local_artwork_candidates_and_biography_across_provider_changes() {
             && !state.lock().unwrap().artist_overview_hydrating
     });
     assert_artwork(&ui);
-    // Keep a distinct provider banner in the exact shared profile consumed by
-    // a freshly opened client. Selecting local files must win over both.
+    // Keep a distinct provider banner in the Windows-only artist cache.
+    // A fresh client should still prefer the local files.
     let mut cached = store.read().unwrap();
     let card = cached.card.as_ref().unwrap();
     let album_card = &card.albums["music/The 50 Cent/Fixture Album"];

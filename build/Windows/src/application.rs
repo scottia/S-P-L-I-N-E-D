@@ -40,13 +40,6 @@ pub enum LibraryView {
     Folders,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PostgresCompCompletion {
-    Pending,
-    UnresolvedWrite,
-    Recorded,
-    RecordedSharedOnly,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlbumLibraryGroup {
@@ -116,7 +109,6 @@ pub enum StatusFilter {
     Processed,
     Bypassed,
     PartialTimeout,
-    Overridden,
     ArtistComplete,
 }
 
@@ -129,7 +121,6 @@ impl StatusFilter {
             Self::Processed => "Processed",
             Self::Bypassed => "Bypassed",
             Self::PartialTimeout => "Embedding Review",
-            Self::Overridden => "Overridden",
             Self::ArtistComplete => "Albums Complete",
         }
     }
@@ -142,7 +133,6 @@ fn all_status_filters() -> BTreeSet<StatusFilter> {
         StatusFilter::Processed,
         StatusFilter::Bypassed,
         StatusFilter::PartialTimeout,
-        StatusFilter::Overridden,
         StatusFilter::ArtistComplete,
     ]
     .into_iter()
@@ -226,10 +216,6 @@ pub struct AlbumEntry {
     pub state: AlbumState,
     pub selected: bool,
     pub bypass_override: bool,
-    /// True only when the opposing client owns the latest verified Album
-    /// write. This is presentation/filter provenance, not a local status
-    /// rewrite.
-    pub opposing_override: bool,
 }
 
 impl AlbumEntry {
@@ -240,7 +226,6 @@ impl AlbumEntry {
             state,
             selected: false,
             bypass_override: false,
-            opposing_override: false,
         }
     }
 
@@ -325,7 +310,7 @@ pub struct ScanTarget {
 #[derive(Debug, Clone, Default)]
 pub struct ArtistClassificationIndex {
     pub inventory_revision: Option<u64>,
-    pub context: Option<(u64, u32, bool, u64)>,
+    pub context: Option<(u64, u32, u64)>,
     pub albums_by_artist: HashMap<String, (String, Vec<usize>)>,
     pub artists_by_album_path: HashMap<String, Vec<String>>,
     pub dirty_artists: HashSet<String>,
@@ -392,6 +377,7 @@ pub struct LibraryState {
     artist_owner_keys: BTreeMap<String, String>,
     artist_owner_labels: BTreeMap<String, ArtistOwnerLabel>,
     pending_artist_inventory: Option<ArtistCatalogInventory>,
+    pub navidrome_directory: Option<Arc<crate::navidrome_library::Directory>>,
     artist_positioned_tracks: PositionedArtistTracks,
     artist_separator_regex: String,
     artist_catalog_categories: BTreeMap<String, AlbumLibraryGroup>,
@@ -615,6 +601,7 @@ impl LibraryState {
             artist_owner_keys: BTreeMap::new(),
             artist_owner_labels: BTreeMap::new(),
             pending_artist_inventory,
+            navidrome_directory: None,
             artist_positioned_tracks: PositionedArtistTracks::new(),
             artist_separator_regex: artist_separator_regex.to_string(),
             artist_catalog_categories: BTreeMap::new(),
@@ -635,6 +622,14 @@ impl LibraryState {
 
     fn resolve_artist_catalog(&mut self) {
         self.classify_artist_catalog_albums();
+        if let Some(directory) = self.pending_artist_inventory.as_ref().and_then(|inventory| inventory.directory.clone()) {
+            self.artist_appearance_album_keys = directory.albums.clone();
+            self.artist_appearance_musicbrainz_ids = directory.mbids.clone().into_iter().collect();
+            self.navidrome_directory = Some(directory);
+            self.pending_artist_inventory = None;
+            self.invalidate_artist_projection();
+            return;
+        }
         let projection = self
             .pending_artist_inventory
             .take()
@@ -716,6 +711,9 @@ impl LibraryState {
     }
 
     fn resolve_catalog_album_category(&self, album: &AlbumEntry) -> AlbumLibraryGroup {
+        if album.snapshot.album_key.starts_with("nd:") {
+            return self.album_library_group(album);
+        }
         if !self.category_paths_configured
             && !self
                 .category_overrides
@@ -767,6 +765,7 @@ impl LibraryState {
             artist_owner_keys: BTreeMap::new(),
             artist_owner_labels: BTreeMap::new(),
             pending_artist_inventory: None,
+            navidrome_directory: None,
             artist_positioned_tracks: PositionedArtistTracks::new(),
             artist_separator_regex: crate::config::DEFAULT_ARTIST_SEPARATOR_REGEX.to_string(),
             artist_catalog_categories: BTreeMap::new(),
@@ -846,6 +845,19 @@ impl LibraryState {
     }
 
     fn album_library_group(&self, album: &AlbumEntry) -> AlbumLibraryGroup {
+        // The Navidrome compilation flag also includes V/A and soundtracks.
+        // A manual category or a configured folder takes precedence.
+        if album.snapshot.album_key.starts_with("nd:")
+            && !self.category_overrides.contains_key(&album.snapshot.album_key.to_ascii_lowercase())
+            && ![&self.various_artist_path, &self.soundtracks_path, &self.curated_compilations_path]
+                .iter().any(|root| self.distinct_category_claim(root).is_some())
+        {
+            return if album.snapshot.compilation {
+                AlbumLibraryGroup::MiscCurated
+            } else {
+                AlbumLibraryGroup::Artist
+            };
+        }
         self.album_library_group_for_path(&album.snapshot.album_key, &album.snapshot.path, &album.snapshot.album_mbid)
     }
 
@@ -948,23 +960,6 @@ impl LibraryState {
         Ok(group.category_label().to_string())
     }
 
-    pub fn apply_shared_album_categories(&mut self, choices: Vec<(String, String)>) -> bool {
-        let mut changed = false;
-        for (key, category) in choices {
-            let key = key.to_ascii_lowercase();
-            if category.is_empty() {
-                changed |= self.category_overrides.remove(&key).is_some();
-            } else if self.category_overrides.get(&key) != Some(&category) {
-                self.category_overrides.insert(key, category);
-                changed = true;
-            }
-        }
-        if changed {
-            self.classify_artist_catalog_albums();
-            self.artist_inventory_revision = self.artist_inventory_revision.wrapping_add(1);
-        }
-        changed
-    }
 
     pub fn selected_count(&self) -> usize {
         self.albums.iter().filter(|album| album.selected).count()
@@ -1046,74 +1041,43 @@ impl LibraryState {
         }
     }
 
-    /// Project the latest opposing-client write into the Artist aggregate.
-    /// The Album card remains grey/overridden in the presentation layer, but
-    /// a verified opposing write represents completed work and must not turn
-    /// an otherwise complete Artist purple or white.
-    pub fn artist_state_with_overrides(
+    pub fn artist_state_from_index(
         &self,
         artist: &str,
-        completed_overrides: &HashSet<String>,
     ) -> ArtistState {
         let indices = self.artist_album_indices(&self.artist_indices(artist));
-        self.artist_state_for_indices_with_overrides(&indices, completed_overrides)
+        self.artist_state_for_indices_from_index(&indices)
     }
 
     /// Compute every Artist aggregate from one catalog projection. UI refreshes
     /// must use this bulk form instead of rebuilding the complete Artist map
     /// once for every visible row.
-    pub fn artist_states_with_overrides(
+    pub fn artist_states_from_index(
         &self,
-        completed_overrides: &HashSet<String>,
     ) -> BTreeMap<String, ArtistState> {
         self.artists()
             .into_iter()
             .map(|(artist, indices)| {
                 let indices = self.artist_album_indices(&indices);
                 let state =
-                    self.artist_state_for_indices_with_overrides(&indices, completed_overrides);
+                    self.artist_state_for_indices_from_index(&indices);
                 (artist, state)
             })
             .collect()
     }
 
-    fn artist_state_for_indices_with_overrides(
+    fn artist_state_for_indices_from_index(
         &self,
         indices: &[usize],
-        completed_overrides: &HashSet<String>,
     ) -> ArtistState {
-        let values = indices
-            .iter()
-            .map(|index| &self.albums[*index])
-            .collect::<Vec<_>>();
-        let overridden = |album: &AlbumEntry| {
-            completed_overrides.contains(&album.snapshot.album_key.to_ascii_lowercase())
-        };
-        if values
-            .iter()
-            .any(|album| !overridden(album) && album.state == AlbumState::Bypassed)
-        {
-            ArtistState::ContainsBypass
-        } else if values.is_empty()
-            || values
-                .iter()
-                .all(|album| !overridden(album) && album.state == AlbumState::New)
-        {
-            ArtistState::Unprocessed
-        } else if values
-            .iter()
-            .all(|album| overridden(album) || album.state == AlbumState::Processed)
-        {
-            ArtistState::Complete
-        } else {
-            ArtistState::Partial
-        }
+        Self::artist_state(indices.iter().map(|index| &self.albums[*index]))
     }
 
     /// Build non-destructive presentation aliases from durable local MBIDs.
     /// Album ownership, SQLite keys and per-track credits remain unchanged;
     /// only the visible Artist presentation consumes this connected mapping.
     fn build_artist_presentation_aliases(&self) -> HashMap<String, String> {
+        if self.navidrome_directory.is_some() { return HashMap::new(); }
         let mut ids_by_name = HashMap::<String, HashSet<String>>::new();
         let comp_policy = crate::comp_report_policy::policy();
         let mut identities_by_selected_name = HashMap::<String, HashSet<String>>::new();
@@ -1338,6 +1302,17 @@ impl LibraryState {
     fn artists(&self) -> BTreeMap<String, Vec<usize>> {
         if let Some(cached) = self.artist_projection_cache.borrow().as_ref() {
             return cached.clone();
+        }
+        if let Some(directory) = &self.navidrome_directory {
+            let by_id = self.albums.iter().enumerate()
+                .map(|(i,album)| (album.snapshot.album_key.as_str(),i)).collect::<HashMap<_,_>>();
+            let entries = directory.ids.keys().map(|name| {
+                let indices = directory.albums.get(name).into_iter().flatten()
+                    .filter_map(|key|by_id.get(key.as_str()).copied()).collect();
+                (name.clone(), indices)
+            }).collect::<BTreeMap<_,_>>();
+            *self.artist_projection_cache.borrow_mut() = Some(entries.clone());
+            return entries;
         }
         let album_indices = self
             .albums
@@ -1586,6 +1561,20 @@ impl LibraryState {
     }
 
     pub fn catalog_artist_appearances(&self, artist: &str) -> IndexedArtistAppearances {
+        if let Some(directory) = &self.navidrome_directory {
+            let mut result = IndexedArtistAppearances::default();
+            if let Some(tracks) = directory.tracks.get(artist) {
+                for (key, paths) in tracks {
+                    let key_lower = key.to_ascii_lowercase();
+                    result.album_keys.insert(key_lower.clone());
+                    if !directory.owners.get(artist).is_some_and(|set| set.contains(key)) {
+                        result.featured_album_keys.insert(key_lower.clone());
+                    }
+                    result.track_paths.insert(key_lower, paths.iter().map(|p| crate::navidrome_library::mapped(Path::new(&self.local_root),p).to_string_lossy().into_owned()).collect());
+                }
+            }
+            return result;
+        }
         let lookups = self.artist_presentation_lookups();
         let aliases = &lookups.aliases;
         let identity = Self::presentation_identity(aliases, artist);
@@ -1643,7 +1632,9 @@ impl LibraryState {
                 && Self::presentation_identity(&lookups.aliases, owner) == identity
             {
                 owned.push(snapshot);
-            } else if appearances.album_keys.contains(&snapshot.album_key) {
+            } else if appearances.album_keys.contains(&snapshot.album_key)
+                || (self.navidrome_directory.is_some() && appearances.album_keys.contains(&snapshot.album_key.to_ascii_lowercase()))
+            {
                 credited.push(snapshot);
                 credited_owners.insert(Self::presentation_identity(&lookups.aliases, owner));
                 if appearances
@@ -1730,6 +1721,31 @@ impl LibraryState {
         }
     }
 
+    fn library_search_matches(query: &str, value: &str) -> bool {
+        artist_search_matches(query, value)
+            || ((query.contains('&') || value.contains('&'))
+                && artist_search_matches(&query.replace('&', " and "), &value.replace('&', " and ")))
+    }
+
+    fn matches_artist_label(&self, query: &str, label: &str) -> bool {
+        Self::library_search_matches(query, label)
+            || self.navidrome_directory.as_ref()
+                .and_then(|dir| dir.sort_names.get(label))
+                .is_some_and(|sort| Self::library_search_matches(query, sort))
+    }
+
+    fn matches_album_credit(&self, query: &str, album: &AlbumEntry) -> bool {
+        query.is_empty() || self.matches_artist_label(query, &album.snapshot.artist)
+            || self.navidrome_directory.as_ref()
+                .and_then(|dir| dir.album_artists.get(&album.snapshot.album_key))
+                .is_some_and(|names| names.iter().any(|name| self.matches_artist_label(query, name)))
+    }
+
+    fn matches_album_query(&self, query: &str, album: &AlbumEntry) -> bool {
+        query.is_empty() || Self::library_search_matches(query, &album.snapshot.title)
+            || (self.navidrome_directory.is_some() && self.matches_album_credit(query, album))
+    }
+
     fn artist_matches_typed_search(
         &self,
         artist: &str,
@@ -1737,7 +1753,7 @@ impl LibraryState {
     ) -> bool {
         let query = self.artist_filter.trim();
         query.is_empty()
-            || artist_search_matches(query, artist)
+            || self.matches_artist_label(query, artist)
             || lookups
                 .labels
                 .get(&Self::presentation_identity(&lookups.aliases, artist))
@@ -1749,6 +1765,7 @@ impl LibraryState {
     }
 
     fn album_matches_text_filters(
+        &self,
         album: &AlbumEntry,
         artist: &str,
         text: &str,
@@ -1759,12 +1776,7 @@ impl LibraryState {
             || album.snapshot.artist.to_ascii_lowercase().contains(text)
             || album.snapshot.title.to_ascii_lowercase().contains(text)
             || album.snapshot.path.to_ascii_lowercase().contains(text))
-            && (album_title.is_empty()
-                || album
-                    .snapshot
-                    .title
-                    .to_ascii_lowercase()
-                    .contains(album_title))
+            && self.matches_album_query(album_title, album)
     }
 
     fn is_synthetic_album_artist(artist: &str) -> bool {
@@ -1798,7 +1810,7 @@ impl LibraryState {
                         let album = &self.albums[*index];
                         !self.is_curated_fallback(album)
                             && album.eligible_by_default()
-                            && Self::album_matches_text_filters(album, artist, &text, &album_title)
+                            && self.album_matches_text_filters(album, artist, &text, &album_title)
                     })
             })
             .map(|(artist, _)| artist.clone())
@@ -1846,19 +1858,11 @@ impl LibraryState {
         let artist = self.artist_filter.trim().to_ascii_lowercase();
         let album_title = self.album_filter.trim().to_ascii_lowercase();
         global_matches
-            && (artist.is_empty() || album.snapshot.artist.to_ascii_lowercase().contains(&artist))
-            && (album_title.is_empty()
-                || album
-                    .snapshot
-                    .title
-                    .to_ascii_lowercase()
-                    .contains(&album_title))
+            && self.matches_album_credit(&artist, album)
+            && self.matches_album_query(&album_title, album)
     }
 
     fn album_matches_filter(album: &AlbumEntry, filter: StatusFilter) -> bool {
-        if album.opposing_override {
-            return matches!(filter, StatusFilter::All | StatusFilter::Overridden);
-        }
         match filter {
             StatusFilter::All => true,
             StatusFilter::Unprocessed => album.state == AlbumState::New,
@@ -1868,7 +1872,6 @@ impl LibraryState {
             }
             StatusFilter::Bypassed => album.state == AlbumState::Bypassed,
             StatusFilter::PartialTimeout => album.state == AlbumState::TimeoutActive,
-            StatusFilter::Overridden => false,
         }
     }
 
@@ -1876,31 +1879,23 @@ impl LibraryState {
         match filter {
             StatusFilter::All => true,
             StatusFilter::Unprocessed => indices.iter().any(|index| {
-                !self.albums[*index].opposing_override
-                    && self.albums[*index].state == AlbumState::New
+                self.albums[*index].state == AlbumState::New
             }),
             StatusFilter::Incomplete => indices.iter().any(|index| {
-                !self.albums[*index].opposing_override
-                    && self.albums[*index].state == AlbumState::Incomplete
+                self.albums[*index].state == AlbumState::Incomplete
             }),
             StatusFilter::Processed => indices.iter().any(|index| {
-                !self.albums[*index].opposing_override
-                    && self.albums[*index].state == AlbumState::Processed
+                self.albums[*index].state == AlbumState::Processed
             }),
             StatusFilter::Bypassed => indices.iter().any(|index| {
-                !self.albums[*index].opposing_override
-                    && self.albums[*index].state == AlbumState::Bypassed
+                self.albums[*index].state == AlbumState::Bypassed
             }),
             StatusFilter::PartialTimeout => {
                 self.artist_inventory_is_partial(indices)
                     || indices.iter().any(|index| {
-                        !self.albums[*index].opposing_override
-                            && self.albums[*index].state == AlbumState::TimeoutActive
+                        self.albums[*index].state == AlbumState::TimeoutActive
                     })
             }
-            StatusFilter::Overridden => indices
-                .iter()
-                .any(|index| self.albums[*index].opposing_override),
             StatusFilter::ArtistComplete => self.artist_is_classified_complete(artist),
         }
     }
@@ -1922,7 +1917,6 @@ impl LibraryState {
             Some("processed") => StatusFilter::Processed,
             Some("bypassed") => StatusFilter::Bypassed,
             Some("partial") => StatusFilter::PartialTimeout,
-            Some("overridden") => StatusFilter::Overridden,
             _ => StatusFilter::Unprocessed,
         };
         self.status_filters.contains(&filter)
@@ -2010,7 +2004,6 @@ impl LibraryState {
                     0
                 }
             }
-            StatusFilter::Overridden => 0,
         }
     }
 
@@ -2032,7 +2025,6 @@ impl LibraryState {
             }
             StatusFilter::Bypassed => album.state == AlbumState::Bypassed,
             StatusFilter::PartialTimeout => album.state == AlbumState::TimeoutActive,
-            StatusFilter::Overridden => false,
         }
     }
 
@@ -2460,7 +2452,7 @@ impl LibraryState {
                         .iter()
                         .copied()
                         .filter(|index| {
-                            Self::album_matches_text_filters(
+                            self.album_matches_text_filters(
                                 &self.albums[*index],
                                 artist,
                                 &text,
@@ -2471,10 +2463,10 @@ impl LibraryState {
                                 ))
                         })
                         .collect::<Vec<_>>();
-                    if visible.is_empty() {
+                    if visible.is_empty() && (self.navidrome_directory.is_none() || searching_albums) {
                         continue;
                     }
-                    let expanded = self
+                    let expanded = searching_albums || self
                         .focused_artist
                         .as_ref()
                         .is_some_and(|focused| focused.eq_ignore_ascii_case(artist));
@@ -2541,7 +2533,11 @@ impl LibraryState {
                         compare_media_names(&left.snapshot.title, &right.snapshot.title)
                             .then_with(|| compare_media_names(&left.snapshot.album_key, &right.snapshot.album_key))
                     });
-                    let expanded = self
+                    let searching = !self.album_filter.trim().is_empty() || !self.artist_filter.trim().is_empty();
+                    if searching && members.is_empty() {
+                        continue;
+                    }
+                    let expanded = searching || self
                         .expanded_library_category
                         .as_deref()
                         .is_some_and(|value| value == key);
@@ -2691,6 +2687,10 @@ impl LibraryState {
     }
 
     fn artist_overview_scope(&self, artist: &str, appearance_keys: &BTreeSet<String>) -> Vec<(usize, bool)> {
+        if self.navidrome_directory.is_some() {
+            return self.artist_indices(artist).into_iter()
+                .map(|i| (i, self.is_curated_fallback(&self.albums[i]))).collect();
+        }
         let lookups = self.artist_presentation_lookups();
         let aliases = &lookups.aliases;
         let artist_identity = Self::presentation_identity(aliases, artist);
@@ -3060,10 +3060,9 @@ impl LibraryState {
     /// Count mutually exclusive Album states for the currently selected
     /// Artist. Albums and Fallback views intentionally report zero here: the
     /// panel is an Artist-state summary, not a library-wide total.
-    pub fn focused_status_count_with_overrides(
+    pub fn focused_status_count_from_index(
         &self,
         value: StatusFilter,
-        completed_overrides: &HashSet<String>,
     ) -> usize {
         if self.show_tracks || self.view != LibraryView::Artists {
             return 0;
@@ -3075,14 +3074,8 @@ impl LibraryState {
         if indices.is_empty() {
             return 0;
         }
-        let overridden = |index: &&usize| {
-            completed_overrides
-                .contains(&self.albums[**index].snapshot.album_key.to_ascii_lowercase())
-        };
-        let override_count = indices.iter().filter(overridden).count();
         let local = indices
             .iter()
-            .filter(|index| !overridden(index))
             .map(|index| &self.albums[*index])
             .collect::<Vec<_>>();
         match value {
@@ -3107,7 +3100,6 @@ impl LibraryState {
                 .iter()
                 .filter(|album| album.state == AlbumState::TimeoutActive)
                 .count(),
-            StatusFilter::Overridden => override_count,
             // The presentation layer refines processed Albums using the
             // embedded-thumbnail validation cache before showing this row.
             StatusFilter::ArtistComplete => 0,
@@ -4165,7 +4157,6 @@ impl LibraryState {
             index.inventory_revision = Some(refreshed.artist_inventory_revision);
             for (old, new) in self.albums.iter().zip(&refreshed.albums) {
                 if old.state != new.state
-                    || old.opposing_override != new.opposing_override
                     || old.snapshot != new.snapshot
                 {
                     index
@@ -4478,8 +4469,6 @@ pub struct LastKnownClassification {
     pub albums: HashMap<String, AlbumEmbeddedCheck>,
     pub compilation_thumbs: HashMap<String, Option<(u32, u32)>>,
     #[serde(default)]
-    pub shared_comp_thumbs: HashSet<String>,
-    #[serde(default)]
     pub static_covers: HashSet<String>,
     #[serde(default)]
     pub artist_names: HashMap<String, SavedArtistName>,
@@ -4504,7 +4493,6 @@ pub struct SavedArtistName {
 pub struct ApplicationState {
     pub config: Config,
     pub last_known_classification: LastKnownClassification,
-    pub shared_media_classification: Option<crate::media_classification_settings::SharedSnapshot>,
     pub media_classification_dirty: bool,
     pub media_classification_saving: bool,
     pub library: LibraryState,
@@ -4526,14 +4514,6 @@ pub struct ApplicationState {
     pub embed_album_states: HashMap<String, String>,
     /// Durable last-writer projection keyed by canonical Album key. This is
     /// presentation provenance only and never changes processing status.
-    pub album_override_writers: HashMap<String, String>,
-    /// Track-scoped last writer keyed by the local normalized track path.
-    /// Fallback Album cards never consult this map.
-    pub comp_track_override_writers: HashMap<String, String>,
-    pub comp_track_override_events: HashMap<String, String>,
-    pub comp_track_report_events: HashMap<String, crate::override_coordination::TrackWriteState>,
-    /// Recorded and pending COMP completion from matched PostgreSQL rows in this session.
-    pub comp_track_postgres_completion: HashMap<String, PostgresCompCompletion>,
     /// Track currently owned by the running fallback review. Unlike the
     /// library selection set, this authority must survive harmless browsing
     /// while the controller is waiting for a decision.
@@ -4787,8 +4767,6 @@ pub struct ApplicationState {
     pub compilation_report_close_pending: bool,
     pub compilation_report_generation: u64,
     /// Unsaved changes for the open report, keyed by track path and event ID.
-    pub compilation_report_swap: Option<(String, BTreeMap<String, String>)>,
-    pub compilation_report_swap_changes: BTreeMap<String, (String, i64, bool)>,
     pub saved_compilation_report_swaps: CompReportSwaps,
     pub log: Vec<String>,
     /// A manually selected diagnostic JSON displayed in Verbose / Run Details.
@@ -4900,11 +4878,6 @@ impl ApplicationState {
             compilation_album_cover_path: String::new(),
             embed_locked_album_paths: HashSet::new(),
             embed_album_states: HashMap::new(),
-            album_override_writers: HashMap::new(),
-            comp_track_override_writers: HashMap::new(),
-            comp_track_override_events: HashMap::new(),
-            comp_track_report_events: HashMap::new(),
-            comp_track_postgres_completion: HashMap::new(),
             current_compilation_track_path: String::new(),
             recent_completed_compilation_track: None,
             pending_compilation_track_path: String::new(),
@@ -5061,7 +5034,6 @@ impl ApplicationState {
             album_frame_theme_baseline_styles: default_album_frame_theme_styles(),
             appearance_mode: "Default".to_string(),
             enhancement_settings_dirty: false,
-            shared_media_classification: None,
             media_classification_dirty: false,
             media_classification_saving: false,
             media_selector_expanded: true,
@@ -5096,8 +5068,6 @@ impl ApplicationState {
             compilation_report_auto_close_armed: false,
             compilation_report_close_pending: false,
             compilation_report_generation: 0,
-            compilation_report_swap: None,
-            compilation_report_swap_changes: BTreeMap::new(),
             saved_compilation_report_swaps: BTreeMap::new(),
             log: vec!["SPLINED Rust application initialized.".to_string()],
             last_error: None,
@@ -7549,7 +7519,7 @@ mod tests {
         LibraryState::from_snapshot(MediaSnapshot {
             artist_catalog: None,
             schema_version: crate::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".to_string(),
+            database_path: "workspace-v4.sqlite".to_string(),
             canonical_root: "/music".to_string(),
             local_root: r"C:\Music".to_string(),
             albums: vec![
@@ -7615,7 +7585,7 @@ mod tests {
         let mut state = LibraryState::from_snapshot(MediaSnapshot {
             artist_catalog: None,
             schema_version: crate::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".to_string(),
+            database_path: "workspace-v4.sqlite".to_string(),
             canonical_root: "/music".to_string(),
             local_root: r"C:\Music".to_string(),
             albums: vec![release, fallback],
@@ -7638,6 +7608,65 @@ mod tests {
     }
 
     #[test]
+    fn navidrome_categories_and_search_use_folders_and_native_credits() {
+        let mut directory = crate::navidrome_library::Directory::default();
+        directory.ids.insert("Signal & Noise".into(), "A".into());
+        directory.sort_names.insert("Signal & Noise".into(), "Noise, Signal".into());
+        let mut albums = Vec::new();
+        for (id, path, title) in [
+            ("record", "Records", "Same title"),
+            ("film", "Scores", "Cinema Hits"),
+            ("sampler", "Collections", "Mixed Hits"),
+            ("charts", r"Collections\Charts", "Chart Hits"),
+        ] {
+            let key = format!("nd:house:1:{id}");
+            let mut item = album(&key, "Collection", title, "unprocessed");
+            item.path = format!(r"C:\Music\{path}\{title}");
+            item.compilation = id != "record";
+            directory.albums.entry("Signal & Noise".into()).or_default().insert(key.clone());
+            directory.album_artists.insert(key, vec!["Signal & Noise".into(), "Guest".into()]);
+            albums.push(item);
+        }
+        let mut state = LibraryState::from_snapshot(MediaSnapshot {
+            artist_catalog: Some(crate::media_database::ArtistCatalogInventory::connected(
+                std::sync::Arc::new(directory))),
+            schema_version: crate::media_database::SCHEMA_VERSION,
+            database_path: String::new(),
+            canonical_root: "/music".into(),
+            local_root: r"C:\Music".into(),
+            albums,
+        }).unwrap();
+        let mut config = Config::default();
+        config.library.music_library = r"C:\Music".into();
+        config.library.various_artist_path = r"C:\Music\Collections".into();
+        config.library.soundtracks_path = r"C:\Music\Scores".into();
+        config.library.curated_compilations_path = r"C:\Music\Collections\Charts".into();
+        state.configure_library_categories(&config);
+        assert_eq!(state.va_ost_album_inventory_count(), 2);
+        assert_eq!(state.fallback_album_inventory_count(), 1);
+        state.set_top_level_view(LibraryView::Artists);
+        state.set_artist_filter("noise, signal");
+        state.set_album_filter("  SAME   title ");
+        assert!(state.rows().iter().any(|row| row.primary == "Same title"));
+        state.set_artist_filter("");
+        state.set_top_level_view(LibraryView::Albums);
+        state.set_album_filter("cinema");
+        assert!(state.rows().iter().any(|row| row.primary == "Cinema Hits"));
+        assert!(!state.rows().iter().any(|row| row.primary == "Mixed Hits"));
+        for query in ["guest", "signal and noise"] {
+            state.set_album_filter(query);
+            assert_eq!(state.rows().iter().filter(|row| row.kind == "album").count(), 2);
+        }
+        state.set_show_tracks(true);
+        state.set_album_filter("Guest");
+        assert_eq!(state.fallback_album_rows()[0].primary, "Chart Hits");
+        state.apply_album_category_override("nd:house:1:sampler", "fallback").unwrap();
+        assert_eq!(state.fallback_album_inventory_count(), 2);
+        state.apply_album_category_override("nd:house:1:sampler", "").unwrap();
+        assert_eq!(state.fallback_album_inventory_count(), 1);
+    }
+
+    #[test]
     fn path_categories_are_unique_and_curated_overrides_a_broader_va_path() {
         let mut various = album("va", "Various Artists", "Collection", "unprocessed");
         various.path = r"C:\Music\Various Artists\Collection".to_string();
@@ -7654,7 +7683,7 @@ mod tests {
         let mut state = LibraryState::from_snapshot(MediaSnapshot {
             artist_catalog: None,
             schema_version: crate::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".to_string(),
+            database_path: "workspace-v4.sqlite".to_string(),
             canonical_root: "/music".to_string(),
             local_root: r"C:\Music".to_string(),
             albums: vec![various, soundtrack, curated, ordinary],
@@ -7752,7 +7781,7 @@ mod tests {
         let mut state = LibraryState::from_snapshot(MediaSnapshot {
             artist_catalog: None,
             schema_version: crate::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".into(),
+            database_path: "workspace-v4.sqlite".into(),
             canonical_root: "/music".into(),
             local_root: config.library.music_library.clone(),
             albums: vec![regular, other, apple],
@@ -7784,7 +7813,7 @@ mod tests {
             MediaSnapshot {
                 artist_catalog: None,
                 schema_version: crate::media_database::SCHEMA_VERSION,
-                database_path: "splined.db".to_string(),
+                database_path: "workspace-v4.sqlite".to_string(),
                 canonical_root: "/music".to_string(),
                 local_root: r"C:\Music".to_string(),
                 albums: vec![album("a", "Alpha", "Fresh", "unprocessed")],
@@ -7827,7 +7856,7 @@ mod tests {
         let mut state = LibraryState::from_snapshot(MediaSnapshot {
             artist_catalog: None,
             schema_version: crate::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".to_string(),
+            database_path: "workspace-v4.sqlite".to_string(),
             canonical_root: "/music".to_string(),
             local_root: r"C:\Music".to_string(),
             albums: vec![beyonce, knowles],
@@ -7867,7 +7896,7 @@ mod tests {
         let state = LibraryState::from_snapshot(MediaSnapshot {
             artist_catalog: None,
             schema_version: crate::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".to_string(),
+            database_path: "workspace-v4.sqlite".to_string(),
             canonical_root: "/music".to_string(),
             local_root: r"C:\Music".to_string(),
             albums: vec![first, second],
@@ -7900,7 +7929,7 @@ mod tests {
         let state = LibraryState::from_snapshot(MediaSnapshot {
             artist_catalog: None,
             schema_version: crate::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".to_string(),
+            database_path: "workspace-v4.sqlite".to_string(),
             canonical_root: "/music".to_string(),
             local_root: r"C:\Music".to_string(),
             albums: vec![local_tag, canonical],
@@ -7966,7 +7995,7 @@ mod tests {
             let mut state = LibraryState::from_snapshot(MediaSnapshot {
                 artist_catalog: None,
                 schema_version: crate::media_database::SCHEMA_VERSION,
-                database_path: "splined.db".to_string(),
+                database_path: "workspace-v4.sqlite".to_string(),
                 canonical_root: "/music".to_string(),
                 local_root: r"C:\Music".to_string(),
                 albums,
@@ -8028,55 +8057,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn opposing_overrides_count_as_complete_in_artist_aggregate() {
-        // Artist aggregates intentionally exclude unidentified COMP fallback
-        // folders, so exercise the same MBID-backed Album projection used by
-        // the live Artist list.
-        let state = artist_library();
-        let completed_overrides = HashSet::from(["a".to_string()]);
-        assert_eq!(
-            state.artist_state_with_overrides("Alpha", &completed_overrides),
-            ArtistState::Complete
-        );
-        assert_eq!(
-            state.artist_state_with_overrides("Gamma", &HashSet::from(["d".to_string()])),
-            ArtistState::Complete
-        );
-        let states = state.artist_states_with_overrides(&completed_overrides);
-        assert_eq!(states.get("Alpha"), Some(&ArtistState::Complete));
-        assert_eq!(states.get("Beta"), Some(&ArtistState::Partial));
-        assert_eq!(states.get("Gamma"), Some(&ArtistState::ContainsBypass));
-    }
 
-    #[test]
-    fn bulk_override_projection_handles_production_scale_artist_catalog() {
-        const ARTIST_COUNT: usize = 5_024;
-        let albums = (0..ARTIST_COUNT)
-            .map(|index| {
-                let key = format!("album-{index:04}");
-                let artist = format!("Artist {index:04}");
-                let mut snapshot = album(&key, &artist, "Release", "unprocessed");
-                snapshot.album_mbid = format!("release-{index:04}");
-                snapshot
-            })
-            .collect();
-        let state = LibraryState::from_snapshot(MediaSnapshot {
-            artist_catalog: None,
-            schema_version: crate::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".to_string(),
-            canonical_root: "/music".to_string(),
-            local_root: r"C:\Music".to_string(),
-            albums,
-        })
-        .unwrap();
-
-        let states = state.artist_states_with_overrides(&HashSet::from(["album-0000".to_string()]));
-
-        assert_eq!(states.len(), ARTIST_COUNT);
-        assert_eq!(states.get("Artist 0000"), Some(&ArtistState::Complete));
-        assert_eq!(states.get("Artist 5023"), Some(&ArtistState::Unprocessed));
-    }
 
     #[test]
     fn views_and_filters_use_the_resident_snapshot() {
@@ -8102,7 +8083,7 @@ mod tests {
         let mut state = LibraryState::from_snapshot(MediaSnapshot {
             artist_catalog: None,
             schema_version: crate::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".to_string(),
+            database_path: "workspace-v4.sqlite".to_string(),
             canonical_root: "/music".to_string(),
             local_root: r"C:\Music".to_string(),
             albums: vec![release, fallback],
@@ -8135,7 +8116,7 @@ mod tests {
         let mut state = LibraryState::from_snapshot(MediaSnapshot {
             artist_catalog: None,
             schema_version: crate::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".to_string(),
+            database_path: "workspace-v4.sqlite".to_string(),
             canonical_root: "/music".to_string(),
             local_root: r"C:\Music".to_string(),
             albums: vec![zulu, alpha, various, soundtrack],
@@ -8307,7 +8288,7 @@ mod tests {
             .replace_snapshot(MediaSnapshot {
                 artist_catalog: None,
                 schema_version: crate::media_database::SCHEMA_VERSION,
-                database_path: "splined.db".to_string(),
+                database_path: "workspace-v4.sqlite".to_string(),
                 canonical_root: "/music".to_string(),
                 local_root: r"C:\Music".to_string(),
                 albums,
@@ -8346,7 +8327,7 @@ mod tests {
             .replace_snapshot(MediaSnapshot {
                 artist_catalog: None,
                 schema_version: crate::media_database::SCHEMA_VERSION,
-                database_path: "splined.db".to_string(),
+                database_path: "workspace-v4.sqlite".to_string(),
                 canonical_root: "/music".to_string(),
                 local_root: r"C:\Music".to_string(),
                 albums,
@@ -8560,7 +8541,7 @@ mod tests {
         let state = LibraryState::from_snapshot(MediaSnapshot {
             artist_catalog: None,
             schema_version: crate::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".into(),
+            database_path: "workspace-v4.sqlite".into(),
             canonical_root: "/music".into(),
             local_root: r"C:\Music".into(),
             albums: vec![nirvana, aaliyah, nsync],
@@ -8635,7 +8616,7 @@ mod tests {
         let mut state = LibraryState::from_snapshot(MediaSnapshot {
             artist_catalog: None,
             schema_version: crate::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".into(),
+            database_path: "workspace-v4.sqlite".into(),
             canonical_root: "/music".into(),
             local_root: r"C:\Music".into(),
             albums: vec![owned, various, soundtrack, fallback],
@@ -8693,7 +8674,7 @@ mod tests {
         let mut state = LibraryState::from_snapshot(MediaSnapshot {
             artist_catalog: None,
             schema_version: crate::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".into(),
+            database_path: "workspace-v4.sqlite".into(),
             canonical_root: "/music".into(),
             local_root: r"C:\Music".into(),
             albums: vec![solo, collaboration],
@@ -8727,7 +8708,7 @@ mod tests {
         let mut state = LibraryState::from_snapshot(MediaSnapshot {
             artist_catalog: None,
             schema_version: crate::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".into(),
+            database_path: "workspace-v4.sqlite".into(),
             canonical_root: "/music".into(),
             local_root: r"C:\Music".into(),
             albums: vec![release],
@@ -8771,7 +8752,7 @@ mod tests {
         let mut state = LibraryState::from_snapshot(MediaSnapshot {
             artist_catalog: None,
             schema_version: crate::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".into(),
+            database_path: "workspace-v4.sqlite".into(),
             canonical_root: "/music".into(),
             local_root: r"D:\Portable Music".into(),
             albums: vec![various, soundtrack, curated],
@@ -8871,7 +8852,7 @@ mod tests {
         let mut state = LibraryState::from_snapshot(MediaSnapshot {
             artist_catalog: None,
             schema_version: crate::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".into(),
+            database_path: "workspace-v4.sqlite".into(),
             canonical_root: "/music".into(),
             local_root: r"C:\Music".into(),
             albums: vec![soundtrack, various, fallback, owned],
@@ -8966,21 +8947,18 @@ mod tests {
                 state: AlbumState::TimeoutActive,
                 selected: false,
                 bypass_override: false,
-                opposing_override: false,
             },
             AlbumEntry {
                 snapshot: album("g", "Alpha", "No", "bypassed"),
                 state: AlbumState::Bypassed,
                 selected: false,
                 bypass_override: false,
-                opposing_override: false,
             },
             AlbumEntry {
                 snapshot: album("h", "Alpha", "Resume", "incomplete"),
                 state: AlbumState::Incomplete,
                 selected: false,
                 bypass_override: false,
-                opposing_override: false,
             },
         ]);
         for album in &mut state.albums {
@@ -8992,7 +8970,6 @@ mod tests {
             StatusFilter::Incomplete,
             StatusFilter::Bypassed,
             StatusFilter::PartialTimeout,
-            StatusFilter::Overridden,
         ]);
         state.artist_classification_statuses.insert(
             artist_projection_identity("Alpha"),
@@ -9187,37 +9164,6 @@ mod tests {
         assert_eq!(state.focused_status_count(StatusFilter::Unprocessed), 0);
     }
 
-    #[test]
-    fn focused_artist_counts_keep_overrides_separate_from_bypassed_and_complete() {
-        let mut state = artist_library();
-        state.focused_artist = Some("Alpha".to_string());
-        let overrides = HashSet::from(["a".to_string()]);
-
-        assert_eq!(
-            state.focused_status_count_with_overrides(StatusFilter::All, &overrides),
-            2
-        );
-        assert_eq!(
-            state.focused_status_count_with_overrides(StatusFilter::Bypassed, &overrides),
-            0
-        );
-        assert_eq!(
-            state.focused_status_count_with_overrides(StatusFilter::PartialTimeout, &overrides),
-            0
-        );
-        assert_eq!(
-            state.focused_status_count_with_overrides(StatusFilter::Overridden, &overrides),
-            1
-        );
-        assert_eq!(
-            state.focused_status_count_with_overrides(StatusFilter::Processed, &overrides),
-            1
-        );
-        assert_eq!(
-            state.focused_status_count_with_overrides(StatusFilter::ArtistComplete, &overrides),
-            0
-        );
-    }
 
     #[test]
     fn ordinary_album_selection_is_exclusive_but_radio_selection_stays_additive() {
@@ -9959,7 +9905,7 @@ mod tests {
             MediaSnapshot {
                 artist_catalog: None,
                 schema_version: crate::media_database::SCHEMA_VERSION,
-                database_path: "splined.db".to_string(),
+                database_path: "workspace-v4.sqlite".to_string(),
                 canonical_root: "/music".to_string(),
                 local_root: r"C:\Music".to_string(),
                 albums: vec![{
@@ -10018,7 +9964,7 @@ mod tests {
             MediaSnapshot {
                 artist_catalog: None,
                 schema_version: crate::media_database::SCHEMA_VERSION,
-                database_path: "splined.db".to_string(),
+                database_path: "workspace-v4.sqlite".to_string(),
                 canonical_root: "/music".to_string(),
                 local_root: r"C:\Music".to_string(),
                 albums: vec![
@@ -10411,7 +10357,7 @@ mod tests {
             MediaSnapshot {
                 artist_catalog: None,
                 schema_version: crate::media_database::SCHEMA_VERSION,
-                database_path: "splined.db".into(),
+                database_path: "workspace-v4.sqlite".into(),
                 canonical_root: "/music".into(),
                 local_root: r"C:\Music".into(),
                 albums: vec![
@@ -10474,7 +10420,7 @@ mod tests {
             MediaSnapshot {
                 artist_catalog: None,
                 schema_version: crate::media_database::SCHEMA_VERSION,
-                database_path: "splined.db".to_string(),
+                database_path: "workspace-v4.sqlite".to_string(),
                 canonical_root: "/music".to_string(),
                 local_root: r"C:\Music".to_string(),
                 albums: vec![own, second, done, needs_repair, featured, compiled],
@@ -10581,7 +10527,7 @@ mod tests {
             MediaSnapshot {
                 artist_catalog: None,
                 schema_version: crate::media_database::SCHEMA_VERSION,
-                database_path: "splined.db".to_string(),
+                database_path: "workspace-v4.sqlite".to_string(),
                 canonical_root: "/music".to_string(),
                 local_root: r"C:\Music".to_string(),
                 albums: vec![fresh, done, bypassed, timed_out, compilation],

@@ -7,4 +7,3 @@ CREATE TABLE IF NOT EXISTS web_admin_accounts (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_login_at TIMESTAMPTZ
 );
-

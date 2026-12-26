@@ -24,19 +24,14 @@ from .media_state_policy import (
     activate_media_state_policy, validate_media_state_policy, write_media_state_policy,
 )
 from .media_classification_settings import (
-    from_config, shared_snapshot_in_transaction, validate_portable_settings,
+    from_config, validate_portable_settings,
 )
 
-FORMAT = "SPLINED-SETTINGS-BACKUP/1"
+FORMAT = "SPLINED-WEBGUI-V4-BACKUP/1"
 MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
 MAX_ENTRY_BYTES = 1024 * 1024
-CONTRACTS = (
-    "media-state-classification.json", "comp-report-policy.json", "lifecycle-policy.json",
-    "media-classification-settings.json", "settings-ui.json",
-)
 MEDIA_POLICY = "postgres/media-state-classification.json"
 COMP_POLICY = "postgres/comp-report-policy.json"
-SHARED_SETTINGS = "postgres/media-classification-settings.json"
 REQUIRED = {"config.toml", MEDIA_POLICY, COMP_POLICY}
 CREDENTIALS = {f"credentials/{name}": name for name in core.FIXED_CREDENTIAL_FILES.values()}
 BACKUP_NAME = re.compile(r"SPLINED-WebGUI-Settings-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.spl")
@@ -125,8 +120,7 @@ def reset_archive(runtime, filename, archive):
 
 def _validate_files(files):
     allowed = REQUIRED | CREDENTIALS.keys() | {
-        *(f"contracts/{name}" for name in CONTRACTS),
-        "contracts/storage-paths.json", "browser.json", SHARED_SETTINGS,
+        "browser.json",
     }
     if (not isinstance(files, dict) or not REQUIRED <= files.keys() <= allowed
             or any(not isinstance(text, str) or len(text.encode("utf-8")) > MAX_ENTRY_BYTES
@@ -170,7 +164,7 @@ def _existing_file(path):
     return content
 
 
-def export_archive(runtime, schema, browser, password):
+def export_archive(runtime, browser, password):
     config = _existing_file(runtime.config_file)
     if config is None:
         raise ValueError("Save Setup before creating a Settings backup")
@@ -190,16 +184,6 @@ def export_archive(runtime, schema, browser, password):
         validate_comp_report_policy(comp["policy"])
         files[MEDIA_POLICY] = json.dumps(media)
         files[COMP_POLICY] = json.dumps(comp)
-        if from_config(saved)["sharing_enabled"]:
-            shared = db.raw.execute(
-                "SELECT settings, revision FROM media_classification_settings WHERE singleton"
-            ).fetchone()
-            if shared is None or not validate_portable_settings(shared["settings"])["sharing_enabled"]:
-                raise ValueError("Shared Media Classification is unavailable")
-            files[SHARED_SETTINGS] = json.dumps(shared)
-    for name in CONTRACTS:
-        files[f"contracts/{name}"] = (schema / name).read_text(encoding="utf-8")
-    files["contracts/storage-paths.json"] = Path(__file__).with_name("storage-paths.json").read_text(encoding="utf-8")
     for entry, filename in CREDENTIALS.items():
         data = _existing_file(runtime.credentials / filename)
         if data is not None:
@@ -227,16 +211,6 @@ def restore_archive(runtime, archive, password, database_url):
     media = validate_media_state_policy(_json_object(files[MEDIA_POLICY], "Media State").get("policy"))
     comp = validate_comp_report_policy(_json_object(files[COMP_POLICY], "COMP").get("policy"))
     cfg["media_classification"] = from_config(cfg)
-    shared = None
-    if cfg["media_classification"]["sharing_enabled"]:
-        if SHARED_SETTINGS not in files:
-            raise ValueError("The backup is missing the active shared Media Classification revision")
-        shared = validate_portable_settings(_json_object(files[SHARED_SETTINGS], "Media Classification").get("settings"))
-        if not shared["sharing_enabled"]:
-            raise ValueError("The backup contains an invalid shared Media Classification revision")
-    for name, text in files.items():
-        if name.startswith("contracts/"):
-            _json_object(text, "reference contract")
     credentials = {}
     for entry, filename in CREDENTIALS.items():
         if entry in files:
@@ -255,8 +229,6 @@ def restore_archive(runtime, archive, password, database_url):
         cfg.setdefault("webgui", {}).pop(key, None)
         if key in runtime.cfg.get("webgui", {}):
             cfg["webgui"][key] = runtime.cfg["webgui"][key]
-    if shared is not None:
-        cfg["media_classification"] = deepcopy(shared)
     snapshots = {}
 
     def persist_settings(validated):
@@ -268,13 +240,6 @@ def restore_archive(runtime, archive, password, database_url):
                 db.raw.execute("SET LOCAL statement_timeout = '5s'")
                 snapshots["media"] = write_media_state_policy(db, media, updated_by="webgui-settings-restore")
                 snapshots["comp"] = write_comp_report_policy(db, comp, updated_by="webgui-settings-restore")
-                if shared is not None:
-                    current = shared_snapshot_in_transaction(db)
-                    if current is None:
-                        current = shared_snapshot_in_transaction(db, shared)
-                    if current[1] != shared:
-                        current = shared_snapshot_in_transaction(db, shared, current[0])
-                    snapshots["shared"] = current
                 for path, data in writes.items():
                     core.atomic_write(path, data)
                     published.append(path)

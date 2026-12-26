@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "policy_id": "splined-comp-report-v1",
+  "artist_identity": {
+    "selected_artist_precedence": true,
+    "credit_separators": [
+      "\\u0000",
+      ";",
+      "/",
+      " feat. ",
+      " featuring ",
+      " with ",
+      " vs. "
+    ],
+    "normalization": {
+      "case_fold": true,
+      "unicode_nfkd": true,
+      "collapse_whitespace": true,
+      "strip_leading_symbols": [
+        "*"
+      ],
+      "remove_leading_articles": [
+        "the"
+      ],
+      "word_equivalents": {
+        "&": "and"
+      }
+    },
+    "local_artist_alias": {
+      "minimum_score": 85,
+      "exact_score": 100,
+      "limit": 10
+    },
+    "musicbrainz_artist_search": {
+      "enabled": true,
+      "minimum_score": 70,
+      "limit": 10
+    }
+  },
+  "recording_search": {
+    "minimum_score": 55,
+    "exact_recording_score": 100,
+    "related_work_score": 95,
+    "maximum_non_exact_score": 94,
+    "limit": 50,
+    "detail_lookup_limit": 8
+  },
+  "result_grouping": {
+    "percentage_bands": [
+      95,
+      90,
+      80,
+      70,
+      55
+    ],
+    "release_family_order": [
+      "album",
+      "single",
+      "ep",
+      "soundtrack",
+      "compilation",
+      "broadcast",
+      "other"
+    ],
+    "official_releases_only": true
+  },
+  "classification": {
+    "track_rows": {
+      "blue": {
+        "condition": "pending_artwork",
+        "color": "blue",
+        "label": "Pending artwork"
+      },
+      "green": {
+        "condition": "verified_complete_at_preferred_size",
+        "color": "green",
+        "label": "Artwork complete"
+      },
+      "purple": {
+        "condition": "embedding_issues",
+        "color": "purple",
+        "label": "Embedded thumbnail needs attention"
+      }
+    },
+    "report_error_color": "red",
+    "preserve_on_pending": [
+      "green",
+      "purple"
+    ],
+    "actions": {
+      "repair_comp": {
+        "from": "purple",
+        "current": "green"
+      }
+    },
+    "album_card_frames": [
+      "comp_embedding_issues",
+      "tracks_complete",
+      "pending_artwork"
+    ],
+    "embedding_action": "embed_comp"
+  },
+  "existing_artwork": {
+    "show_before_remote_search": true,
+    "reuse_if_identity_pending": true,
+    "completion_requires_authoritative_ids": true
+  },
+  "batch": {
+    "completion_states": [
+      "completed",
+      "unresolved",
+      "failed"
+    ],
+    "pin_policy_revision": true,
+    "refresh_report_after_each_track": true
+  }
+}

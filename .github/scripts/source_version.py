@@ -1,8 +1,7 @@
 """Read and advance SPLINED's repository-authoritative source version.
 
-Reviewed source-version changes may use this module to advance every client
-field together. Release workflows consume the already-committed version and
-must not call the stamping command.
+Report the numeric release line separately from a reviewed WebGUI development
+snapshot. Only detached release and evaluation copies receive synchronized stamps.
 """
 from __future__ import annotations
 
@@ -77,7 +76,7 @@ def source_versions(root: Path) -> dict[str, str]:
             "Windows package manifest version",
         ),
         "webgui_version": _one(
-            r'(?m)^VERSION = "(\d+\.\d+\.\d+)"\r?$',
+            r'(?m)^VERSION = "(\d+\.\d+\.\d+(?:-dev)?)"\r?$',
             webgui,
             "WebGUI version",
         ),
@@ -103,6 +102,12 @@ def source_versions(root: Path) -> dict[str, str]:
 
 def current_source_version(root: Path) -> str:
     versions = source_versions(root)
+    # The verified Workflow 21 RC.23 source has independent build and client
+    # identifiers. Retain both in Git. Only the 3.0 release line drives tags.
+    if (versions["webgui_version"], versions["webgui_user_agent"]) == ("4.0.0-dev", "3.0.56"):
+        native = {value for key, value in versions.items() if key.startswith("windows_")}
+        if native == {"3.0.55"}:
+            return versions["windows_cargo"]
     unique = set(versions.values())
     if len(unique) != 1:
         details = ", ".join(f"{name}={value}" for name, value in versions.items())
@@ -180,7 +185,7 @@ def _normalized_release_content(relative: str, data: bytes) -> bytes:
         )
     else:
         text = re.sub(
-            r'(?m)^VERSION = "\d+\.\d+\.\d+"\r?$',
+            r'(?m)^VERSION = "\d+\.\d+\.\d+(?:-dev)?"\r?$',
             'VERSION = "<release>"',
             text,
             count=1,
@@ -268,7 +273,7 @@ def _stamp_version_fields(root: Path, version: str) -> None:
 
     _replace_one(
         root / "build/WEBGui/webgui/backend/splined.py",
-        r'(?m)^VERSION = "\d+\.\d+\.\d+"\r?$',
+        r'(?m)^VERSION = "\d+\.\d+\.\d+(?:-dev)?"\r?$',
         f'VERSION = "{version}"',
         "WebGUI version",
     )

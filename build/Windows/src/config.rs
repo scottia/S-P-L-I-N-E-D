@@ -112,17 +112,6 @@ pub struct ScanConfig {
     /// Older Config v5 files omit this field and continue to use `cache_dir`.
     #[serde(default)]
     pub temporary_cache_dir: String,
-    /// Use rollback journaling for an intentionally shared/network SQLite file.
-    #[serde(default)]
-    pub sqlite_shared: bool,
-    /// Coordinate Album and COMP artwork overrides with WebGUI PostgreSQL,
-    /// independently of SQLite journaling mode.
-    #[serde(default)]
-    pub postgres_coordination: bool,
-    /// Optional coordination between Windows clients sharing one SQLite file.
-    /// SQLite's own locking remains active when this is disabled.
-    #[serde(default)]
-    pub windows_client_lock: bool,
     #[serde(default = "default_log_dir")]
     pub log_dir: String,
     pub scan_library_dir: String,
@@ -373,6 +362,12 @@ impl Default for AiSplinedConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct WindowsDirectories {
     #[serde(skip_serializing_if = "String::is_empty")]
+    pub database: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub temporary_cache: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub credentials: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub artist_art: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub samples: String,
@@ -382,11 +377,14 @@ pub struct WindowsDirectories {
 
 impl WindowsDirectories {
     fn is_empty(&self) -> bool {
-        self.artist_art.is_empty() && self.samples.is_empty() && self.logs.is_empty()
+        self == &Self::default()
     }
 
     fn validate(&self) -> Result<(), String> {
         for (label, value) in [
+            ("Database Directory", &self.database),
+            ("Temporary Cache Directory", &self.temporary_cache),
+            ("Provider Credential Directory", &self.credentials),
             ("V/A / OST Artist Images Directory", &self.artist_art),
             ("Sample Images Directory", &self.samples),
             ("Log Directory", &self.logs),
@@ -403,6 +401,9 @@ pub fn validate_local_directory(value: &str, label: &str) -> Result<(), String> 
         && (!path.is_absolute() || path.components().any(|part| part == std::path::Component::ParentDir))
     {
         return Err(format!("{label} must be an absolute folder path without parent traversal."));
+    }
+    if path.components().any(|part| part.as_os_str().eq_ignore_ascii_case("v2_common")) {
+        return Err(format!("{label} must be outside v2_common."));
     }
     Ok(())
 }
@@ -453,12 +454,9 @@ pub struct Config {
     pub logging: LoggingConfig,
     #[serde(default)]
     pub history: HistoryConfig,
-    /// Presentation-only media classification settings shared by Windows and WebGUI.
+    /// Media classification settings for this installation.
     #[serde(default)]
     pub media_classification: MediaClassificationSettings,
-    /// Local presentation preset retained while the shared preset is active.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub media_classification_local: Option<MediaClassificationSettings>,
 }
 
 fn default_config_version() -> u32 {
@@ -485,9 +483,6 @@ impl Default for ScanConfig {
             cache_dir: DEFAULT_DATABASE_DIR.to_string(),
             shared_artist_art_dir: String::new(),
             temporary_cache_dir: DEFAULT_CACHE_DIR.to_string(),
-            sqlite_shared: false,
-            postgres_coordination: false,
-            windows_client_lock: false,
             log_dir: default_log_dir(),
             scan_library_dir: DEFAULT_SCAN_LIBRARY_DIR.to_string(),
             index_batch_size: default_index_batch_size(),
@@ -653,7 +648,6 @@ impl Default for Config {
             logging: LoggingConfig::default(),
             history: HistoryConfig::default(),
             media_classification: MediaClassificationSettings::default(),
-            media_classification_local: None,
         }
     }
 }
@@ -663,7 +657,7 @@ pub fn config_path() -> Option<PathBuf> {
 }
 
 pub fn config_path_for_root(root: &Path) -> PathBuf {
-    crate::portable::default_configuration_directory(root).join("config.toml")
+    crate::portable::default_configuration_directory(root).join("workspace.toml")
 }
 
 pub fn default_toml() -> Result<String, toml::ser::Error> {
@@ -748,9 +742,6 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
     config.windows_directories.validate()?;
     config.sources.validate_artist_art_limits()?;
     config.media_classification = config.media_classification.normalized();
-    config.media_classification_local = config
-        .media_classification_local
-        .map(|saved| saved.normalized());
 
     if config.config_version != CURRENT_CONFIG_VERSION {
         return Err(format!(
@@ -1013,12 +1004,6 @@ pub fn load_config_at_path(path: &Path, runtime_root: &Path) -> Result<Config, S
         )
     })?;
 
-    let coordination_explicit = toml::from_str::<toml::Value>(&text).ok().and_then(|value| {
-        value
-            .get("scan")
-            .and_then(|scan| scan.get("postgres_coordination"))
-            .and_then(toml::Value::as_bool)
-    });
     let mut config = parse_config(&text).map_err(|error| {
         format!(
             "Config v5 could not be loaded from {}:\n{error}",
@@ -1031,15 +1016,7 @@ pub fn load_config_at_path(path: &Path, runtime_root: &Path) -> Result<Config, S
         .unwrap_or_else(|| display_path(runtime_root));
     resolve_runtime_paths(&mut config, runtime_root);
     if let Some(storage) = path.parent().and_then(crate::storage::Storage::for_config_dir) {
-        config.apply_storage(&storage?);
-    }
-    if coordination_explicit.is_none()
-        && config.scan.sqlite_shared
-        && Path::new(&config.credentials.credential_dir)
-            .join("album-coordination.json")
-            .is_file()
-    {
-        config.scan.postgres_coordination = true;
+        config.apply_checked_storage(storage?)?;
     }
 
     Ok(config)
@@ -1047,21 +1024,30 @@ pub fn load_config_at_path(path: &Path, runtime_root: &Path) -> Result<Config, S
 
 impl Config {
     pub fn storage(&self) -> Option<crate::storage::Storage> {
-        crate::storage::Storage::new(PathBuf::from(&self.storage_root)).ok()
+        crate::storage::Storage::new(PathBuf::from(&self.storage_root))
+            .ok().map(|storage| storage.with_directories(&self.windows_directories))
+    }
+
+    fn apply_checked_storage(&mut self, storage: crate::storage::Storage) -> Result<(), String> {
+        let resolved = storage.with_directories(&self.windows_directories);
+        resolved.validate_paths()?;
+        self.apply_resolved_storage(&resolved);
+        Ok(())
     }
 
     pub fn apply_storage(&mut self, storage: &crate::storage::Storage) {
+        self.apply_resolved_storage(&storage.clone().with_directories(&self.windows_directories));
+    }
+
+    fn apply_resolved_storage(&mut self, storage: &crate::storage::Storage) {
         let display = |purpose| display_path(&storage.path(purpose));
-        let selected = |purpose, value: &str| {
-            if value.trim().is_empty() { display(purpose) } else { value.trim().to_owned() }
-        };
         self.storage_root = display_path(storage.root());
         self.configuration_path = display("config_windows");
         self.scan.cache_dir = display("sqlite");
         self.scan.temporary_cache_dir = display("tmp");
-        self.scan.shared_artist_art_dir = selected("artist_art", &self.windows_directories.artist_art);
-        self.scan.log_dir = selected("sqlite_logs", &self.windows_directories.logs);
-        self.samples.sample_dir = selected("samples", &self.windows_directories.samples);
+        self.scan.shared_artist_art_dir = display("artist_art");
+        self.scan.log_dir = display("sqlite_logs");
+        self.samples.sample_dir = display("samples");
         self.credentials.credential_dir = display("credentials_windows");
         let credentials = storage.path("credentials_windows");
         self.fanarttv.credential_file = display_path(&credentials.join("fanarttv.json"));
@@ -1286,7 +1272,7 @@ pub fn load_config_text_at_root(text: &str, root: &Path) -> Result<Config, Strin
     resolve_runtime_paths(&mut config, root);
     if !config.storage_root.is_empty() {
         let storage = crate::storage::Storage::new(PathBuf::from(&config.storage_root))?;
-        config.apply_storage(&storage);
+        config.apply_checked_storage(storage)?;
     }
     Ok(config)
 }
@@ -1318,8 +1304,6 @@ mod tests {
         assert_eq!(config.verbosity, Verbosity::Info);
         assert!(config.scan.scan_mode);
         assert!(!config.scan.library_scan);
-        assert!(!config.scan.postgres_coordination);
-        assert!(!config.scan.windows_client_lock);
         assert_eq!(config.scan.cache_dir, "_db");
         assert_eq!(config.scan.temporary_cache_dir, "_cache");
         assert!(config.scan.scan_library_dir.is_empty());
@@ -1365,7 +1349,7 @@ mod tests {
 
         let mut config = first_run_config_at_root(root.path()).unwrap();
         assert!(draft.is_file());
-        assert!(!root.path().join("config.toml").exists());
+        assert!(!root.path().join("workspace.toml").exists());
         assert!(!root.path().join("ui.toml").exists());
 
         config.configuration_path = root.path().to_string_lossy().into_owned();
@@ -1394,7 +1378,7 @@ mod tests {
         );
         assert!(config.source_policies["amazon"].enabled);
         assert!(config.source_policies["amazon"].includes_artist_art("amazon"));
-        assert!(!temp.path().join("config.toml").exists());
+        assert!(!temp.path().join("workspace.toml").exists());
         assert!(!temp.path().join("ui.toml").exists());
     }
 
@@ -1409,45 +1393,7 @@ mod tests {
         assert!(parse_config(&toml::to_string(&config).unwrap()).is_err());
     }
 
-    #[test]
-    fn older_shared_config_defaults_optional_coordination_controls_off() {
-        let mut config = Config::default();
-        config.scan.sqlite_shared = true;
-        let mut value = toml::Value::try_from(&config).unwrap();
-        value["scan"]
-            .as_table_mut()
-            .unwrap()
-            .remove("windows_client_lock");
-        value["scan"]
-            .as_table_mut()
-            .unwrap()
-            .remove("postgres_coordination");
-        let parsed: Config = toml::from_str(&toml::to_string(&value).unwrap()).unwrap();
-        assert!(parsed.scan.sqlite_shared);
-        assert!(!parsed.scan.postgres_coordination);
-        assert!(!parsed.scan.windows_client_lock);
-    }
 
-    #[test]
-    fn older_shared_config_preserves_existing_album_coordination_opt_in() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let mut config = Config::default();
-        config.scan.sqlite_shared = true;
-        let mut value = toml::Value::try_from(&config).unwrap();
-        value["scan"]
-            .as_table_mut()
-            .unwrap()
-            .remove("postgres_coordination");
-        let credentials = temp.path().join("credentials");
-        std::fs::create_dir_all(&credentials).unwrap();
-        std::fs::write(credentials.join("album-coordination.json"), "{}\n").unwrap();
-        let path = temp.path().join("config.toml");
-        std::fs::write(&path, toml::to_string(&value).unwrap()).unwrap();
-
-        let loaded = load_config_at_path(&path, temp.path()).unwrap();
-
-        assert!(loaded.scan.postgres_coordination);
-    }
 
     #[test]
     fn default_toml_uses_only_relative_application_owned_paths() {
@@ -1669,14 +1615,14 @@ mod tests {
         let before_layout = AppLayout::from_root(resolved_root.clone());
         let after_layout = AppLayout::from_root(resolved_root.clone());
         assert_eq!(before_layout, after_layout);
-        assert_eq!(after_layout.config_file, portable_root.join("config.toml"));
+        assert_eq!(after_layout.config_file, portable_root.join("workspace.toml"));
         let source = parse_config(&default_toml().unwrap()).unwrap();
         let mut before = source.clone();
         let mut after = source;
         resolve_runtime_paths(&mut before, &resolved_root);
         resolve_runtime_paths(&mut after, &resolved_root);
         assert_eq!(before, after);
-        let expected_database = portable_root.join("_db").join("splined.db");
+        let expected_database = portable_root.join("_db").join("workspace-v4.sqlite");
         assert_eq!(database_path(&before.scan.cache_dir), expected_database);
         assert_eq!(database_path(&after.scan.cache_dir), expected_database);
 
@@ -1692,7 +1638,7 @@ mod tests {
         assert_eq!(explicit.scan.cache_dir, expected.scan.cache_dir);
         assert_eq!(
             database_path(&explicit.scan.cache_dir),
-            PathBuf::from(r"\\server\share\SPLINED database\splined.db")
+            PathBuf::from(r"\\server\share\SPLINED database\workspace-v4.sqlite")
         );
         assert_eq!(
             explicit.scan.temporary_cache_dir,
