@@ -1419,6 +1419,8 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #trackMeter { width:100%; height:6px; accent-color:var(--accent); }
   & #reportTools, & #reportActions, & #trackSteps { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
   & #reportActions { grid-area:footer; justify-content:flex-end; margin-left:auto; max-width:100%; }
+  & #reportSummary #reportActions { justify-content:center; margin:14px auto 0; }
+  & #taskReport #reportClose { border:0; }
   & #taskReport > #reportActions {
     width:100%; padding:8px var(--pad); border-top:1px solid var(--hair); background:var(--surface);
   }
@@ -1460,7 +1462,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   }
   & #taskReport #trackList #fallbackReport .fallback-track:disabled { opacity:.8; }
   & #taskReport #trackList #trackSearch::placeholder { color:var(--sub); }
-  & #reportSummary #summaryDetail { margin:12px auto 20px; }
+  & #reportSummary #summaryDetail { max-width:380px; margin:12px auto 20px; }
   & #taskReport #taskEditor #musicbrainzReview .musicbrainz-review-heading {
     display:flex; align-items:center; justify-content:flex-start; margin:4px 0; gap:4px 9px;
     & > div { flex:1 1 auto; min-width:0; font-size:17px; }
@@ -1520,7 +1522,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     display:block; line-height:1.25; overflow-wrap:anywhere;
   }
   & #reportSummary { grid-area:work; display:grid; place-items:center; overflow:auto; padding:20px; text-align:center; }
-  & #reportSummary > div { max-width:380px; min-width:0; }
+  & #reportSummary > div { width:min(100%,480px); min-width:0; }
   & #summaryMark { display:grid; place-items:center; margin:0 auto 18px; border-radius:50%; height:76px; width:76px; font-size:36px; color:var(--accent); background:color-mix(in srgb,currentColor 10%,transparent); }
   & #summaryTitle { font-size:clamp(20px,3cqw,32px); }
   & #summaryDetail { line-height:1.55; color:var(--sub); font-size:15px; }
@@ -1630,7 +1632,9 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     & #reportThumb { width:36px; height:36px; }
     & #reportScope, & #trackProgress { font-size:12px; }
     & #reportSummary { padding:8px; }
-    & #reportSummary :is(#summaryMark,#summaryDetail,#reviewNext) { display:none; }
+    & #reportSummary :is(#summaryMark,#summaryDetail) { display:none; }
+    & #reportSummary #reviewNext { margin-top:8px; }
+    & #reportSummary #reportActions { margin-top:8px; }
     & #taskReport #taskEditor {
       grid-template:"identity" auto "live" minmax(0,var(--preview-height,30dvh)) "resize" auto "choices" minmax(0,1fr) "commit" auto / minmax(0,1fr);
     }

@@ -947,8 +947,10 @@ const displayProfiles = (() => {
   });
   function placeReportActions() {
     const report = $("taskReport");
-    const editing = task === "report" && !$("taskEditor").hidden && !report.classList.contains("show-tracks");
-    place(editing ? $("taskCommit") : report, "reportActions");
+    // Keep a single action row. The compact Tracks view hides the editor footer.
+    const summary = task !== "report" || !$("reportSummary").hidden;
+    const footer = report.classList.contains("show-tracks") ? report : $("taskCommit");
+    place(summary ? $("reviewNext").parentElement : footer, "reportActions");
   }
   function syncStop() {
     const button = $("displayStop");
