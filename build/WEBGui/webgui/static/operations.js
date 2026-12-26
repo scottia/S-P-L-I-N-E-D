@@ -1068,7 +1068,7 @@ async function enqueueComp(albumId, keys, artistId = "", signal = null) {
   await reviewJob(result.id, true);
 }
 function compBulkLaunchTargets(tracks) {
-  return tracks.filter(track => !track.checking && !track.checkError && ["blue", "purple"].includes(track.status));
+  return tracks.filter(track => !track.checking && !track.checkStopped && !track.checkError && ["blue", "purple"].includes(track.status));
 }
 function fallbackCompLaunchTargets(trackKey = "") {
   if (trackKey) {
@@ -1148,6 +1148,7 @@ async function launchCandidateWork(signal = null) {
 }
 async function stopCandidateWork(related = null) {
   if (state.launchStopping) return;
+  abortCompReads();
   state.stopGeneration = (state.stopGeneration || 0) + 1;
   const request = state.selectionRequest;
   const batch = typeof displayProfiles !== "undefined" && state.jobs.some(displayProfiles.ownsBatch);

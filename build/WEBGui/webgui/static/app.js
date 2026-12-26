@@ -402,6 +402,7 @@ function updateSourceCounts(kind, candidates) {
   state.sourceCounts[kind] = counts;
 }
 function clearFocusCandidates() {
+  abortCompReads();
   state.compReleaseReview = null;
   state.artistArtSearch?.abort();
   state.artistArtSearch = null;
@@ -949,6 +950,7 @@ function applyCompTrackStatus(track, result) {
   const stable = activeCompClassification().preserve_on_pending || [];
   const key = track.key, classification = result;
   delete track.checking;
+  delete track.checkStopped;
   if (revised === "check-error") track.checkError = result.checkError || "Thumbnail validation failed";
   if (revised === "green") { delete track.skipped; delete track.repairError; }
   if (revised === "green" || (result.save_existing_sha256 && result.save_existing_sha256 !== track.save_existing_sha256))
@@ -2671,32 +2673,107 @@ function renderFallbackOverview() {
   $("topSongs").textContent = "";
 }
 
-async function probeFallbackStatuses({onOpen = false} = {}) {
+// These report reads can overlap. Stopping them must not cancel queue jobs
+// or start a fresh verification of the entire album.
+const compReads = {checks: null, preview: null};
+function abortCompChecks() {
+  const checks = compReads.checks;
+  if (!checks) return;
+  compReads.checks = null;
+  checks.controller.abort();
+  for (const {track} of checks.targets) {
+    if (!track.checking) continue;
+    delete track.checking;
+    track.checkStopped = true;
+  }
+}
+function abortCompReads() {
+  abortCompChecks();
+  compReads.preview?.abort();
+  compReads.preview = null;
+}
+function stopCompReads() {
+  const checking = !!compReads.checks;
+  abortCompReads();
+  renderCompWorkspace();
+  setStatus(checking ? "Artwork checks stopped · Resume checks to continue" : "Track preview stopped");
+}
+
+async function readCompPreview(albumId, key) {
+  compReads.preview?.abort();
+  const controller = compReads.preview = new AbortController();
+  displayProfiles.syncStop();
+  try {
+    const track = await api("/api/fallback/track?id=" + encodeURIComponent(albumId)
+      + "&key=" + encodeURIComponent(key), {signal: controller.signal});
+    return controller.signal.aborted ? null : track;
+  } catch (error) {
+    if (!controller.signal.aborted) throw error;
+    return null;
+  } finally {
+    if (compReads.preview === controller) {
+      compReads.preview = null;
+      displayProfiles.syncStop();
+    }
+  }
+}
+
+async function checkCompTracks(targets, isCurrent, onBatch, overview = false) {
+  // Overview checks are background work and never own the report controls.
+  const controller = new AbortController();
+  if (!overview) {
+    abortCompChecks();
+    compReads.checks = {controller, targets};
+    for (const {track} of targets) {
+      delete track.checkStopped;
+      track.checking = true;
+    }
+    renderCompWorkspace();
+    displayProfiles.syncStop();
+  }
+  const current = () => !controller.signal.aborted && isCurrent();
+  try {
+    for (let offset = 0; offset < targets.length && current(); offset += 3) {
+      const batch = targets.slice(offset, offset + 3);
+      const results = await Promise.allSettled(batch.map(({albumId, track}) =>
+        api("/api/fallback/track-status?id=" + encodeURIComponent(albumId)
+          + "&key=" + encodeURIComponent(track.key), {signal: controller.signal})));
+      if (!current()) return false;
+      results.forEach((result, index) => {
+        const {track} = batch[index];
+        if (!overview && !track.checking) return;
+        applyCompTrackStatus(track, result.status === "fulfilled" ? result.value
+          : {status: "check-error", repairable: false, checkError: result.reason?.message || "Thumbnail validation failed"});
+      });
+      onBatch();
+    }
+    return current();
+  } finally {
+    if (compReads.checks?.controller === controller) {
+      compReads.checks = null;
+      displayProfiles.syncStop();
+    }
+  }
+}
+
+async function probeFallbackStatuses({onOpen = false, resume = false} = {}) {
   const request = ++state.fallbackStatusRequest, albumId = state.album?.id;
-  const targets = state.fallbackTracks;
+  const tracks = state.fallbackTracks;
   if (!albumId || state.editorMode !== "fallback") return;
-  if (!targets.length) {
-    setStatus(`COMP report ready · ${state.fallbackTracks.length} tracks · 0 verified`);
+  if (!tracks.length) {
+    setStatus("COMP report ready · 0 tracks · 0 verified");
     return;
   }
-  for (const track of targets) track.checking = true;
-  renderCompWorkspace();
-  for (let offset = 0; offset < targets.length; offset += 3) {
-    const batch = targets.slice(offset, offset + 3);
-    const results = await Promise.allSettled(batch.map(track =>
-      api("/api/fallback/track-status?id=" + encodeURIComponent(albumId) + "&key=" + encodeURIComponent(track.key))));
-    if (request !== state.fallbackStatusRequest || albumId !== state.album?.id || state.editorMode !== "fallback") return;
-    results.forEach((result, index) => {
-      if (!batch[index].checking) return;
-      if (result.status === "fulfilled") applyCompTrackStatus(batch[index], result.value);
-      else applyCompTrackStatus(batch[index], {status: "check-error", repairable: false, checkError: result.reason?.message || "Thumbnail validation failed"});
-    });
-    state.fallbackAlbumNameEvidence.set(albumId, {tracks: targets, trackCount: Number(state.album.tracks)});
+  const targets = tracks.filter(track => !resume || track.checkStopped).map(track => ({albumId, track}));
+  const isCurrent = () => request === state.fallbackStatusRequest && albumId === state.album?.id
+    && state.editorMode === "fallback" && tracks === state.fallbackTracks;
+  const completed = await checkCompTracks(targets, isCurrent, () => {
+    state.fallbackAlbumNameEvidence.set(albumId, {tracks, trackCount: Number(state.album.tracks)});
     refreshCompLibraryStatus(); renderHero();
-  }
-  if (request !== state.fallbackStatusRequest || albumId !== state.album?.id || state.editorMode !== "fallback") return;
-  const failures = targets.filter(track => track.checkError).length;
-  const validated = targets.filter(compTrackVerified).length;
+  });
+  if (!completed || !isCurrent()) return;
+  const failures = tracks.filter(track => track.checkError).length;
+  const validated = tracks.filter(compTrackVerified).length;
   setStatus(`COMP report ready · ${state.fallbackTracks.length} tracks · ${validated} verified${failures ? ` · ${failures} retry needed` : ""}`, failures ? "error" : "ready");
   if (onOpen) startPendingCompReview();
 }
@@ -2752,7 +2829,7 @@ function startPendingCompReview() {
   if (state.server?.mode !== "write" || compReviewLocked() || processingBlocked() ||
       state.queuedDecision || state.compTrack || state.fallbackTrack || $("workspaceDialog").open) return;
   const {tracks, remaining} = compReportProgress(compReportGroups());
-  if (!remaining || tracks.some(track => track.checking)) return;
+  if (!remaining || tracks.some(track => track.checking || track.checkStopped)) return;
   const artist = state.compReportVisible;
   const pending = (artist ? compBulkLaunchTargets(tracks) : fallbackCompLaunchTargets()).filter(track =>
     track.status === "blue" && !track.completed && !track.skipped && !track.saveError && !track.save_existing_sha256);
@@ -2763,7 +2840,7 @@ function startPendingCompReview() {
 }
 
 function compTrackVerified(track) {
-  return track.completed === true && !track.checkError && !track.checking && !track.saveError &&
+  return track.completed === true && !track.checkError && !track.checking && !track.checkStopped && !track.saveError &&
     displayedCompTrackStatus(track) === "green";
 }
 function compReportGroups() {
@@ -2788,6 +2865,7 @@ function compTrackTitle(track) {
 }
 function compRowLabel(track) {
   if (track.checking) return "Checking";
+  if (track.checkStopped) return "Not checked";
   if (track.checkError || track.status === "check-error") return "Check failed";
   if (track.saveError) return "Needs review";
   if (track.skipped && !compTrackVerified(track)) return "Skipped";
@@ -2799,7 +2877,7 @@ function compRowLabel(track) {
 function compSaveTargets(groups) {
   // A skipped save leaves the original cover eligible for a manual retry.
   // The server checks its digest and recording identity again on each save.
-  return groups.flatMap(group => group.tracks.filter(track => !track.checking && !track.checkError &&
+  return groups.flatMap(group => group.tracks.filter(track => !track.checking && !track.checkStopped && !track.checkError &&
     displayedCompTrackStatus(track) === "blue" && track.save_existing_sha256)
     .map(track => ({album_id: group.id, track_key: track.key, sha256: track.save_existing_sha256})));
 }
@@ -2919,6 +2997,7 @@ function renderCompWorkspace() {
   const errors = tracks.filter(t => t.checkError || t.status === "check-error");
   const repairs = tracks.filter(t => t.status === "purple" && t.repairable);
   const checking = tracks.filter(t => t.checking).length;
+  const resume = tracks.some(t => t.checkStopped);
   const targets = compSaveTargets(groups);
   if (complete) state.compPendingOnly = false;
   $("taskReport").classList.toggle("reviewing", busy);
@@ -2944,14 +3023,15 @@ function renderCompWorkspace() {
   $("allTracks").setAttribute("aria-pressed", String(!state.compPendingOnly));
   $("reportClose").hidden = busy;
   $("reportClose").onclick = () => { if (!compReviewLocked()) $("displayBack").click(); };
-  action("reportRetry", "Retry checks", errors.length && !busy && !checking, () => runAction(() =>
-    artist ? probeArtistCompStatuses() : probeFallbackStatuses()));
-  action("reportRepair", `Repair (${repairs.length})`, writable && !busy && !checking && state.compRepairEnabled && repairs.length,
+  action("reportRetry", resume ? "Resume checks" : "Retry checks", (resume || errors.length) && !busy && !checking, () => runAction(() =>
+    artist ? probeArtistCompStatuses({resume}) : probeFallbackStatuses({resume})));
+  const ready = writable && !busy && !checking && !resume;
+  action("reportRepair", `Repair (${repairs.length})`, ready && state.compRepairEnabled && repairs.length,
     () => runAction(() => runProcessingCommand("Repairing COMP thumbnails…", artist ? repairArtistComp : repairFallback)));
   $("reportSave").style.setProperty("--completed-artist", keyNameRule("ARTIST", ["artist_complete"]).hex);
-  action("reportSave", `Save COMP (${targets.length})`, writable && !busy && !checking && targets.length,
+  action("reportSave", `Save COMP (${targets.length})`, ready && targets.length,
     () => saveCompArtwork(targets, artistId));
-  action("reportLaunch", "Launch Review", writable && !busy && !checking && remaining && pending.length,
+  action("reportLaunch", "Launch Review", ready && remaining && pending.length,
     () => runAction(activateCandidateWork));
   $("reportLaunch").title = `Review ${pending.length} unfinished tracks in sequence`;
   const failure = t => t?.saveError || t?.checkError || t?.repairError;
@@ -2961,10 +3041,11 @@ function renderCompWorkspace() {
   $("reportFeedback").hidden = !failed;
   $("summaryMark").textContent = complete ? "✓" : busy || checking ? "…" : "♫";
   $("summaryTitle").textContent = complete ? "Report complete" : !tracks.length ? "No tracks" :
-    busy ? "Preparing artwork" : checking ? "Checking artwork" :
+    busy ? "Preparing artwork" : checking ? "Checking artwork" : resume ? "Artwork checks stopped" :
     remaining ? `${remaining} ${remaining === 1 ? "track needs" : "tracks need"} attention` : "Incomplete album";
   $("summaryDetail").textContent = complete ? "All tracks verified. Select any track to inspect its artwork." :
     !tracks.length ? "No indexed tracks in this report." : busy ? "The next track will open here." :
+    resume ? "Choose Resume checks to continue with the unchecked tracks." :
     !writable ? "Select a track to preview it. Enable Live Write to make changes." :
     targets.length ? "Save COMP verifies existing covers and records matches without replacing artwork." :
     errors.length ? "Retry the failed checks before finishing." :
@@ -2974,6 +3055,7 @@ function renderCompWorkspace() {
 
 function closeArtistCompReport() {
   if (state.compBusy) return;
+  abortCompReads();
   ++state.compReportRequest; ++state.compTrackRequest;
   // Keep the validated track statuses as the Artist/Album color authority
   // after the report closes; only the report presentation is being closed.
@@ -3066,7 +3148,7 @@ async function openArtistCompReport(albumId = "") {
   }
 }
 
-async function probeArtistCompStatuses({overview = false, onOpen = false} = {}) {
+async function probeArtistCompStatuses({overview = false, onOpen = false, resume = false} = {}) {
   const groups = state.compGroups, artistId = state.artist?.id;
   const selection = state.selectionRequest, report = state.compReportRequest;
   const entry = artistCompReportCache;
@@ -3074,30 +3156,14 @@ async function probeArtistCompStatuses({overview = false, onOpen = false} = {}) 
   if (!prior || prior.groups !== groups || prior.request !== state.compStatusRequest || (!overview && prior.overview)) {
     const request = ++state.compStatusRequest;
     const targets = groups.flatMap(group => group.tracks
-      .filter(track => !overview || track.completed === true)
-      .map(track => ({group, track})));
+      .filter(track => (!overview || track.completed === true) && (!resume || track.checkStopped))
+      .map(track => ({albumId: group.id, track})));
     const isCurrent = () => request === state.compStatusRequest
       && selection === state.selectionRequest && artistId === state.artist?.id
       && groups === state.compGroups;
-    if (!overview) {
-      for (const {track} of targets) track.checking = true;
-      renderCompWorkspace();
-    }
-    const promise = (async () => {
-      for (let offset = 0; offset < targets.length && isCurrent(); offset += 3) {
-        const batch = targets.slice(offset, offset + 3);
-        const results = await Promise.allSettled(batch.map(({group, track}) =>
-          api("/api/fallback/track-status?id=" + encodeURIComponent(group.id) + "&key=" + encodeURIComponent(track.key))));
-        if (!isCurrent()) return false;
-        results.forEach((result, index) => {
-          if (!overview && !batch[index].track.checking) return;
-          if (result.status === "fulfilled") applyCompTrackStatus(batch[index].track, result.value);
-          else applyCompTrackStatus(batch[index].track, {status: "check-error", repairable: false, checkError: result.reason?.message || "Thumbnail validation failed"});
-        });
-        if (state.compReportVisible) renderArtistCompReport();
-      }
-      return isCurrent();
-    })();
+    const promise = checkCompTracks(targets, isCurrent, () => {
+      if (state.compReportVisible) renderArtistCompReport();
+    }, overview);
     entry.statusProbe = {groups, request, promise, overview};
   }
   const probe = entry.statusProbe;
@@ -3130,8 +3196,8 @@ async function selectArtistCompTrack(albumId, key, autoLaunch = true) {
   state.upscalePreview = null; state.renderedPreview.comp = null; state.compThumbnailPreview = null; state.pendingCompWrite = null; state.fx.comp = {};
   setStatus("Loading existing COMP track artwork…", "busy");
   try {
-    const track = await api("/api/fallback/track?id=" + encodeURIComponent(albumId) + "&key=" + encodeURIComponent(key));
-    if (request !== state.compTrackRequest || artistId !== state.artist?.id || !state.compReportVisible) return;
+    const track = await readCompPreview(albumId, key);
+    if (!track || request !== state.compTrackRequest || artistId !== state.artist?.id || !state.compReportVisible) return;
     const indexed = state.compGroups.find(group => group.id === albumId)?.tracks.find(item => item.key === key);
     if (indexed && track.image) indexed.artwork_present = true;
     state.compTrack = {...indexed, ...track, status: indexed?.status || track.status, albumId};
@@ -5084,8 +5150,8 @@ async function selectFallbackTrack(key, previewOnly, autoLaunch = true) {
   state.upscalePreview = null; state.renderedPreview.comp = null; state.compThumbnailPreview = null; state.pendingCompWrite = null; state.fx.comp = {};
   setStatus("Loading existing COMP track artwork…", "busy");
   try {
-    const track = await api("/api/fallback/track?id=" + encodeURIComponent(albumId) + "&key=" + encodeURIComponent(key));
-    if (request !== state.fallbackTrackRequest || state.album?.id !== albumId) return;
+    const track = await readCompPreview(albumId, key);
+    if (!track || request !== state.fallbackTrackRequest || state.album?.id !== albumId) return;
     const indexed = state.fallbackTracks.find(item => item.key === key);
     if (indexed && track.image) indexed.artwork_present = true;
     state.fallbackTrack = {...indexed, ...track, status: indexed?.status || track.status};

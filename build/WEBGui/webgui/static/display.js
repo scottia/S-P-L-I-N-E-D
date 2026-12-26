@@ -425,6 +425,7 @@ const displayProfiles = (() => {
     returning = true;
     try {
       ++state.selectionRequest; ++state.searchRequest; ++state.artistMetadataRequest;
+      abortCompReads();
       ++state.compTrackRequest; ++state.fallbackTrackRequest; ++state.compReportRequest;
       state.artistArtSearch?.abort();
       state.artistArtSearch = null;
@@ -929,6 +930,7 @@ const displayProfiles = (() => {
   // that Album, scrolling through a report or looking at the Queue.
   function stopAction() {
     if (artistArtworkActive() && state.artistArtSearch) return activateCandidateWork;
+    if ((compReads.checks || compReads.preview) && !compReviewLocked()) return stopCompReads;
     if (state.launchActive || activeLaunchJobs().length ||
         ["scan","comp","direct-musicbrainz"].includes(activeArtworkDecision()?.jobKind)) return stopCandidateWork;
     return null;
@@ -957,14 +959,24 @@ const displayProfiles = (() => {
     const action = stopAction();
     button.disabled = stopping || state.launchStopping;
     button.hidden = !action && !button.disabled;
-    const searching = !!action && !button.disabled && (state.artistArtSearch || findingAlbumArt() || compReviewSearching()
-      || (activeArtworkDecision()?.search && currentAlbumSearch())
-      || state.jobs.some(job => ownsBatch(job) && job.state === "running" &&
-        (job.progress?.scan_preview || /^Searching artwork sources/i.test(job.progress?.message || ""))));
-    $("searchStatus").hidden = !searching;
+    const status = $("searchStatus");
+    status.hidden = !action || button.disabled;
     button.title = state.artistArtSearch ? "Stop Artist Art search"
+      : action === stopCompReads ? "Stop COMP checks and track preview"
       : task === "report" ? "Stop COMP processing" : "Stop Album processing";
     setText(button, button.disabled ? "STOPPING" : "STOP");
+    if (status.hidden) return;
+    if (action === stopCompReads) {
+      setText(status, compReads.preview ? "Loading Art" : "Checking Art");
+      return;
+    }
+    const decision = activeArtworkDecision();
+    const searching = state.artistArtSearch || findingAlbumArt() || compReviewSearching()
+      || (decision?.search && currentAlbumSearch())
+      || state.jobs.some(job => ownsBatch(job) && job.state === "running" &&
+        (job.progress?.scan_preview || /^Searching artwork sources/i.test(job.progress?.message || "")));
+    const waiting = decision || activeLaunchJobs().some(job => job.state === "waiting");
+    setText(status, searching ? "Searching Art" : waiting ? "Review waiting" : "Processing");
   }
   // Only the reviewed Artist scan owns this transition. A background job
   // or an old completion must never take over a different editor.

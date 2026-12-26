@@ -1749,7 +1749,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
 
 }
 @keyframes studio-enter { from { opacity:.35; transform:translateX(12px); } }
-@keyframes searching-art { 50% { opacity:.42; } }
+@keyframes searching-art { 50% { border-color:currentColor; box-shadow:0 0 8px color-mix(in srgb,currentColor 24%,transparent); } }
 
 /* Shared workspaces. The image occupies only the space left after metadata and fitment. */
 :root:not([data-layout=desktop]) {
