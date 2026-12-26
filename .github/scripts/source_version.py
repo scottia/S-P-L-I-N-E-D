@@ -117,7 +117,7 @@ def next_patch_version(current: str, tags: Iterable[str]) -> str:
         candidate = tag.strip()
         if candidate.startswith("v"):
             candidate = candidate[1:]
-        if VERSION_RE.fullmatch(candidate):
+        if VERSION_RE.fullmatch(candidate) and numeric_version(candidate)[0] == current_numeric[0]:
             numeric_tags.append(numeric_version(candidate))
     if not numeric_tags:
         raise ValueError("No numeric release tag exists on main history")

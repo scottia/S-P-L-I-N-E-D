@@ -1,0 +1,42 @@
+name: splined-v4
+services:
+  postgres:
+    image: postgres:16
+    entrypoint: ["bash", "/init/postgres.sh"]
+    volumes:
+      - type: bind
+        source: ./v4_common/_db/postgres/data
+        target: /var/lib/postgresql/data
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./v4_common/_credentials/webgui/postgres.secret
+        target: /run/postgres.secret
+        read_only: true
+        bind: {create_host_path: false}
+      - ./postgres.sh:/init/postgres.sh:ro
+      - ./init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "splined_v4", "-d", "splined_v4"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+  splined-v4:
+    image: ghcr.io/scottia/splined:v4.0.0
+    pull_policy: missing
+    environment:
+      SPLINED_WEB_TOKEN: ${SPLINED_WEB_TOKEN:?Set the administrator setup token}
+    user: "${SPLINED_UID:-1000}:${SPLINED_GID:-1000}"
+    depends_on:
+      postgres: {condition: service_healthy}
+    ports: ["127.0.0.1:${SPLINEDEV4_PORT:-9757}:8080"]
+    volumes:
+      - type: bind
+        source: ${SPLINED_MUSIC:?Set SPLINED_MUSIC to the music directory}
+        target: /music
+        bind: {create_host_path: false}
+      - ./v4_common/_credentials/webgui:/v4_common/_credentials/webgui:rw
+      - ./v4_common/_config/webgui:/v4_common/_config/webgui:rw
+      - ./v4_common/_cache:/v4_common/_cache
+      - ./v4_common/_logs:/v4_common/_logs
+      - ./v4_common/_backups:/v4_common/_backups
+      - ./v4_common/_shared:/v4_common/_shared

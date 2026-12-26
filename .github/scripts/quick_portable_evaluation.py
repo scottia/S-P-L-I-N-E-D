@@ -38,13 +38,16 @@ def resolve_pr(pull: dict, repository: str, number: int) -> str:
 def validate_version(committed: str, requested: str, tags: list[str]) -> None:
     if not CANONICAL.fullmatch(requested):
         raise ValueError("Evaluation version must be canonical numeric X.Y.Z")
-    floors = [numeric_version(committed)]
+    current = numeric_version(committed)
+    if numeric_version(requested)[0] != current[0]:
+        raise ValueError("Use the evaluation workflow for the requested major version")
+    floors = [current]
     for tag in tags:
         candidate = tag.removeprefix("v")
-        if NUMERIC.fullmatch(candidate):
+        if NUMERIC.fullmatch(candidate) and numeric_version(candidate)[0] == current[0]:
             floors.append(numeric_version(candidate))
     if numeric_version(requested) <= max(floors):
-        raise ValueError("Evaluation version must exceed committed source and all numeric tags")
+        raise ValueError("Evaluation version must exceed committed source and all numeric tags in this major version")
 
 
 def main() -> None:
