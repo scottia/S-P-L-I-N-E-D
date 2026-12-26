@@ -2,6 +2,12 @@ name: 02. Build Windows [Release]
 
 on:
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Release version (optional). Enter 4.0.0 or v4.0.0, or leave blank for the next version. Earlier and used versions are blocked."
+        type: string
+        required: false
+        default: ""
 
 permissions:
   actions: read
@@ -14,4 +20,5 @@ jobs:
     uses: ./.github/workflows/01-build-all-release.yml
     with:
       release_target: WINDOWS
+      release_version: ${{ inputs.release_version }}
     secrets: inherit
