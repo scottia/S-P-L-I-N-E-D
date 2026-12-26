@@ -2055,17 +2055,20 @@ async function refreshVisibleCompTrackStatuses(targets) {
   const unique = [...new Map((targets || []).filter(target => target?.albumId && target?.trackKey)
     .map(target => [target.albumId + "\u0000" + target.trackKey, target])).values()];
   if (!unique.length) return;
-  const results = await Promise.allSettled(unique.map(target =>
-    api("/api/fallback/track-status?id=" + encodeURIComponent(target.albumId)
-      + "&key=" + encodeURIComponent(target.trackKey))));
-  results.forEach((result, index) => {
-    const target = unique[index];
-    assignVisibleCompTrackStatus(target.albumId, target.trackKey,
-      result.status === "fulfilled" ? result.value : {
-        status: "check-error", repairable: false,
-        checkError: result.reason?.message || "Thumbnail validation failed",
-      });
-  });
+  const selection = state.selectionRequest, report = state.compReportRequest;
+  const current = () => selection === state.selectionRequest && report === state.compReportRequest;
+  for await (const {batch, results} of compStatusBatches(unique, current)) {
+    if (!current()) return;
+    results.forEach((result, index) => {
+      const target = batch[index];
+      assignVisibleCompTrackStatus(target.albumId, target.trackKey,
+        result.status === "fulfilled" ? result.value : {
+          status: "check-error", repairable: false,
+          checkError: result.reason?.message || "Thumbnail validation failed",
+        });
+    });
+  }
+  if (!current()) return;
   if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
   refreshCompLibraryStatus(); renderHero(); renderCandidates(); renderReview();
 }

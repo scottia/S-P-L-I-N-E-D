@@ -2676,6 +2676,71 @@ function renderFallbackOverview() {
 // These report reads can overlap. Stopping them must not cancel queue jobs
 // or start a fresh verification of the entire album.
 const compReads = {checks: null, preview: null};
+// A report can have thousands of saved covers. Only give nearby icons a
+// network slot, leaving room for the user's preview even on HTTP/1.1.
+const compIcons = (() => {
+  let observer = null;
+  const waiting = new Set(), loading = new Set();
+  function pump() {
+    if (compReads.preview) return;
+    for (const icon of waiting) {
+      if (loading.size >= 2) return;
+      waiting.delete(icon);
+      if (!icon.isConnected || icon.parentElement.hidden) continue;
+      observer?.unobserve(icon);
+      loading.add(icon);
+      icon.onload = icon.onerror = () => {
+        loading.delete(icon);
+        icon.onload = icon.onerror = null;
+        pump();
+      };
+      icon.src = icon.dataset.compSrc;
+    }
+  }
+  function observe(icon) {
+    if (typeof IntersectionObserver === "undefined") {
+      waiting.add(icon);
+      queueMicrotask(pump);
+      return;
+    }
+    observer ??= new IntersectionObserver((entries, owner) => {
+      if (owner !== observer) return;
+      for (const {target, isIntersecting} of entries) {
+        if (isIntersecting && target.isConnected && !target.hasAttribute("src")) waiting.add(target);
+        else waiting.delete(target);
+      }
+      pump();
+    }, {root: $("fallbackReport"), rootMargin: "100px 0px"});
+    observer.observe(icon);
+  }
+  function create(art, track) {
+    if (!art) return node("span", "track-symbol", compTrackVerified(track) ? "✓" : "♪");
+    if (!art.startsWith("/api/fallback/thumbnail?")) return image(art, "track-cover", "");
+    const icon = node("img", "track-cover");
+    icon.alt = ""; icon.draggable = false; icon.fetchPriority = "low";
+    icon.dataset.compSrc = art;
+    if (!track.checkStopped) observe(icon);
+    return icon;
+  }
+  function forget(icon) {
+    if (!icon?.dataset.compSrc) return;
+    observer?.unobserve(icon);
+    waiting.delete(icon);
+    if (loading.delete(icon)) {
+      icon.onload = icon.onerror = null;
+      icon.removeAttribute("src");
+      queueMicrotask(pump);
+    }
+  }
+  function reset() {
+    observer?.disconnect();
+    observer = null;
+    waiting.clear();
+    for (const icon of loading) forget(icon);
+  }
+  return {observe, create, forget, pump, reset};
+})();
+
 function abortCompChecks() {
   const checks = compReads.checks;
   if (!checks) return;
@@ -2689,8 +2754,9 @@ function abortCompChecks() {
 }
 function abortCompReads() {
   abortCompChecks();
-  compReads.preview?.abort();
+  compReads.preview?.controller.abort();
   compReads.preview = null;
+  compIcons.reset();
 }
 function stopCompReads() {
   const checking = !!compReads.checks;
@@ -2700,21 +2766,40 @@ function stopCompReads() {
 }
 
 async function readCompPreview(albumId, key) {
-  compReads.preview?.abort();
-  const controller = compReads.preview = new AbortController();
+  compReads.preview?.controller.abort();
+  const controller = new AbortController();
+  const request = api("/api/fallback/track?id=" + encodeURIComponent(albumId)
+    + "&key=" + encodeURIComponent(key), {signal: controller.signal, priority: "high"});
+  compReads.preview = {controller, request};
   displayProfiles.syncStop();
   try {
-    const track = await api("/api/fallback/track?id=" + encodeURIComponent(albumId)
-      + "&key=" + encodeURIComponent(key), {signal: controller.signal});
+    const track = await request;
     return controller.signal.aborted ? null : track;
   } catch (error) {
     if (!controller.signal.aborted) throw error;
     return null;
   } finally {
-    if (compReads.preview === controller) {
+    if (compReads.preview?.controller === controller) {
       compReads.preview = null;
       displayProfiles.syncStop();
+      setTimeout(compIcons.pump, 0);
     }
+  }
+}
+
+// Keep in-flight evidence, but don't refill the queue or redraw the report
+// over a pending selection. Preview errors belong to readCompPreview.
+async function* compStatusBatches(targets, current, signal) {
+  for (let offset = 0; offset < targets.length; offset += 3) {
+    while (compReads.preview) await compReads.preview.request.catch(() => {});
+    if (!current()) return;
+    const batch = targets.slice(offset, offset + 3);
+    const results = await Promise.allSettled(batch.map(({albumId, track, trackKey}) =>
+      api("/api/fallback/track-status?id=" + encodeURIComponent(albumId)
+        + "&key=" + encodeURIComponent(trackKey ?? track.key), {signal, priority: "low"})));
+    while (compReads.preview) await compReads.preview.request.catch(() => {});
+    if (!current()) return;
+    yield {batch, results};
   }
 }
 
@@ -2733,11 +2818,7 @@ async function checkCompTracks(targets, isCurrent, onBatch, overview = false) {
   }
   const current = () => !controller.signal.aborted && isCurrent();
   try {
-    for (let offset = 0; offset < targets.length && current(); offset += 3) {
-      const batch = targets.slice(offset, offset + 3);
-      const results = await Promise.allSettled(batch.map(({albumId, track}) =>
-        api("/api/fallback/track-status?id=" + encodeURIComponent(albumId)
-          + "&key=" + encodeURIComponent(track.key), {signal: controller.signal})));
+    for await (const {batch, results} of compStatusBatches(targets, current, controller.signal)) {
       if (!current()) return false;
       results.forEach((result, index) => {
         const {track} = batch[index];
@@ -2769,9 +2850,11 @@ async function probeFallbackStatuses({onOpen = false, resume = false} = {}) {
     && state.editorMode === "fallback" && tracks === state.fallbackTracks;
   const completed = await checkCompTracks(targets, isCurrent, () => {
     state.fallbackAlbumNameEvidence.set(albumId, {tracks, trackCount: Number(state.album.tracks)});
-    refreshCompLibraryStatus(); renderHero();
+    renderCompWorkspace();
+    if (document.documentElement.dataset.library !== "closed") refreshCompLibraryStatus();
   });
   if (!completed || !isCurrent()) return;
+  refreshCompLibraryStatus(); renderHero();
   const failures = tracks.filter(track => track.checkError).length;
   const validated = tracks.filter(compTrackVerified).length;
   setStatus(`COMP report ready · ${state.fallbackTracks.length} tracks · ${validated} verified${failures ? ` · ${failures} retry needed` : ""}`, failures ? "error" : "ready");
@@ -2903,6 +2986,8 @@ function renderCompRows(groups, busy) {
   const report = $("fallbackReport"), artist = state.compReportVisible;
   const scope = JSON.stringify([artist ? state.artist.id : "", artist ? state.compReportRequest : state.album.id]);
   if (report.dataset.scope !== scope) {
+    compIcons.reset();
+    report.replaceChildren();
     report.dataset.scope = scope;
     $("trackSearch").value = "";
     $("taskReport").classList.remove("show-tracks"); $("showTracks").textContent = "Tracks";
@@ -2919,7 +3004,7 @@ function renderCompRows(groups, busy) {
     if (!el?.classList.contains(type)) {
       const fresh = node("button", type);
       fresh.type = "button";
-      if (el) el.replaceWith(fresh);
+      if (el) { compIcons.forget(el.firstElementChild); el.replaceWith(fresh); }
       else report.append(fresh);
       el = fresh;
     }
@@ -2953,26 +3038,35 @@ function renderCompRows(groups, busy) {
       const match = (!state.compPendingOnly || !compTrackVerified(track)) &&
         (!needle || [group.name, track.file, track.title, track.artist].join(" ").toLowerCase().includes(needle));
       if (match) visible.push(entry);
-      row.hidden = !match || folded;
-      row.disabled = busy && !current;
+      const hidden = !match || folded, disabled = busy && !current;
+      if (row.hidden !== hidden) row.hidden = hidden;
+      if (row.disabled !== disabled) row.disabled = disabled;
       row.onclick = () => inspectCompTrack(entry);
       const art = (current && (artist ? state.compTrack : state.fallbackTrack)?.image) || track.thumbnail || track.image;
       const label = compRowLabel(track);
       const signature = JSON.stringify([group.id, track.key, current, label, track.saveError, track.checkError]);
-      if (row.dataset.signature === signature && row.firstElementChild?.getAttribute("src") === (imageSource(art) || null)) continue;
+      const previous = row.firstElementChild;
+      const sameArt = (previous?.dataset.compSrc || previous?.getAttribute("src")) === (imageSource(art) || null);
+      if (sameArt && previous?.dataset.compSrc && !previous.hasAttribute("src") && !track.checkStopped)
+        compIcons.observe(previous);
+      if (row.dataset.signature === signature && sameArt) continue;
       row.dataset.signature = signature;
       row.className = "fallback-track" + (current ? " selected" : "");
       row.removeAttribute("style");
       row.setAttribute("aria-current", String(current));
       row.title = track.saveError || track.checkError || track.file;
       applyCompTrackPalette(row, track);
-      const icon = art ? image(art, "track-cover", "") : node("span", "track-symbol", compTrackVerified(track) ? "✓" : "♪");
+      if (!sameArt) compIcons.forget(previous);
+      const icon = sameArt && art ? previous : compIcons.create(art, track);
       row.replaceChildren(icon, node("span", "fallback-track-file", compTrackTitle(track)),
         node("span", "fallback-track-status", [track.artist, label].filter(Boolean).join(" · ")));
     }
     album.hidden = visible.length === before;
   }
-  while (report.children.length > index) report.lastElementChild.remove();
+  while (report.children.length > index) {
+    compIcons.forget(report.lastElementChild.firstElementChild);
+    report.lastElementChild.remove();
+  }
   $("trackEmpty").hidden = visible.length > 0;
   const position = visible.indexOf(selected);
   $("trackSteps").hidden = position < 0;

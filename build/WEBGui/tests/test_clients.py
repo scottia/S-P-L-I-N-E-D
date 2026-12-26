@@ -662,7 +662,15 @@ class Postgres(unittest.TestCase):
             verified = status()
             self.assertEqual(verified["status"], "green")
             self.assertFalse(verified["save_existing_sha256"])
-            self.assertEqual(client.get(verified["thumbnail"]).status_code, 200)
+            icon = client.get(verified["thumbnail"])
+            self.assertEqual(icon.status_code, 200)
+            self.assertEqual(icon.headers["content-type"], "image/jpeg")
+            with Image.open(BytesIO(icon.content)) as opened:
+                self.assertEqual(opened.size, (80, 80))
+            preview = client.get("/api/fallback/track", params={"id": group["id"], "key": key}).json()
+            self.assertEqual((preview["width"], preview["height"]), (side, side))
+            self.assertEqual(preview["status"], "green")
+            self.assertEqual(path.read_bytes(), original)
             self.assertEqual(client.get("/api/artist/comp-report?id=A").json()[0]["tracks"][0]["status"], "green")
             changed = artwork(side, "red")
             self.assertEqual(status()["status"], "purple")
@@ -994,6 +1002,18 @@ class Postgres(unittest.TestCase):
                 first = save(targets[:3])
                 self.assertEqual(first.status_code, 200, first.text)
                 self.assertEqual([item["saved"] for item in first.json()], [True] * 3)
+                # Opening one verified track in a multi-track report must not
+                # re-check the other files or enumerate the album again.
+                album, key = targets[1]["album_id"], targets[1]["track_key"]
+                directory = catalog.navidrome_directory
+                with patch.object(catalog, "fallback_tracks", side_effect=AssertionError("album scan")), \
+                     patch.object(directory, "contains_track", wraps=directory.contains_track) as contains:
+                    preview = catalog.fallback_track_preview(album, key)
+                self.assertEqual((preview["key"], preview["title"]), (key, titles[1]))
+                self.assertTrue(preview["image"])
+                self.assertEqual({call.args[:2] for call in contains.call_args_list}, {(album, key)})
+                with self.assertRaises(KeyError):
+                    catalog.fallback_track_preview(album, targets[3]["track_key"])
                 with catalog.connect() as db:
                     self.assertEqual(db.execute("SELECT count(*) FROM tracks").fetchone()[0], 10)
                     # Previously released builds inserted path keys alongside the imported IDs.
@@ -1009,6 +1029,8 @@ class Postgres(unittest.TestCase):
                     self.assertEqual([t["key"] for t in catalog.fallback_tracks(album)], [target["track_key"]])
                     hydrated = service.hydrate_tracks(album, refresh_embedding_stats=False)
                     self.assertEqual([t["track_key"] for t in hydrated], [target["track_key"]])
+                    with self.assertRaises(KeyError):
+                        catalog.fallback_track_preview(album, hydrated[0]["path"])
                     self.assertEqual(catalog.comp_track_status(album, target["track_key"])["save_existing_sha256"], digest)
                     self.assertEqual(save([dict(target, track_key=hydrated[0]["path"])]).status_code, 400)
                 self.assertEqual(save([dict(targets[3], track_key="Record-3")]).status_code, 400)

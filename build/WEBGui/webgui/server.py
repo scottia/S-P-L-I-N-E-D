@@ -1403,7 +1403,7 @@ def create_app(storage=None, *, token=None, start_worker=True):
     def fallback_thumbnail(id: str, key: str):
         return Response(
             context.require().catalog.fallback_thumbnail(id, key),
-            media_type="image/png",
+            media_type="image/jpeg",
             headers={"Cache-Control": "private, max-age=300"},
         )
 

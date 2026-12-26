@@ -506,8 +506,8 @@ def embedded_track_artwork_bytes(path: Path, *, strict: bool = False) -> bytes |
     return artwork
 
 
-def _comp_row_thumbnail(artwork: bytes) -> str | None:
-    """Render a list preview from the front picture already read for the report."""
+def _comp_row_jpeg(artwork: bytes) -> bytes | None:
+    """Render a small list image without preparing a full-size editor preview."""
     try:
         with Image.open(BytesIO(artwork)) as image:
             if image.format not in {"JPEG", "PNG", "WEBP"} or image.width * image.height > 64 * 1024 * 1024:
@@ -517,7 +517,12 @@ def _comp_row_thumbnail(artwork: bytes) -> str | None:
             ImageOps.exif_transpose(image).convert("RGB").save(output, format="JPEG", quality=82)
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         return None
-    return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+    return output.getvalue()
+
+
+def _comp_row_thumbnail(artwork: bytes) -> str | None:
+    thumbnail = _comp_row_jpeg(artwork)
+    return "data:image/jpeg;base64," + base64.b64encode(thumbnail).decode("ascii") if thumbnail else None
 
 
 def embedded_track_image(path: Path, *, cache: Path | None = None) -> bytes | None:
@@ -881,11 +886,14 @@ class Catalog:
             "status": "green" if width == height == side else "purple",
         }, album_id)])
 
-    def _saved_comp_classifications(self, db, album_ids=None):
+    def _saved_comp_classifications(self, db, album_ids=None, *, track_key=None):
         if not isinstance(self.database, Database) or album_ids == []:
             return {}
         scope = "" if album_ids is None else " AND tracks.album_key IN (" + ",".join("?" for _ in album_ids) + ")"
         parameters = (WEB_COMP_CLASSIFICATION + ":", WEB_COMP_CLASSIFICATION, *(album_ids or ()))
+        if track_key is not None:
+            scope += " AND tracks.track_key=?"
+            parameters += (track_key,)
         rows = db.execute(
             "SELECT tracks.track_key,tracks.album_key,tracks.path,tracks.file_size,tracks.file_mtime_ns,"
             "cache_entries.payload_json,cache_entries.updated_at AS verified_at,artwork.artwork_sha256 "
@@ -4710,6 +4718,10 @@ class Catalog:
         }
 
     def fallback_tracks(self, album_id: str) -> list[dict[str, object]]:
+        return self._fallback_rows(album_id)
+
+    def _fallback_rows(self, album_id: str, *, track_key: str | None = None) -> list[dict[str, object]]:
+        """Apply the same report eligibility checks to the list or to one selected row."""
         with closing(self.connect()) as db:
             album = db.execute(
                 "SELECT albums.album_key,albums.path,albums.compilation,albums.musicbrainz_albumid,"
@@ -4725,16 +4737,25 @@ class Catalog:
             if not inside(folder, self.music):
                 raise ValueError("Fallback Album is outside the configured music library")
             has_ledger = db.execute("SELECT 1 FROM (SELECT table_name AS name, 'table' AS type FROM information_schema.tables WHERE table_schema=current_schema()) AS local_tables WHERE type='table' AND name='compilation_track_artwork'").fetchone() is not None
-            rows = db.execute(
-                "SELECT track_key, path, title, artist_name FROM tracks WHERE album_key=? ORDER BY path COLLATE NOCASE",
-                (album_id,),
-            ).fetchall()
+            query = "SELECT track_key, path, title, artist_name FROM tracks WHERE album_key=?"
+            if track_key is None:
+                rows = db.execute(query + " ORDER BY path COLLATE NOCASE", (album_id,)).fetchall()
+            else:
+                rows = db.execute(query + " AND track_key=?", (album_id, track_key)).fetchall()
+                # Only a genuinely unindexed standalone folder has path keys.
+                # A missing key must never fall through to another file in an indexed album.
+                if not rows and (self.navidrome_connected or db.execute(
+                    "SELECT 1 FROM tracks WHERE album_key=? LIMIT 1", (album_id,)
+                ).fetchone()):
+                    return []
             completed = set()
             if has_ledger:
-                completed = {str(row[0]).casefold() for row in db.execute(
-                    "SELECT track_path FROM compilation_track_artwork WHERE outcome IN ('embedded-replaced','embedded-existing')",
-                )}
-            saved = self._saved_comp_classifications(db, [album_id])
+                ledger = "SELECT track_path FROM compilation_track_artwork WHERE outcome IN ('embedded-replaced','embedded-existing')"
+                records = db.execute(ledger) if track_key is None else db.execute(
+                    ledger + " AND track_path=?", (rows[0]["path"] if rows else track_key,)
+                )
+                completed = {str(row[0]).casefold() for row in records}
+            saved = self._saved_comp_classifications(db, [album_id], track_key=track_key)
         directory = self.navidrome_directory
         tracks = [
             {
@@ -4757,8 +4778,12 @@ class Catalog:
             if (not directory or directory.contains_track(album_id, row["track_key"], row["path"]))
             and inside(Path(row["path"]), folder)
         ]
-        if not tracks and not self.navidrome_connected:
-            # Windows fills an older uncached fallback from this folder only.
+        if not tracks and not self.navidrome_connected and (track_key is None or not rows):
+            if track_key is None:
+                paths = sorted(folder.iterdir(), key=lambda item: item.name.casefold())
+            else:
+                candidate = folder / Path(track_key).name
+                paths = [candidate] if str(candidate) == track_key and inside(candidate, folder) else []
             tracks = [
                 {
                     "key": str(path), "path": str(path), "title": path.stem,
@@ -4769,9 +4794,7 @@ class Catalog:
                     ),
                     "thumbnail": None,
                 }
-                for path in sorted(
-                    folder.iterdir(), key=lambda item: item.name.casefold()
-                )
+                for path in paths
                 if path.is_file()
                 and not path.is_symlink()
                 and path.suffix.casefold() in AUDIO_EXTENSIONS
@@ -4779,9 +4802,10 @@ class Catalog:
         return tracks
 
     def fallback_track_preview(self, album_id: str, track_key: str) -> dict[str, object]:
-        track = next((item for item in self.fallback_tracks(album_id) if item["key"] == track_key), None)
-        if track is None:
+        rows = self._fallback_rows(album_id, track_key=track_key)
+        if not rows:
             raise KeyError("COMP track not found")
+        track = rows[0]
         folder = self.storage.path("comp_report") if self.storage else None
         artwork = embedded_track_image(Path(track["path"]), cache=folder)
         metadata: dict[str, object] = {"image": None, "width": 0, "height": 0, "bytes": 0}
@@ -4812,11 +4836,11 @@ class Catalog:
         folder, path = Path(row["album_path"]), Path(row["track_path"])
         if not recorded or not inside(folder, self.music) or not inside(path, folder):
             raise KeyError("Recorded COMP thumbnail not found")
-        folder = self.storage.path("comp_report") if self.storage else None
-        artwork = embedded_track_image(path, cache=folder)
-        if not artwork:
+        artwork = embedded_track_artwork_bytes(path)
+        thumbnail = _comp_row_jpeg(artwork) if artwork else None
+        if not thumbnail:
             raise KeyError("Recorded COMP thumbnail is unavailable")
-        return artwork
+        return thumbnail
 
     def artist_comp_albums(self, artist_id: str, *, overview=False) -> list[dict[str, object]]:
         """Return indexed COMP cards without touching every track on disk."""
