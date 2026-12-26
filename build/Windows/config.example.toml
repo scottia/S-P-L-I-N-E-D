@@ -1,0 +1,165 @@
+# S:P:L:I:N:E:D Config v5 example
+# Windows GUI first-run/reference Config v5 example.
+# The release executable embeds this exact file as its unsaved Setup draft.
+# No runtime TOML is created until the operator saves Setup.
+
+config_version = 5
+# Install this file in the client configuration directory under SPLINED_STORAGE_ROOT.
+# The client derives application paths from that root.
+mode = "read"
+verbosity = "info"
+
+[library]
+music_library = ""
+various_artist_path = ""
+soundtracks_path = ""
+curated_compilations_path = ""
+ignored_subs = []
+
+[scan]
+scan_library_dir = ""
+scan_mode = true
+library_scan = false
+scan_mode_timeout = 24
+index_batch_size = 16
+index_batch_adaptive = true
+index_metadata_readers = 16
+index_large_album_track_threshold = 100
+
+[output]
+file_name = "cover"
+file_formats = ["jpeg", "png", "webp"]
+preserve_file = true
+skip_save_comp_identity_verification = false
+square = true
+square_mode = "crop"
+square_round_to = 16
+# Square embedded-track artwork size in pixels; valid range is 300–4000.
+# This does not downscale the folder-level cover.* file.
+embedded_thumbnail_size = 1200
+# Windows attempts in-memory GPU Lanczos-3 enlargement first and falls back to
+# in-memory CPU Lanczos-3. This is conventional resizing, not AI enhancement.
+upscale_below_ideal = true
+upscale_max_percent = 200
+upscale_adaptive_defaults = true
+upscale_picture_percent = 2
+upscale_sharpen_percent = 4
+upscale_softness_percent = 0
+upscale_contrast_percent = 10
+upscale_exposure_percent = -5
+upscale_brightness_percent = -1
+upscale_gamma_percent = -6
+upscale_color_temperature = 0
+upscale_hue_degrees = 0
+upscale_darkness_percent = 0
+upscale_tint_percent = 0
+upscale_tint_color = "#FFB36B"
+evaluate_final_image = true
+
+[range]
+min = 1200
+ideal = 1800
+max = 2400
+ladder = 3600
+
+[sources]
+cover_sources = ["deezer", "itunes", "fanarttv", "lastfm", "musicbrainz", "coverartarchive", "discogs", "amazon", "navidrome"]
+exclude_cover_sources = []
+
+# Source Override activates the source-specific artwork policy. With it off,
+# the source uses the global [range] policy while retaining these saved values.
+[source_policies.deezer]
+enabled = true
+strict_override = false
+source_override = false
+minimum_range_type = "LowerRange"
+allow_below_minimum_fallback = false
+primary_image_only = true
+
+[source_policies.itunes]
+enabled = true
+strict_override = false
+source_override = false
+minimum_range_type = "LowerRange"
+allow_below_minimum_fallback = false
+primary_image_only = true
+
+[source_policies.fanarttv]
+enabled = true
+strict_override = false
+source_override = false
+minimum_range_type = "LowerRange"
+allow_below_minimum_fallback = false
+primary_image_only = true
+
+[source_policies.lastfm]
+enabled = true
+strict_override = false
+source_override = false
+minimum_range_type = "LowerRange"
+allow_below_minimum_fallback = false
+primary_image_only = true
+
+[source_policies.coverartarchive]
+enabled = true
+strict_override = false
+source_override = false
+minimum_range_type = "LowerRange"
+allow_below_minimum_fallback = false
+primary_image_only = true
+
+[source_policies.discogs]
+enabled = true
+strict_override = false
+source_override = false
+minimum_range_type = "LowerRange"
+allow_below_minimum_fallback = false
+primary_image_only = true
+
+# MusicBrainz selects the release; Cover Art Archive supplies the image bytes.
+# This priority is independent from exact-release Cover Art Archive discovery.
+[source_policies.musicbrainz]
+enabled = true
+strict_override = false
+source_override = false
+minimum_range_type = "LowerRange"
+allow_below_minimum_fallback = false
+primary_image_only = true
+
+[source_policies.amazon]
+# Amazon Store search is credential-free and best effort for Album and Artist art.
+enabled = true
+include_in_artist_art_search = true
+strict_override = true
+source_override = false
+minimum_range_type = "LowerRange"
+allow_below_minimum_fallback = false
+primary_image_only = true
+
+# Supplemental library/current-server artwork; credentials remain only in
+# credentials\navidrome.json.
+[source_policies.navidrome]
+enabled = true
+strict_override = false
+source_override = false
+minimum_range_type = "LowerRange"
+allow_below_minimum_fallback = false
+primary_image_only = true
+
+[samples]
+sample_write = false
+
+
+[logging]
+retention_days = 14
+
+[history]
+enabled = true
+retention_days = 0 # 0 keeps history forever
+
+# Reserved A:I:S:P:L:I:N:E:D companion boundary; no AI processing is enabled.
+[aisplined]
+enabled = false
+endpoint = ""
+minimum_short_side = 600
+allow_below_minimum_override = false
