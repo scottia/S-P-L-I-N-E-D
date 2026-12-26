@@ -8,23 +8,42 @@ from psycopg.rows import dict_row
 
 SCHEMA = Path(__file__).with_name("library.sql").read_text(encoding="utf8")
 DEV_DATABASE = "splined_dev4"
+PRODUCTION_DATABASE = "splined_v4"
 
 
 def dev_connection():
     """The single-service development Compose passes the existing server login."""
     if os.environ.get("PGDATABASE") != DEV_DATABASE:
         raise ValueError(f"Set SPLINEDEV4_POSTGRES_DB={DEV_DATABASE}")
+    return external_connection()
+
+
+def external_connection():
+    """Use the server login only for an explicitly selected, dedicated database."""
+    name = os.environ.get("PGDATABASE")
+    if name not in (PRODUCTION_DATABASE, DEV_DATABASE):
+        raise ValueError(f"Set PGDATABASE={PRODUCTION_DATABASE} for the splined service")
     for key in ("PGHOST", "PGUSER", "PGPASSWORD"):
         if not os.environ.get(key):
             raise ValueError(f"Missing {key} for the existing PostgreSQL server")
     return dict(host=os.environ["PGHOST"], port=int(os.getenv("PGPORT", "5432")),
                 user=os.environ["PGUSER"], password=os.environ["PGPASSWORD"],
-                dbname=DEV_DATABASE, connect_timeout=5)
+                dbname=name, connect_timeout=5)
 
 
 def prepare_dev_database():
     """First start only. Existing databases need no cluster-level privileges."""
-    params = dev_connection()
+    _prepare_database(dev_connection())
+
+
+def prepare_production_database():
+    if os.environ.get("PGDATABASE") != PRODUCTION_DATABASE:
+        raise ValueError(f"The splined service requires PGDATABASE={PRODUCTION_DATABASE}")
+    _prepare_database(external_connection())
+
+
+def _prepare_database(params):
+    name = params["dbname"]
     try:
         with psycopg.connect(**params):
             return
@@ -33,23 +52,23 @@ def prepare_dev_database():
         with psycopg.connect(**dict(params, dbname="postgres"), autocommit=True,
                              options="-c search_path=pg_catalog") as admin:
             if admin.execute("SELECT 1 FROM pg_database WHERE datname = %s",
-                             (DEV_DATABASE,)).fetchone():
+                             (name,)).fetchone():
                 raise original
             try:
                 admin.execute(psycopg.sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(
-                    psycopg.sql.Identifier(DEV_DATABASE)))
+                    psycopg.sql.Identifier(name)))
             except psycopg.errors.InsufficientPrivilege as error:
-                raise ValueError("Have the server administrator create an empty splined_dev4 "
+                raise ValueError(f"Have the server administrator create an empty {name} "
                                  "database owned by the existing PGUSER") from error
 
 
 def connection_parameters(storage):
     if "PGDATABASE" in os.environ:
-        params = dev_connection()
+        params = external_connection()
     else:
         params = dict(host=os.environ.get("SPLINED_PG_HOST", "postgres"),
                       port=int(os.environ.get("SPLINED_PG_PORT", "5432")),
-                      user="splined_v4", dbname="splined_v4", connect_timeout=5,
+                      user=PRODUCTION_DATABASE, dbname=PRODUCTION_DATABASE, connect_timeout=5,
                       password=storage.credential("postgres").read_text().strip())
     return params
 
@@ -62,19 +81,14 @@ def connect(storage):
 
 def initialize(db, owner):
     if "PGDATABASE" in os.environ:
-        params = dev_connection()
+        params = external_connection()
         expected = params["dbname"], params["user"]
     else:
-        expected = "splined_v4", "splined_v4"
+        expected = PRODUCTION_DATABASE, PRODUCTION_DATABASE
     if (db.info.dbname, db.info.user) != expected:
         raise ValueError("A dedicated SPLINED v4 database is required")
     if not db.execute("SELECT to_regclass('public.installation') AS id").fetchone()["id"]:
-        if db.execute("""
-            SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-            WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
-            LIMIT 1
-        """).fetchone():
-            raise ValueError("Refusing a nonempty database")
+        require_empty(db)
         db.execute(SCHEMA)
         db.execute("INSERT INTO installation VALUES (1, %s, 'webgui')", (owner,))
     assert_owner(db, owner)
@@ -95,6 +109,15 @@ def initialize(db, owner):
             WHERE t.path=k.path AND t.song_key IS DISTINCT FROM k.value""")
         _, _, lookup = SCHEMA.partition("-- Navidrome song lookup")
         db.execute(lookup.replace("CREATE VIEW ", "CREATE OR REPLACE VIEW "))
+
+
+def require_empty(db):
+    if db.execute("""
+        SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+        LIMIT 1
+    """).fetchone():
+        raise ValueError("Refusing a nonempty database")
 
 
 def assert_owner(db, owner):

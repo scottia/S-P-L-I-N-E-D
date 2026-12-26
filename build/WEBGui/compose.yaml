@@ -1,43 +1,43 @@
-name: splined-v4
+# Include in the same Compose project as the existing PostgreSQL server.
+# Set SPLINED_V4_ROOT to an existing *production* v4_common if already installed.
+# Keep development storage separate. Never point this at v2_common.
 services:
-  postgres:
-    image: postgres:16
-    entrypoint: ["bash", "/init/postgres.sh"]
+  splined:
+    image: ghcr.io/scottia/splined:latest
+    container_name: splined
+    init: true
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    profiles: ["media", "all"]
+    networks: [default]
+    ports: ["${SPLINED_PORT:-8080}:8080"]
+    # Only prepare empty Docker bind directories as root. The entrypoint
+    # drops to SPLINED_UID and SPLINED_GID before opening settings or PostgreSQL.
+    user: "0:0"
     volumes:
       - type: bind
-        source: ./v4_common/_db/postgres/data
-        target: /var/lib/postgresql/data
-        bind: {create_host_path: false}
-      - type: bind
-        source: ./v4_common/_credentials/webgui/postgres.secret
-        target: /run/postgres.secret
-        read_only: true
-        bind: {create_host_path: false}
-      - ./postgres.sh:/init/postgres.sh:ro
-      - ./init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
-    healthcheck:
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "splined_v4", "-d", "splined_v4"]
-      interval: 3s
-      timeout: 3s
-      retries: 25
-  splined-dev-v4:
-    image: dev-splined-v4:candidate
-    pull_policy: never
-    build: .
-    environment:
-      SPLINED_WEB_TOKEN: ${SPLINED_WEB_TOKEN:?Set the administrator setup token}
-    user: "${SPLINED_UID:-1000}:${SPLINED_GID:-1000}"
-    depends_on:
-      postgres: {condition: service_healthy}
-    ports: ["127.0.0.1:${SPLINEDEV4_PORT:-9757}:8080"]
-    volumes:
-      - type: bind
-        source: ${SPLINED_MUSIC:?Set SPLINED_MUSIC to the music directory}
+        source: ${MEDIADIR3:?Set MEDIADIR3}
         target: /music
         bind: {create_host_path: false}
-      - ./v4_common/_credentials/webgui:/v4_common/_credentials/webgui:rw
-      - ./v4_common/_config/webgui:/v4_common/_config/webgui:rw
-      - ./v4_common/_cache:/v4_common/_cache
-      - ./v4_common/_logs:/v4_common/_logs
-      - ./v4_common/_backups:/v4_common/_backups
-      - ./v4_common/_shared:/v4_common/_shared
+      - ${SPLINED_V4_ROOT:-${DOWNLOADSDIR:?Set DOWNLOADSDIR}/0_backups/splined/production/v4_common}/_cache:/splined/v4_common/_cache:rw
+      - ${SPLINED_V4_ROOT:-${DOWNLOADSDIR:?Set DOWNLOADSDIR}/0_backups/splined/production/v4_common}/_config/webgui:/splined/v4_common/_config/webgui:rw
+      - ${SPLINED_V4_ROOT:-${DOWNLOADSDIR:?Set DOWNLOADSDIR}/0_backups/splined/production/v4_common}/_credentials/webgui:/splined/v4_common/_credentials/webgui:rw
+      - ${SPLINED_V4_ROOT:-${DOWNLOADSDIR:?Set DOWNLOADSDIR}/0_backups/splined/production/v4_common}/_backups/config/webgui:/splined/v4_common/_backups/config/webgui:rw
+      - ${SPLINED_V4_ROOT:-${DOWNLOADSDIR:?Set DOWNLOADSDIR}/0_backups/splined/production/v4_common}/_backups/db_backups/postgres:/splined/v4_common/_backups/db_backups/postgres:rw
+      - ${SPLINED_V4_ROOT:-${DOWNLOADSDIR:?Set DOWNLOADSDIR}/0_backups/splined/production/v4_common}/_logs/postgres:/splined/v4_common/_logs/postgres:rw
+      - ${SPLINED_V4_ROOT:-${DOWNLOADSDIR:?Set DOWNLOADSDIR}/0_backups/splined/production/v4_common}/_logs/history/postgres:/splined/v4_common/_logs/history/postgres:rw
+      - ${SPLINED_V4_ROOT:-${DOWNLOADSDIR:?Set DOWNLOADSDIR}/0_backups/splined/production/v4_common}/_shared:/splined/v4_common/_shared:rw
+    tmpfs: [/tmp]
+    environment:
+      TZ: ${TZ:-UTC}
+      SPLINED_UID: ${SPLINED_UID:-1000}
+      SPLINED_GID: ${SPLINED_GID:-1000}
+      SPLINED_WEB_TOKEN: ${SPLINED_WEB_TOKEN:?Set the administrator setup token}
+      SPLINED_STORAGE_ROOT: /splined/v4_common
+      PGHOST: ${SPLINED_POSTGRES_HOST:-splined-postgresql}
+      PGPORT: ${SPLINED_POSTGRES_PORT:-5432}
+      # Deliberately independent of the legacy and development database names.
+      PGDATABASE: splined_v4
+      PGUSER: ${SPLINED_POSTGRES_USER:?Set the existing PostgreSQL login}
+      PGPASSWORD: ${SPLINED_POSTGRESQL_PASSWORD:?Set the existing PostgreSQL password}
+    # DOCKER-LABELS-PLACEHOLDER
