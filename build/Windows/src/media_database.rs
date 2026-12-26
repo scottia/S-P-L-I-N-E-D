@@ -7286,7 +7286,10 @@ fn load_pinned_snapshot(
         local_root: mapper.local_root().to_string(),
         albums,
         artist_catalog: Some(match directory {
-            Some(directory) => ArtistCatalogInventory::connected(directory),
+            Some(directory) => ArtistCatalogInventory {
+                overrides: read_album_category_overrides(connection)?,
+                ..ArtistCatalogInventory::connected(directory)
+            },
             None => read_artist_catalog_inventory(connection)?,
         }),
     })

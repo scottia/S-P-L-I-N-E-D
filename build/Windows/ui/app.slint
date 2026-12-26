@@ -1035,21 +1035,56 @@ component MediaLibraryPane inherits NeonPanel {
                     vertical-alignment: center;
                     overflow: elide;
                 }
-                Text {
-                    text: root.show-tracks ? root.fallback-inventory-count
-                        : (root.library-view-label == "V/A OST" ? root.album-inventory-count
-                        : root.artist-inventory-count);
+                if root.show-tracks || root.library-view-label != "Artists": Text {
+                    text: root.show-tracks ? root.fallback-inventory-count : root.album-inventory-count;
                     color: AppTheme.green;
                     font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale;
                     font-weight: 800;
                     horizontal-alignment: right;
                     vertical-alignment: center;
                 }
-                if !root.show-tracks && root.library-view-label == "Artists": WorkspaceButton {
-                    width: (118px * AppTheme.ui-scale);
-                    label: root.artist-album-action;
-                    selected: root.artist-album-action == "Show All";
-                    activated => root.cycle-artist-albums();
+                if !root.show-tracks && root.library-view-label == "Artists": HorizontalLayout {
+                    spacing: 4px * AppTheme.ui-scale;
+                    Text {
+                        text: count-touch.has-hover ? root.artist-album-action : "";
+                        color: AppTheme.secondary-foreground;
+                        font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Rectangle {
+                        width: max(44px * AppTheme.ui-scale, total.preferred-width + 6px * AppTheme.ui-scale);
+                        accessible-role: button;
+                        accessible-label: root.artist-inventory-count + " artists. " + root.artist-album-action;
+                        accessible-action-default => { root.cycle-artist-albums(); }
+                        total := Text {
+                            text: root.artist-inventory-count;
+                            color: count-touch.has-hover ? AppTheme.cyan : AppTheme.green;
+                            font-size: 13px * AppTheme.ui-scale * AppTheme.font-scale;
+                            font-weight: 800;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                        if count-keys.has-focus: Rectangle {
+                            width: total.preferred-width; height: AppTheme.hairline;
+                            x: parent.width - self.width; y: parent.height - 2px * AppTheme.ui-scale;
+                            background: AppTheme.cyan;
+                        }
+                        count-keys := FocusScope {
+                            key-pressed(event) => {
+                                if event.text == Key.Return || event.text == " " {
+                                    root.cycle-artist-albums();
+                                    return accept;
+                                }
+                                reject
+                            }
+                        }
+                        count-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { count-keys.focus(); root.cycle-artist-albums(); }
+                        }
+                    }
                 }
             }
             HorizontalLayout { height: (32px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale);

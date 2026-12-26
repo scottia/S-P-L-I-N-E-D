@@ -357,6 +357,29 @@ fn navidrome_import_keeps_primary_and_ordered_guests() -> Result<()> {
         assert_eq!(status()?, if mode == splined_core::config::Mode::Read { initial.as_str() } else { "processed" });
         assert_eq!(fs::read(&files[0])?, original);
     }
+    // A manual choice belongs to the Navidrome album key, even when titles coincide.
+    use splined_core::media_database::{media_snapshot, save_album_category_override};
+    let key = "nd:house:1:record";
+    config.library.various_artist_path = music.join("Album").to_string_lossy().into_owned();
+    let check_category = |refresh, category: &str| -> Result<()> {
+        let snapshot = media_snapshot(&config, refresh)?;
+        let mut restored = splined_core::application::LibraryState::from_snapshot(snapshot)?;
+        restored.configure_library_categories(&config);
+        let album = restored.albums.iter().find(|a| a.snapshot.album_key == key).unwrap();
+        assert_eq!(restored.album_category_dialog(key).unwrap().1, category);
+        assert_eq!(restored.is_curated_fallback(album), category == "fallback");
+        assert!(restored.album_category_dialog("nd:house:1:comp").unwrap().1.is_empty());
+        Ok(())
+    };
+    save_album_category_override(&config, key, "fallback")?;
+    check_category(false, "fallback")?;
+    let updated = rows.replace("Same title", "Updated album title");
+    let mut updated_footer = footer.clone();
+    updated_footer["sha256"] = splined_core::review_storage::sha256_hex(updated.as_bytes()).into();
+    fs::write(&input, format!("{updated}{updated_footer}\n"))?;
+    check_category(true, "fallback")?;
+    save_album_category_override(&config, key, "")?;
+    check_category(false, "")?;
     fs::write(&input, rows)?;
     assert!(refresh(&mut db, &cfg).is_err());
     assert_eq!(choices(&db, &cfg)?[0].album_key, "nd:house:1:record");
