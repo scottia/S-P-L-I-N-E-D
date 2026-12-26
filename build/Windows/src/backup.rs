@@ -1,0 +1,1350 @@
+//! Cross-platform selective `.spl` backup/restore compatible with the former
+//! Windows backup format.
+
+use aes::Aes256;
+use base64::Engine;
+use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
+use hmac::{Hmac, KeyInit, Mac};
+use pbkdf2::pbkdf2_hmac;
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use crate::config::{Config, configured_shared_artist_art_dir};
+use crate::safe_write::{replace_binary_file, replace_file_from, replace_text_file};
+use crate::settings::{config_text, save_config_text, ui_preferences_path};
+use rusqlite::backup::{Backup, StepResult};
+use rusqlite::{Connection, MAIN_DB, OpenFlags};
+use serde_json::json;
+use std::io::Read;
+use std::time::Duration;
+
+const SQLITE_SNAPSHOT_BUSY_BUDGET: Duration = Duration::from_secs(30);
+const SQLITE_SNAPSHOT_RETRY_INTERVAL: Duration = Duration::from_millis(100);
+
+const FORMAT: &str = "SPLINED-BACKUP";
+const FORMAT_VERSION: u32 = 1;
+const PASSWORD_ITERATIONS: u32 = 150_000;
+
+type Aes256CbcEnc = cbc::Encryptor<Aes256>;
+type Aes256CbcDec = cbc::Decryptor<Aes256>;
+type HmacSha256 = Hmac<Sha256>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackupSelection {
+    pub settings: bool,
+    pub credentials: bool,
+    pub database: bool,
+    pub interface: bool,
+    pub diagnostics: bool,
+}
+
+impl Default for BackupSelection {
+    fn default() -> Self {
+        Self {
+            settings: true,
+            credentials: true,
+            database: false,
+            interface: true,
+            diagnostics: false,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct RestoredBackup {
+    pub config: Config,
+    pub interface_restored: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BackupPayload {
+    version: u32,
+    created_utc: String,
+    splined_version: String,
+    settings: Option<String>,
+    interface_settings: Option<String>,
+    #[serde(default)]
+    credentials: BTreeMap<String, String>,
+    database: Option<String>,
+    diagnostics: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BackupEnvelope {
+    format: String,
+    version: u32,
+    password_protected: bool,
+    iterations: u32,
+    salt: Option<String>,
+    iv: Option<String>,
+    payload: String,
+    authentication: String,
+}
+
+pub(crate) fn protected_settings_archive(body: &str) -> bool {
+    serde_json::from_str::<BackupEnvelope>(body.trim_start_matches('\u{feff}'))
+        .is_ok_and(|envelope| {
+            envelope.format == FORMAT && envelope.version == FORMAT_VERSION
+                && envelope.password_protected && envelope.salt.is_some() && envelope.iv.is_some()
+        })
+}
+
+pub fn export_backup(
+    requested_path: &Path,
+    config: &Config,
+    selection: BackupSelection,
+    password: &str,
+) -> Result<PathBuf, String> {
+    let path = with_spl_extension(requested_path);
+    let mut payload = BackupPayload {
+        version: FORMAT_VERSION,
+        created_utc: unix_timestamp().to_string(),
+        splined_version: env!("CARGO_PKG_VERSION").to_string(),
+        settings: selection.settings.then(config_text).transpose()?,
+        interface_settings: None,
+        credentials: BTreeMap::new(),
+        database: None,
+        diagnostics: selection.diagnostics.then(|| {
+            format!(
+                "verbosity={:?};log_retention_days={}",
+                config.verbosity, config.logging.retention_days
+            )
+        }),
+    };
+    if selection.interface {
+        let ui_path = ui_preferences_path()?;
+        let interface = std::fs::read_to_string(&ui_path).map_err(|error| {
+            format!(
+                "Interface Settings was selected, but {} could not be read: {error}",
+                ui_path.display()
+            )
+        })?;
+        toml::from_str::<crate::settings::UiPreferences>(&interface)
+            .map_err(|error| format!("Interface Settings is invalid: {error}"))?;
+        payload.interface_settings = Some(interface);
+    }
+    if selection.credentials {
+        let directory = Path::new(&config.credentials.credential_dir);
+        if directory.is_dir() {
+            for entry in std::fs::read_dir(directory).map_err(|error| {
+                format!(
+                    "Unable to read credential directory {}: {error}",
+                    directory.display()
+                )
+            })? {
+                let entry =
+                    entry.map_err(|error| format!("Unable to read credential entry: {error}"))?;
+                let path = entry.path();
+                if path
+                    .extension()
+                    .is_some_and(|value| value.eq_ignore_ascii_case("json"))
+                {
+                    let name = path
+                        .file_name()
+                        .and_then(|value| value.to_str())
+                        .ok_or_else(|| "Credential filename is not valid Unicode.".to_string())?;
+                    payload.credentials.insert(
+                        name.to_string(),
+                        encode(&std::fs::read(&path).map_err(|error| {
+                            format!("Unable to read credential {}: {error}", path.display())
+                        })?),
+                    );
+                }
+            }
+        }
+    }
+    if selection.database {
+        let database = Path::new(&config.scan.cache_dir).join("workspace-v4.sqlite");
+        if database.is_file() {
+            let (_temporary, snapshot_path) = create_sqlite_snapshot(&database)?;
+            payload.database = Some(encode(&std::fs::read(&snapshot_path).map_err(|error| {
+                format!(
+                    "Unable to read SQLite snapshot {}: {error}",
+                    snapshot_path.display()
+                )
+            })?));
+        }
+    }
+    let plain = serde_json::to_vec(&payload)
+        .map_err(|error| format!("Unable to serialize SPLINED backup: {error}"))?;
+    let envelope = protect(&plain, password)?;
+    let body = serde_json::to_string(&envelope)
+        .map_err(|error| format!("Unable to serialize SPLINED backup envelope: {error}"))?;
+    replace_text_file(&path, &body, "SPLINED backup", |candidate| {
+        serde_json::from_str::<BackupEnvelope>(candidate)
+            .map(|_| ())
+            .map_err(|error| format!("Invalid staged SPLINED backup: {error}"))
+    })?;
+    Ok(path)
+}
+
+/// Create a consistent, standalone SQLite snapshot. SQLite's online backup API
+/// is used instead of copying the live database bytes while another runtime may
+/// be updating them.
+pub fn export_database_backup(requested_path: &Path, config: &Config) -> Result<PathBuf, String> {
+    export_database_backup_with_artist_art(requested_path, config, false)
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file = std::fs::File::open(path)
+        .map_err(|error| format!("Unable to hash SQLite snapshot {}: {error}", path.display()))?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(|error| {
+            format!("Unable to hash SQLite snapshot {}: {error}", path.display())
+        })?;
+        if read == 0 {
+            break;
+        }
+        digest.update(&buffer[..read]);
+    }
+    let digest = digest.finalize();
+    let mut encoded = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        write!(&mut encoded, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    Ok(encoded)
+}
+
+/// Include managed V/A and soundtrack Artist Art inside the standalone SQLite
+/// artifact, without adding backup-only rows to the live library database.
+pub fn export_database_backup_with_artist_art(
+    requested_path: &Path,
+    config: &Config,
+    include_artist_images: bool,
+) -> Result<PathBuf, String> {
+    let path = with_extension(requested_path, "sqlite");
+    let source_path = Path::new(&config.scan.cache_dir).join("workspace-v4.sqlite");
+    if !source_path.is_file() {
+        return Err(format!(
+            "The configured SPLINED database does not exist: {}",
+            source_path.display()
+        ));
+    }
+    let (_temporary, snapshot_path) = create_sqlite_snapshot(&source_path)?;
+    if include_artist_images {
+        insert_artist_images_into_snapshot(
+            &snapshot_path,
+            &configured_shared_artist_art_dir(config),
+        )?;
+    }
+    replace_file_from(
+        &path,
+        &snapshot_path,
+        "SQLite backup",
+        validate_sqlite_backup,
+    )?;
+    Ok(path)
+}
+
+const ARTIST_IMAGES_BACKUP_TABLE: &str = "__splined_backup_artist_images_v1";
+const MAX_BACKED_UP_ARTIST_IMAGE_BYTES: u64 = 100 * 1024 * 1024;
+
+fn valid_managed_artist_image_name(name: &str) -> bool {
+    (name.starts_with("artist-") || name.starts_with("banner-"))
+        && name.ends_with(".png")
+        && name.len() > "banner-.png".len()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        && Path::new(name).file_name().and_then(|part| part.to_str()) == Some(name)
+}
+
+fn insert_artist_images_into_snapshot(snapshot: &Path, directory: &Path) -> Result<(), String> {
+    let mut connection = Connection::open(snapshot)
+        .map_err(|error| format!("Unable to open SQLite snapshot for Artist images: {error}"))?;
+    connection.execute_batch(&format!(
+        "CREATE TABLE {ARTIST_IMAGES_BACKUP_TABLE}(filename TEXT PRIMARY KEY, image BLOB NOT NULL);"
+    )).map_err(|error| format!("Unable to prepare Artist images backup: {error}"))?;
+    if !directory.is_dir() {
+        return Err(format!(
+            "The configured Artist images directory is unavailable: {}",
+            directory.display()
+        ));
+    }
+    let entries = std::fs::read_dir(directory).map_err(|error| {
+        format!(
+            "Unable to read Artist images directory {}: {error}",
+            directory.display()
+        )
+    })?;
+    let transaction = connection
+        .transaction()
+        .map_err(|error| format!("Unable to begin Artist images backup: {error}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("Unable to read Artist image entry: {error}"))?;
+        let kind = entry
+            .file_type()
+            .map_err(|error| format!("Unable to inspect Artist image entry: {error}"))?;
+        if !kind.is_file() {
+            continue;
+        }
+        let filename = entry.file_name().to_string_lossy().into_owned();
+        if !valid_managed_artist_image_name(&filename) {
+            continue;
+        }
+        let metadata = entry
+            .metadata()
+            .map_err(|error| format!("Unable to inspect Artist image {filename}: {error}"))?;
+        if metadata.len() > MAX_BACKED_UP_ARTIST_IMAGE_BYTES {
+            return Err(format!(
+                "Artist image {filename} exceeds the 100 MiB backup limit."
+            ));
+        }
+        let bytes = std::fs::read(entry.path())
+            .map_err(|error| format!("Unable to back up Artist image {filename}: {error}"))?;
+        if bytes.len() as u64 > MAX_BACKED_UP_ARTIST_IMAGE_BYTES {
+            return Err(format!(
+                "Artist image {filename} exceeds the 100 MiB backup limit."
+            ));
+        }
+        image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+            .map_err(|error| format!("Invalid Artist image {filename}: {error}"))?;
+        transaction
+            .execute(
+                &format!("INSERT INTO {ARTIST_IMAGES_BACKUP_TABLE}(filename,image) VALUES (?1,?2)"),
+                rusqlite::params![filename, bytes],
+            )
+            .map_err(|error| format!("Unable to add Artist image to SQLite backup: {error}"))?;
+    }
+    transaction
+        .commit()
+        .map_err(|error| format!("Unable to finish Artist images backup: {error}"))
+}
+
+fn create_sqlite_snapshot(source_path: &Path) -> Result<(tempfile::TempDir, PathBuf), String> {
+    let temporary = tempfile::TempDir::new()
+        .map_err(|error| format!("Unable to create SQLite backup staging directory: {error}"))?;
+    let snapshot_path = temporary.path().join("splined.sqlite");
+    let source = Connection::open_with_flags(source_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|error| {
+            format!(
+                "Unable to open SPLINED database {} for backup: {error}",
+                source_path.display()
+            )
+        })?;
+    {
+        let mut destination = Connection::open(&snapshot_path)
+            .map_err(|error| format!("Unable to open SQLite snapshot staging file: {error}"))?;
+        // Keep lock waits explicit and bounded on these dedicated connections.
+        source.busy_timeout(Duration::ZERO)
+            .and_then(|()| destination.busy_timeout(Duration::ZERO))
+            .map_err(|error| format!("Unable to configure SQLite snapshot locking: {error}"))?;
+        let backup = Backup::new(&source, &mut destination)
+            .map_err(|error| format!("Unable to start the SQLite snapshot: {error}"))?;
+        copy_sqlite_snapshot(&backup, SQLITE_SNAPSHOT_BUSY_BUDGET)?;
+    }
+    validate_sqlite_backup(&snapshot_path)?;
+    Ok((temporary, snapshot_path))
+}
+
+fn copy_sqlite_snapshot(backup: &Backup<'_, '_>, mut busy_budget: Duration) -> Result<(), String> {
+    loop {
+        let step = backup.step(100)
+            .map_err(|error| format!("Unable to create the SQLite snapshot: {error}"))?;
+        match step {
+            StepResult::Done => return Ok(()),
+            StepResult::More => {}
+            StepResult::Busy | StepResult::Locked => {
+                if busy_budget.is_zero() {
+                    return Err(
+                        "Unable to create the SQLite snapshot: the database stayed busy. Try again after the active catalog operation finishes."
+                            .to_string(),
+                    );
+                }
+                let delay = busy_budget.min(SQLITE_SNAPSHOT_RETRY_INTERVAL);
+                std::thread::sleep(delay);
+                busy_budget -= delay;
+            }
+            _ => return Err("Unable to create the SQLite snapshot: unexpected backup state.".into()),
+        }
+    }
+}
+
+/// Restore a standalone SQLite snapshot to the configured database location.
+pub fn restore_database_backup(path: &Path, config: &Config) -> Result<PathBuf, String> {
+    restore_database_backup_with_artist_art(path, config, false)
+}
+
+pub fn restore_database_backup_with_artist_art(
+    path: &Path,
+    config: &Config,
+    restore_artist_images: bool,
+) -> Result<PathBuf, String> {
+    validate_sqlite_backup(path)?;
+    let PreparedArtistImagesRestore { clean_copy, images } =
+        prepare_artist_images_restore(path, restore_artist_images)?;
+    let destination = Path::new(&config.scan.cache_dir).join("workspace-v4.sqlite");
+    restore_sqlite_snapshot(
+        clean_copy
+            .as_ref()
+            .map_or(path, |(_, clean)| clean.as_path()),
+        &destination,
+    )?;
+    if restore_artist_images {
+        let directory = configured_shared_artist_art_dir(config);
+        let source = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|error| format!("Unable to reopen Artist images backup: {error}"))?;
+        for filename in images {
+            let bytes: Vec<u8> = source
+                .query_row(
+                    &format!("SELECT image FROM {ARTIST_IMAGES_BACKUP_TABLE} WHERE filename=?1"),
+                    [&filename],
+                    |row| row.get(0),
+                )
+                .map_err(|error| {
+                    format!("Unable to restore backed-up Artist image {filename}: {error}")
+                })?;
+            if bytes.len() as u64 > MAX_BACKED_UP_ARTIST_IMAGE_BYTES {
+                return Err(format!(
+                    "Artist image {filename} exceeds the 100 MiB restore limit."
+                ));
+            }
+            replace_binary_file(
+                &directory.join(filename),
+                &bytes,
+                "Artist image restore",
+                |candidate| {
+                    let bytes = std::fs::read(candidate).map_err(|error| {
+                        format!("Unable to verify restored Artist image: {error}")
+                    })?;
+                    image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+                        .map(|_| ())
+                        .map_err(|error| format!("Invalid restored Artist image: {error}"))
+                },
+            )?;
+        }
+    }
+    Ok(destination)
+}
+
+struct PreparedArtistImagesRestore {
+    clean_copy: Option<(tempfile::TempDir, PathBuf)>,
+    images: Vec<String>,
+}
+
+fn prepare_artist_images_restore(
+    path: &Path,
+    requested: bool,
+) -> Result<PreparedArtistImagesRestore, String> {
+    let source = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|error| format!("Unable to open SQLite backup: {error}"))?;
+    let has_images: bool = source
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [ARTIST_IMAGES_BACKUP_TABLE],
+            |row| row.get(0),
+        )
+        .map_err(|error| format!("Unable to inspect Artist images backup: {error}"))?;
+    if requested && !has_images {
+        return Err("This SQLite backup does not contain V/A / OST Artist images; turn off their restore option or select a backup that includes them.".to_string());
+    }
+    if !has_images {
+        return Ok(PreparedArtistImagesRestore {
+            clean_copy: None,
+            images: Vec::new(),
+        });
+    }
+    let mut images = Vec::new();
+    if requested {
+        let mut statement = source
+            .prepare(&format!(
+                "SELECT filename,image FROM {ARTIST_IMAGES_BACKUP_TABLE} ORDER BY filename"
+            ))
+            .map_err(|error| format!("Unable to inspect backed-up Artist images: {error}"))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })
+            .map_err(|error| format!("Unable to read backed-up Artist images: {error}"))?;
+        for row in rows {
+            let (filename, bytes) =
+                row.map_err(|error| format!("Unable to read Artist image backup row: {error}"))?;
+            if !valid_managed_artist_image_name(&filename)
+                || bytes.len() as u64 > MAX_BACKED_UP_ARTIST_IMAGE_BYTES
+            {
+                return Err(format!(
+                    "Unsafe or oversized Artist image in backup: {filename}"
+                ));
+            }
+            image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+                .map_err(|error| format!("Invalid backed-up Artist image {filename}: {error}"))?;
+            images.push(filename);
+        }
+    }
+    drop(source);
+    let (temporary, clean_path) = create_sqlite_snapshot(path)?;
+    let clean = Connection::open(&clean_path)
+        .map_err(|error| format!("Unable to open clean SQLite restore copy: {error}"))?;
+    clean
+        .execute_batch(&format!("DROP TABLE {ARTIST_IMAGES_BACKUP_TABLE}; VACUUM;"))
+        .map_err(|error| format!("Unable to prepare clean SQLite restore copy: {error}"))?;
+    drop(clean);
+    Ok(PreparedArtistImagesRestore {
+        clean_copy: Some((temporary, clean_path)),
+        images,
+    })
+}
+
+fn restore_sqlite_snapshot(source_path: &Path, destination: &Path) -> Result<(), String> {
+    validate_sqlite_backup(source_path)?;
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            format!(
+                "Unable to prepare database directory {}: {error}",
+                parent.display()
+            )
+        })?;
+    }
+    let source = Connection::open_with_flags(source_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|error| format!("Unable to open SQLite backup for restore: {error}"))?;
+    source
+        .backup(MAIN_DB, destination, None::<fn(rusqlite::backup::Progress)>)
+        .map_err(|error| format!("Unable to restore the SQLite snapshot: {error}"))?;
+    validate_sqlite_backup(destination)
+}
+
+/// Write a human-readable, secret-free diagnostic summary as its own JSON
+/// artifact. It is reference material, not a restorable settings archive.
+pub fn export_diagnostic_summary(
+    requested_path: &Path,
+    config: &Config,
+) -> Result<PathBuf, String> {
+    let path = with_extension(requested_path, "json");
+    let database = Path::new(&config.scan.cache_dir).join("workspace-v4.sqlite");
+    let database_metadata = std::fs::metadata(&database).ok();
+    let database_check = if database.is_file() {
+        validate_sqlite_backup(&database)
+            .map(|_| "ok".to_string())
+            .unwrap_or_else(|error| error)
+    } else {
+        "missing".to_string()
+    };
+    let summary = json!({
+        "format": "SPLINED-DIAGNOSTIC-SUMMARY",
+        "version": 1,
+        "created_utc": unix_timestamp().to_string(),
+        "splined_version": env!("CARGO_PKG_VERSION"),
+        "config_version": config.config_version,
+        "runtime": {
+            "mode": format!("{:?}", config.mode),
+            "verbosity": format!("{:?}", config.verbosity),
+            "scan_mode": config.scan.scan_mode,
+            "library_scan": config.scan.library_scan,
+        },
+        "paths": {
+            "music_library": config.library.music_library,
+            "scan_library": config.scan.scan_library_dir,
+            "database": database,
+            "temporary_cache": config.scan.temporary_cache_dir,
+            "log_directory": config.scan.log_dir,
+        },
+        "database": {
+            "exists": database.is_file(),
+            "size_bytes": database_metadata.as_ref().map(std::fs::Metadata::len),
+            "quick_check": database_check,
+        },
+        "retention": {
+            "log_days": config.logging.retention_days,
+            "history_enabled": config.history.enabled,
+            "history_days": config.history.retention_days,
+        },
+        "sources": {
+            "priority": config.sources.cover_sources,
+            "excluded": config.sources.exclude_cover_sources,
+        },
+    });
+    let body = serde_json::to_string_pretty(&summary)
+        .map_err(|error| format!("Unable to serialize diagnostic summary: {error}"))?;
+    replace_text_file(&path, &body, "diagnostic summary", |candidate| {
+        let parsed: serde_json::Value = serde_json::from_str(candidate)
+            .map_err(|error| format!("Invalid diagnostic summary JSON: {error}"))?;
+        if parsed.get("format").and_then(serde_json::Value::as_str)
+            != Some("SPLINED-DIAGNOSTIC-SUMMARY")
+        {
+            return Err("Diagnostic summary format marker is missing.".to_string());
+        }
+        Ok(())
+    })?;
+    Ok(path)
+}
+
+/// Validate and format an existing SPLINED diagnostic summary for display in
+/// the live Run Details panel. Loading diagnostics is deliberately read-only.
+pub fn load_diagnostic_summary(path: &Path) -> Result<String, String> {
+    const MAX_DIAGNOSTIC_SUMMARY_BYTES: u64 = 10 * 1024 * 1024;
+    let metadata = std::fs::metadata(path).map_err(|error| {
+        format!(
+            "Unable to inspect diagnostic summary {}: {error}",
+            path.display()
+        )
+    })?;
+    if !metadata.is_file() {
+        return Err(format!(
+            "The selected diagnostic summary is not a file: {}",
+            path.display()
+        ));
+    }
+    if metadata.len() > MAX_DIAGNOSTIC_SUMMARY_BYTES {
+        return Err(
+            "The selected diagnostic summary exceeds the 10 MiB display limit.".to_string(),
+        );
+    }
+    let body = std::fs::read_to_string(path).map_err(|error| {
+        format!(
+            "Unable to read diagnostic summary {}: {error}",
+            path.display()
+        )
+    })?;
+    let parsed: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|error| format!("The selected diagnostic summary is invalid JSON: {error}"))?;
+    if parsed.get("format").and_then(serde_json::Value::as_str)
+        != Some("SPLINED-DIAGNOSTIC-SUMMARY")
+        || parsed.get("version").and_then(serde_json::Value::as_u64) != Some(1)
+    {
+        return Err("The selected JSON is not a supported SPLINED Diagnostic Summary.".to_string());
+    }
+    serde_json::to_string_pretty(&parsed)
+        .map_err(|error| format!("Unable to format diagnostic summary: {error}"))
+}
+
+pub fn restore_backup(
+    path: &Path,
+    current: &Config,
+    selection: BackupSelection,
+    password: &str,
+) -> Result<RestoredBackup, String> {
+    let body = read_backup_text(path)?;
+    if crate::settings_archive::matches(&body) {
+        if selection.database {
+            return Err("Choose a SQLite database backup for database recovery.".into());
+        }
+        return crate::settings_archive::restore(&body, password);
+    }
+    let payload = parse_backup_payload(&body, password)?;
+
+    if selection.interface && payload.interface_settings.is_none() {
+        return Err("This archive does not contain Interface Settings. Deselect that restore option or choose a newer archive.".to_string());
+    }
+    if selection.settings && payload.settings.is_none() {
+        return Err("This archive does not contain Config V5 Settings. Deselect that restore option or choose another archive.".to_string());
+    }
+    if selection.interface
+        && let Some(interface) = payload.interface_settings.as_deref()
+    {
+        toml::from_str::<crate::settings::UiPreferences>(interface)
+            .map_err(|error| format!("Invalid interface settings in backup: {error}"))?;
+    }
+    let mut destination = current.clone();
+    if selection.settings
+        && let Some(settings) = payload.settings.as_deref()
+    {
+        destination = save_config_text(settings)?;
+    }
+    if selection.credentials {
+        let directory = Path::new(&destination.credentials.credential_dir);
+        for (name, encoded) in payload.credentials {
+            validate_credential_filename(&name)?;
+            let bytes = decode(&encoded, "credential")?;
+            replace_binary_file(
+                &directory.join(name),
+                &bytes,
+                "restored credential",
+                |staged| {
+                    let body = std::fs::read_to_string(staged)
+                        .map_err(|error| format!("Restored credential is not UTF-8: {error}"))?;
+                    serde_json::from_str::<Value>(&body)
+                        .map(|_| ())
+                        .map_err(|error| format!("Restored credential is invalid JSON: {error}"))
+                },
+            )?;
+        }
+    }
+    if selection.database
+        && let Some(encoded) = payload.database
+    {
+        let bytes = decode(&encoded, "database")?;
+        let database = Path::new(&destination.scan.cache_dir).join("workspace-v4.sqlite");
+        let temporary = tempfile::TempDir::new().map_err(|error| {
+            format!("Unable to create database restore staging directory: {error}")
+        })?;
+        let staged = temporary.path().join("splined.sqlite");
+        std::fs::write(&staged, bytes)
+            .map_err(|error| format!("Unable to stage the database restore: {error}"))?;
+        restore_sqlite_snapshot(&staged, &database)?;
+    }
+    // Install interface preferences last so a failed restore cannot leave the
+    // running UI racing to overwrite newly restored preferences.
+    if selection.interface
+        && let Some(interface) = payload.interface_settings.as_deref()
+    {
+        let ui_path = ui_preferences_path()?;
+        replace_text_file(
+            &ui_path,
+            interface,
+            "SPLINED interface settings",
+            |candidate| {
+                toml::from_str::<crate::settings::UiPreferences>(candidate)
+                    .map(|_| ())
+                    .map_err(|error| format!("Invalid interface settings in backup: {error}"))
+            },
+        )?;
+    }
+    Ok(RestoredBackup {
+        config: destination,
+        interface_restored: selection.interface && payload.interface_settings.is_some(),
+    })
+}
+
+/// Inspect a Settings Archive without writing Config v5 or touching the database.
+/// Setup uses this so a moved portable installation can correct its paths first.
+pub fn read_backup_settings(path: &Path, password: &str) -> Result<Config, String> {
+    let payload = read_backup_payload(path, password)?;
+    config_from_backup(&payload)
+}
+
+pub struct SetupSettings {
+    pub config: Config,
+    pub portable_interface: Option<toml::Table>,
+}
+
+/// Read either kind of .spl without writing configuration, credentials, or databases.
+pub fn read_setup_settings(
+    path: &Path,
+    password: &str,
+    current: &Config,
+) -> Result<SetupSettings, String> {
+    let body = read_backup_text(path)?;
+    if body.trim_start_matches('\u{feff}').starts_with("SPLINED-SETTINGS/") {
+        let imported = crate::media_classification_settings::import_spl(&body)?;
+        return Ok(SetupSettings {
+            config: crate::media_classification_settings::apply_import(current, &imported)?,
+            portable_interface: Some(imported.interface),
+        });
+    }
+    if crate::settings_archive::matches(&body) {
+        return Err("Choose a portable .SPL for Setup. Restore a full Settings backup from Backup / Restore after Setup.".into());
+    }
+    let payload = parse_backup_payload(&body, password)?;
+    Ok(SetupSettings {
+        config: config_from_backup(&payload)?,
+        portable_interface: None,
+    })
+}
+
+fn config_from_backup(payload: &BackupPayload) -> Result<Config, String> {
+    let settings = payload.settings.as_deref().ok_or_else(|| {
+        "This archive does not contain Config V5 Settings. Choose a Settings Archive.".to_string()
+    })?;
+    crate::config::parse_config(settings)
+}
+
+fn read_backup_text(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path)
+        .map_err(|error| format!("Unable to read SPLINED backup {}: {error}", path.display()))
+}
+
+fn read_backup_payload(path: &Path, password: &str) -> Result<BackupPayload, String> {
+    parse_backup_payload(&read_backup_text(path)?, password)
+}
+
+fn parse_backup_payload(body: &str, password: &str) -> Result<BackupPayload, String> {
+    let envelope: BackupEnvelope = serde_json::from_str(body.trim_start_matches('\u{feff}'))
+        .map_err(|error| format!("Invalid SPLINED backup envelope: {error}"))?;
+    if envelope.format != FORMAT || envelope.version != FORMAT_VERSION {
+        return Err("This is not a supported SPLINED .spl backup.".to_string());
+    }
+    let plain = unprotect(&envelope, password)?;
+    let payload: BackupPayload = serde_json::from_slice(&plain)
+        .map_err(|error| format!("Invalid SPLINED backup payload: {error}"))?;
+    if payload.version != FORMAT_VERSION {
+        return Err("The SPLINED backup payload version is unsupported.".to_string());
+    }
+    Ok(payload)
+}
+
+fn protect(plain: &[u8], password: &str) -> Result<BackupEnvelope, String> {
+    if password.is_empty() {
+        return Ok(BackupEnvelope {
+            format: FORMAT.to_string(),
+            version: FORMAT_VERSION,
+            password_protected: false,
+            iterations: 0,
+            salt: None,
+            iv: None,
+            payload: encode(plain),
+            authentication: encode(&Sha256::digest(plain)),
+        });
+    }
+    let mut salt = [0_u8; 16];
+    let mut iv = [0_u8; 16];
+    rand::rng().fill_bytes(&mut salt);
+    rand::rng().fill_bytes(&mut iv);
+    let mut key_material = [0_u8; 64];
+    pbkdf2_hmac::<Sha1>(
+        password.as_bytes(),
+        &salt,
+        PASSWORD_ITERATIONS,
+        &mut key_material,
+    );
+    let cipher = Aes256CbcEnc::new_from_slices(&key_material[..32], &iv)
+        .map_err(|_| "Unable to initialize SPLINED backup encryption.".to_string())?
+        .encrypt_padded_vec::<Pkcs7>(plain);
+    let mut authenticated = Vec::with_capacity(iv.len() + cipher.len());
+    authenticated.extend_from_slice(&iv);
+    authenticated.extend_from_slice(&cipher);
+    let authentication = hmac(&key_material[32..], &authenticated)?;
+    key_material.fill(0);
+    Ok(BackupEnvelope {
+        format: FORMAT.to_string(),
+        version: FORMAT_VERSION,
+        password_protected: true,
+        iterations: PASSWORD_ITERATIONS,
+        salt: Some(encode(&salt)),
+        iv: Some(encode(&iv)),
+        payload: encode(&cipher),
+        authentication: encode(&authentication),
+    })
+}
+
+fn unprotect(envelope: &BackupEnvelope, password: &str) -> Result<Vec<u8>, String> {
+    let payload = decode(&envelope.payload, "payload")?;
+    let expected = decode(&envelope.authentication, "authentication")?;
+    if !envelope.password_protected {
+        let actual = Sha256::digest(&payload);
+        if actual.as_slice() != expected.as_slice() {
+            return Err("The SPLINED backup failed its integrity check.".to_string());
+        }
+        return Ok(payload);
+    }
+    if password.is_empty() {
+        return Err("This SPLINED backup requires a password.".to_string());
+    }
+    let salt = decode(envelope.salt.as_deref().unwrap_or_default(), "salt")?;
+    let iv = decode(envelope.iv.as_deref().unwrap_or_default(), "IV")?;
+    if salt.len() != 16 || iv.len() != 16 || envelope.iterations == 0 {
+        return Err("The SPLINED backup encryption metadata is invalid.".to_string());
+    }
+    let mut key_material = [0_u8; 64];
+    pbkdf2_hmac::<Sha1>(
+        password.as_bytes(),
+        &salt,
+        envelope.iterations,
+        &mut key_material,
+    );
+    let mut authenticated = Vec::with_capacity(iv.len() + payload.len());
+    authenticated.extend_from_slice(&iv);
+    authenticated.extend_from_slice(&payload);
+    let actual = hmac(&key_material[32..], &authenticated)?;
+    if actual.as_slice() != expected.as_slice() {
+        key_material.fill(0);
+        return Err("The backup password is incorrect or the backup is damaged.".to_string());
+    }
+    let result = Aes256CbcDec::new_from_slices(&key_material[..32], &iv)
+        .map_err(|_| "Unable to initialize SPLINED backup decryption.".to_string())?
+        .decrypt_padded_vec::<Pkcs7>(&payload)
+        .map_err(|_| "The backup password is incorrect or the backup is damaged.".to_string());
+    key_material.fill(0);
+    result
+}
+
+fn hmac(key: &[u8], body: &[u8]) -> Result<Vec<u8>, String> {
+    let mut mac = HmacSha256::new_from_slice(key)
+        .map_err(|_| "Unable to initialize SPLINED backup authentication.".to_string())?;
+    mac.update(body);
+    Ok(mac.finalize().into_bytes().to_vec())
+}
+
+fn encode(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn decode(value: &str, label: &str) -> Result<Vec<u8>, String> {
+    base64::engine::general_purpose::STANDARD
+        .decode(value)
+        .map_err(|error| format!("Invalid SPLINED backup {label}: {error}"))
+}
+
+fn with_spl_extension(path: &Path) -> PathBuf {
+    if path
+        .extension()
+        .is_some_and(|value| value.eq_ignore_ascii_case("spl"))
+    {
+        path.to_path_buf()
+    } else {
+        PathBuf::from(format!("{}.spl", path.display()))
+    }
+}
+
+fn with_extension(path: &Path, extension: &str) -> PathBuf {
+    if path
+        .extension()
+        .is_some_and(|value| value.eq_ignore_ascii_case(extension))
+    {
+        path.to_path_buf()
+    } else {
+        path.with_extension(extension)
+    }
+}
+
+fn validate_sqlite_backup(path: &Path) -> Result<(), String> {
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|error| format!("Unable to open SQLite backup {}: {error}", path.display()))?;
+    let result = connection
+        .query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))
+        .map_err(|error| format!("Unable to verify SQLite backup {}: {error}", path.display()))?;
+    if result.eq_ignore_ascii_case("ok") {
+        Ok(())
+    } else {
+        Err(format!(
+            "SQLite backup {} failed quick_check: {result}",
+            path.display()
+        ))
+    }
+}
+
+fn validate_credential_filename(name: &str) -> Result<(), String> {
+    let path = Path::new(name);
+    if path.file_name().and_then(|value| value.to_str()) != Some(name)
+        || !path
+            .extension()
+            .is_some_and(|value| value.eq_ignore_ascii_case("json"))
+    {
+        return Err("Backup contains an unsafe credential filename.".to_string());
+    }
+    Ok(())
+}
+
+fn unix_timestamp() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+use serde_json::Value;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn setup_imports_portable_settings_without_adopting_paths() {
+        use crate::media_classification_settings::{export_spl, portable_interface};
+        let fixture = TempDir::new().unwrap();
+        let path = fixture.path().join("settings.SPL");
+        let mut exported = Config::default();
+        exported.output.embedded_thumbnail_size = 900;
+        exported.scan.cache_dir = "source-database".into();
+        let mut interface = crate::settings::UiPreferences::default();
+        interface.display_scale_percent = 115;
+        let body = export_spl(&exported, portable_interface(&interface).unwrap()).unwrap();
+        std::fs::write(&path, format!("\u{feff}{}", body.replace('\n', "\r\n"))).unwrap();
+
+        let mut current = Config::default();
+        current.library.music_library = fixture.path().join("music").display().to_string();
+        let loaded = read_setup_settings(&path, "", &current).unwrap();
+        assert_eq!(loaded.config.output.embedded_thumbnail_size, 900);
+        assert_eq!(loaded.config.library.music_library, current.library.music_library);
+        assert_eq!(loaded.config.scan.cache_dir, current.scan.cache_dir);
+        let mut preferences = crate::settings::UiPreferences::default();
+        crate::media_classification_settings::apply_interface_import(
+            &mut preferences, &loaded.portable_interface.unwrap(),
+        ).unwrap();
+        assert_eq!(preferences.display_scale_percent, 115);
+        assert_eq!(std::fs::read_dir(fixture.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn setup_still_reads_password_protected_settings_archives() {
+        let fixture = TempDir::new().unwrap();
+        let path = fixture.path().join("protected.spl");
+        let mut config = Config::default();
+        config.output.embedded_thumbnail_size = 1500;
+        let body = serde_json::json!({
+            "version": FORMAT_VERSION, "created_utc": "0", "splined_version": "fixture",
+            "settings": toml::to_string(&config).unwrap(), "credentials": {}
+        });
+        let envelope = protect(&serde_json::to_vec(&body).unwrap(), "fixture password").unwrap();
+        std::fs::write(&path, serde_json::to_vec(&envelope).unwrap()).unwrap();
+        assert!(read_setup_settings(&path, "incorrect", &Config::default()).is_err());
+        let read = read_setup_settings(&path, "fixture password", &Config::default()).unwrap();
+        assert_eq!(read.config.output.embedded_thumbnail_size, 1500);
+        assert!(read.portable_interface.is_none());
+        assert_eq!(std::fs::read_dir(fixture.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn sqlite_artist_images_are_optional_and_never_added_to_live_database() {
+        let root = TempDir::new().unwrap();
+        let database_dir = root.path().join("database");
+        let artist_dir = root.path().join("artist-images");
+        std::fs::create_dir_all(&database_dir).unwrap();
+        std::fs::create_dir_all(&artist_dir).unwrap();
+        let database = database_dir.join("workspace-v4.sqlite");
+        Connection::open(&database)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE library(value TEXT); INSERT INTO library VALUES ('before');",
+            )
+            .unwrap();
+        let image_path = artist_dir.join("artist-mbid-abc.png");
+        image::RgbImage::from_pixel(2, 2, image::Rgb([20, 40, 60]))
+            .save_with_format(&image_path, image::ImageFormat::Png)
+            .unwrap();
+        let original = std::fs::read(&image_path).unwrap();
+        let mut config = Config::default();
+        config.scan.cache_dir = database_dir.to_string_lossy().into_owned();
+        config.scan.shared_artist_art_dir = artist_dir.to_string_lossy().into_owned();
+
+        let plain = export_database_backup(&root.path().join("plain"), &config).unwrap();
+        assert!(!backup_has_artist_images(&plain));
+        assert!(restore_database_backup_with_artist_art(&plain, &config, true).is_err());
+
+        let backup =
+            export_database_backup_with_artist_art(&root.path().join("with-images"), &config, true)
+                .unwrap();
+        assert!(backup_has_artist_images(&backup));
+        let backed_up: Vec<u8> = Connection::open(&backup).unwrap().query_row(
+            &format!("SELECT image FROM {ARTIST_IMAGES_BACKUP_TABLE} WHERE filename='artist-mbid-abc.png'"),
+            [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(backed_up, original);
+        assert!(!backup_has_artist_images(&database));
+
+        std::fs::remove_file(&image_path).unwrap();
+        restore_database_backup(&backup, &config).unwrap();
+        assert!(!image_path.exists());
+        assert!(!backup_has_artist_images(&database));
+        restore_database_backup_with_artist_art(&backup, &config, true).unwrap();
+        assert_eq!(std::fs::read(&image_path).unwrap(), original);
+        assert!(!backup_has_artist_images(&database));
+    }
+
+    fn backup_has_artist_images(path: &Path) -> bool {
+        Connection::open(path)
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                [ARTIST_IMAGES_BACKUP_TABLE],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn missing_artist_directory_or_unsafe_backup_row_fails_without_restoring_database() {
+        let root = TempDir::new().unwrap();
+        let database_dir = root.path().join("database");
+        std::fs::create_dir_all(&database_dir).unwrap();
+        let database = database_dir.join("workspace-v4.sqlite");
+        let connection = Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE library(value TEXT); INSERT INTO library VALUES ('before');",
+            )
+            .unwrap();
+        drop(connection);
+        let mut config = Config::default();
+        config.scan.cache_dir = database_dir.to_string_lossy().into_owned();
+        config.scan.shared_artist_art_dir = root
+            .path()
+            .join("missing-images")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            export_database_backup_with_artist_art(&root.path().join("missing"), &config, true)
+                .is_err()
+        );
+
+        std::fs::create_dir_all(&config.scan.shared_artist_art_dir).unwrap();
+        let backup =
+            export_database_backup_with_artist_art(&root.path().join("unsafe"), &config, true)
+                .unwrap();
+        Connection::open(&backup)
+            .unwrap()
+            .execute(
+                &format!("INSERT INTO {ARTIST_IMAGES_BACKUP_TABLE}(filename,image) VALUES (?1,?2)"),
+                rusqlite::params!["../unsafe.png", vec![0u8; 8]],
+            )
+            .unwrap();
+        Connection::open(&database)
+            .unwrap()
+            .execute("UPDATE library SET value='after'", [])
+            .unwrap();
+        assert!(restore_database_backup_with_artist_art(&backup, &config, true).is_err());
+        let value: String = Connection::open(&database)
+            .unwrap()
+            .query_row("SELECT value FROM library", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(value, "after");
+    }
+
+    #[test]
+    fn protected_and_plain_envelopes_round_trip() {
+        for password in ["", "correct horse battery staple"] {
+            let envelope = protect(b"SPLINED fixture", password).unwrap();
+            assert_eq!(unprotect(&envelope, password).unwrap(), b"SPLINED fixture");
+        }
+    }
+
+    #[test]
+    fn setup_reads_settings_archive_without_restoring_files() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("settings.spl");
+        let mut config = Config::default();
+        let payload = BackupPayload {
+            version: FORMAT_VERSION,
+            created_utc: "fixture".to_string(),
+            splined_version: "fixture".to_string(),
+            settings: Some(toml::to_string(&config).unwrap()),
+            interface_settings: None,
+            credentials: BTreeMap::new(),
+            database: None,
+            diagnostics: None,
+        };
+        let envelope = protect(&serde_json::to_vec(&payload).unwrap(), "test password").unwrap();
+        std::fs::write(&path, serde_json::to_vec(&envelope).unwrap()).unwrap();
+        assert!(
+            read_backup_settings(&path, "")
+                .unwrap_err()
+                .contains("requires a password")
+        );
+        let restored = read_backup_settings(&path, "test password").unwrap();
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn settings_archive_payload_preserves_custom_interface_values() {
+        let mut preferences = crate::settings::UiPreferences {
+            appearance: "Chalk".to_string(),
+            media_filter_locked: true,
+            candidate_filter_locked: true,
+            candidate_excluded_types: vec!["BackCover".to_string()],
+            media_pane_width: 392,
+            artwork_pane_width: 528,
+            ..crate::settings::UiPreferences::default()
+        };
+        preferences.adjustment_presets[1].name = "Warm".to_string();
+        preferences.adjustment_presets[1].values = [3, 2, 1, -1, 4, 5, 0, 8, 0, 0, 0];
+        preferences.adjustment_presets[1].saved = true;
+        preferences.banner_theme_baseline_styles = preferences.banner_theme_styles.clone();
+        preferences.album_frame_theme_baseline_styles =
+            preferences.album_frame_theme_styles.clone();
+        preferences.banner_theme_styles[0].background = "#123ABC".to_string();
+        preferences.banner_sync_frame_letters = true;
+        preferences.banner_random_harmony = true;
+        preferences.wheel_hue_shift_degrees = 72;
+        preferences.wheel_brightness_percent = 125;
+        preferences.album_frame_theme_styles[0].color = "#20BFA0".to_string();
+        let payload = BackupPayload {
+            version: FORMAT_VERSION,
+            created_utc: "fixture".to_string(),
+            splined_version: "fixture".to_string(),
+            settings: Some("config_version = 5".to_string()),
+            interface_settings: Some(toml::to_string(&preferences).unwrap()),
+            credentials: BTreeMap::new(),
+            database: None,
+            diagnostics: None,
+        };
+        let archive = protect(&serde_json::to_vec(&payload).unwrap(), "").unwrap();
+        let decoded: BackupPayload =
+            serde_json::from_slice(&unprotect(&archive, "").unwrap()).unwrap();
+        let restored: crate::settings::UiPreferences =
+            toml::from_str(decoded.interface_settings.as_deref().unwrap()).unwrap();
+        assert_eq!(restored, preferences);
+    }
+
+    #[test]
+    fn wrong_password_fails_authentication_before_decryption() {
+        let envelope = protect(b"private", "right").unwrap();
+        assert!(
+            unprotect(&envelope, "wrong")
+                .unwrap_err()
+                .contains("incorrect")
+        );
+    }
+
+    #[test]
+    fn credential_paths_must_be_plain_json_filenames() {
+        assert!(validate_credential_filename("navidrome.json").is_ok());
+        assert!(validate_credential_filename("../navidrome.json").is_err());
+        assert!(validate_credential_filename("config.toml").is_err());
+    }
+
+    #[test]
+    fn separate_backup_extensions_are_stable() {
+        assert_eq!(
+            with_extension(Path::new("splined-database"), "sqlite"),
+            PathBuf::from("splined-database.sqlite")
+        );
+        assert_eq!(
+            with_extension(Path::new("splined-diagnostics.json"), "json"),
+            PathBuf::from("splined-diagnostics.json")
+        );
+    }
+
+    #[test]
+    fn sqlite_snapshot_and_diagnostic_summary_are_independent_files() {
+        let root = TempDir::new().unwrap();
+        let cache = root.path().join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        let database = cache.join("workspace-v4.sqlite");
+        let connection = Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('before');",
+            )
+            .unwrap();
+        drop(connection);
+
+        let mut config = Config::default();
+        config.scan.cache_dir = cache.to_string_lossy().into_owned();
+        let backup = export_database_backup(&root.path().join("library"), &config).unwrap();
+        assert_eq!(
+            backup.extension().and_then(|value| value.to_str()),
+            Some("sqlite")
+        );
+
+        let connection = Connection::open(&database).unwrap();
+        connection
+            .execute("UPDATE fixture SET value = 'after'", [])
+            .unwrap();
+        drop(connection);
+        restore_database_backup(&backup, &config).unwrap();
+        let restored = Connection::open(&database)
+            .unwrap()
+            .query_row("SELECT value FROM fixture", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap();
+        assert_eq!(restored, "before");
+
+        let diagnostics =
+            export_diagnostic_summary(&root.path().join("diagnostics"), &config).unwrap();
+        assert_eq!(
+            diagnostics.extension().and_then(|value| value.to_str()),
+            Some("json")
+        );
+        let summary: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(diagnostics).unwrap()).unwrap();
+        assert_eq!(summary["format"], "SPLINED-DIAGNOSTIC-SUMMARY");
+        assert_eq!(summary["database"]["quick_check"], "ok");
+    }
+
+    #[test]
+    fn sqlite_snapshot_retries_a_transient_writer_lock_and_bounds_its_wait() {
+        let root = TempDir::new().unwrap();
+        let database = root.path().join("source.sqlite");
+        let mut destination = Connection::open(root.path().join("backup.sqlite")).unwrap();
+        let writer = Connection::open(&database).unwrap();
+        writer.execute_batch(
+            "PRAGMA journal_mode=DELETE;
+             CREATE TABLE fixture(value TEXT);
+             INSERT INTO fixture VALUES('before');
+             BEGIN EXCLUSIVE;
+             UPDATE fixture SET value='committed after the lock';",
+        ).unwrap();
+        let source = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        source.busy_timeout(Duration::ZERO).unwrap();
+        destination.busy_timeout(Duration::ZERO).unwrap();
+
+        let backup = Backup::new(&source, &mut destination).unwrap();
+        assert!(matches!(backup.step(100).unwrap(), StepResult::Busy | StepResult::Locked));
+        let blocked = copy_sqlite_snapshot(&backup, Duration::from_millis(20)).unwrap_err();
+        assert!(blocked.contains("database stayed busy"));
+
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            writer.execute_batch("COMMIT").unwrap();
+        });
+        copy_sqlite_snapshot(&backup, Duration::from_secs(2)).unwrap();
+        release.join().unwrap();
+        drop(backup);
+        let value: String = destination
+            .query_row("SELECT value FROM fixture", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(value, "committed after the lock");
+    }
+
+
+
+    #[test]
+    fn diagnostic_summary_loader_is_read_only_and_rejects_malformed_json() {
+        let root = TempDir::new().unwrap();
+        let valid = root.path().join("valid.json");
+        let invalid = root.path().join("invalid.json");
+        std::fs::write(
+            &valid,
+            r#"{"format":"SPLINED-DIAGNOSTIC-SUMMARY","version":1,"status":"fixture"}"#,
+        )
+        .unwrap();
+        std::fs::write(&invalid, "{not-json").unwrap();
+        let before = std::fs::read(&valid).unwrap();
+        let loaded = load_diagnostic_summary(&valid).unwrap();
+        assert!(loaded.contains("SPLINED-DIAGNOSTIC-SUMMARY"));
+        assert_eq!(std::fs::read(&valid).unwrap(), before);
+        assert!(
+            load_diagnostic_summary(&invalid)
+                .unwrap_err()
+                .contains("invalid JSON")
+        );
+    }
+
+    #[test]
+    fn spl_archive_includes_committed_wal_rows() {
+        let root = TempDir::new().unwrap();
+        let cache = root.path().join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        let database = cache.join("workspace-v4.sqlite");
+        let writer = Connection::open(&database).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode=WAL; CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('from-wal');",
+            )
+            .unwrap();
+        assert!(database.with_extension("sqlite-wal").is_file());
+
+        let mut config = Config::default();
+        config.scan.cache_dir = cache.to_string_lossy().into_owned();
+        let selection = BackupSelection {
+            settings: false,
+            credentials: false,
+            database: true,
+            interface: false,
+            diagnostics: false,
+        };
+        let archive = export_backup(&root.path().join("library"), &config, selection, "").unwrap();
+        let envelope: BackupEnvelope =
+            serde_json::from_slice(&std::fs::read(&archive).unwrap()).unwrap();
+        let payload: BackupPayload =
+            serde_json::from_slice(&unprotect(&envelope, "").unwrap()).unwrap();
+        let snapshot = root.path().join("extracted.sqlite");
+        std::fs::write(
+            &snapshot,
+            decode(payload.database.as_deref().unwrap(), "database").unwrap(),
+        )
+        .unwrap();
+        let value: String = Connection::open(&snapshot)
+            .unwrap()
+            .query_row("SELECT value FROM fixture", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(value, "from-wal");
+
+        writer
+            .execute("UPDATE fixture SET value = 'changed-after-backup'", [])
+            .unwrap();
+        restore_backup(&archive, &config, selection, "").unwrap();
+        let restored: String = writer
+            .query_row("SELECT value FROM fixture", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(restored, "from-wal");
+    }
+}

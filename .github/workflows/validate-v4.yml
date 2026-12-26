@@ -1,0 +1,124 @@
+name: Validate SPLINED v4
+run-name: Validate v4 · ${{ github.event.pull_request.number && format('PR {0}', github.event.pull_request.number) || github.ref_name }}
+on:
+  pull_request:
+    branches: [v4]
+  push:
+    branches: [v4]
+
+permissions:
+  contents: read
+concurrency:
+  group: splined-validate-v4-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scope:
+    name: Select relevant validation
+    runs-on: ubuntu-latest
+    outputs:
+      source: ${{ steps.select.outputs.source }}
+      base: ${{ steps.select.outputs.base }}
+      candidate: ${{ steps.select.outputs.candidate }}
+      version: ${{ steps.select.outputs.version }}
+      pr: ${{ steps.select.outputs.pr }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve exact v4 source and proposed merge
+        id: select
+        run: python3 .github/scripts/v4_candidate.py resolve
+
+  # The repository requires this context. Only dev to main is a promotion.
+  promotion-provenance:
+    name: Dev-to-main promotion — prior validation provenance
+    if: github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref == 'dev'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refuse promotion through v4 validation
+        run: |
+          echo "::error::Release promotion requires the production workflow"
+          exit 1
+
+  policy-review:
+    name: Canonical policy JSON — review gate
+    needs: scope
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.scope.outputs.source }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Protect canonical JSON and validate the v4 storage layout
+        env:
+          BASE: ${{ needs.scope.outputs.base }}
+        run: |
+          set -euo pipefail
+          git diff --exit-code "$BASE" HEAD -- schema/
+          python3 - <<'PY'
+          import json, sqlite3
+          from pathlib import Path, PurePosixPath
+          web = Path("build/WEBGui/webgui")
+          layout = json.loads((web/"storage-paths.json").read_text())
+          roots = {"_cache","_db","_shared","_logs","_config","_credentials","_backups"}
+          for path in map(PurePosixPath,layout.values()):
+              if not path.parts or path.parts[0] not in roots or ".." in path.parts or chr(92) in str(path):
+                  raise ValueError(f"Invalid storage path {path}")
+          if layout["sqlite"] != "_db/sqlite" or layout["pgdata"] != "_db/postgres/data":
+              raise ValueError("Unexpected database location")
+          db = sqlite3.connect(":memory:")
+          db.executescript((web/"library.sql").read_text())
+          db.execute("SELECT * FROM local_covers LIMIT 1")
+          PY
+
+  image:
+    name: WebGUI tests and splined-dev-v4 image
+    needs: scope
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      WEBGUI_IMAGE: dev-splined-v4:candidate
+      SOURCE_COMMIT: ${{ needs.scope.outputs.source }}
+      SOURCE_VERSION: ${{ needs.scope.outputs.version }}
+      CANDIDATE_ID: ${{ needs.scope.outputs.candidate }}
+      PR_NUMBER: ${{ needs.scope.outputs.pr }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Run WebGUI tests with a temporary PostgreSQL cluster
+        working-directory: build/WEBGui
+        run: |
+          set -euo pipefail
+          python -m pip install -r requirements-test.txt
+          test -x /usr/lib/postgresql/16/bin/initdb || sudo apt-get install -y postgresql-16
+          export SPLINED_TEST_PG_BIN=/usr/lib/postgresql/16/bin
+          test -x "$SPLINED_TEST_PG_BIN/initdb"
+          python -m unittest discover -s tests -v
+      - name: Test the archived source, isolated Compose stack and exact image
+        run: bash .github/scripts/test_splined_dev.sh
+      - name: Record tested image identity and checksums
+        run: python .github/scripts/v4_candidate.py webgui
+
+  webgui:
+    needs: [scope, policy-review, image]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all validation jobs succeeded
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          GATE: ${{ needs.policy-review.result }}
+          WEBGUI: ${{ needs.image.result }}
+        run: |
+          set -euo pipefail
+          test "$SCOPE" = success
+          test "$GATE" = success
+          test "$WEBGUI" = success
