@@ -76,7 +76,7 @@ impl Default for AlbumHistoryStatus {
 }
 
 pub fn load_completion_history(_config: &Config) -> CompletionHistory {
-    // Durable Album state is loaded directly from splined.db by the media
+    // Durable Album state is loaded directly from workspace-v4.sqlite by the media
     // picker. This in-memory structure remains only for one scan invocation.
     CompletionHistory::default()
 }

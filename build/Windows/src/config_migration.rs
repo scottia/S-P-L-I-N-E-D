@@ -259,7 +259,7 @@ mod tests {
     #[test]
     fn legacy_config_migrates_without_inventing_source_exclusions() {
         let dir = TempDir::new().expect("temp directory should create");
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("workspace.toml");
         let original = r#"
 config_version = 2
 mode = "read"
@@ -291,7 +291,7 @@ ladder = 3600
     #[test]
     fn legacy_sample_default_becomes_portable_cache_default() {
         let dir = TempDir::new().expect("temp directory should create");
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("workspace.toml");
         let original = r#"
 config_version = 1
 mode = "read"
@@ -319,7 +319,7 @@ ladder = 3600
     #[test]
     fn config_v4_migrates_to_v5_with_policy_and_retention_defaults() {
         let dir = TempDir::new().expect("temp directory should create");
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("workspace.toml");
         let original = r#"
 config_version = 4
 mode = "read"
@@ -360,7 +360,7 @@ ladder = 3600
     #[test]
     fn current_config_is_not_rewritten() {
         let dir = TempDir::new().expect("temp directory should create");
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("workspace.toml");
         let original = default_toml().expect("defaults should serialize");
         std::fs::write(&path, &original).expect("fixture should write");
 

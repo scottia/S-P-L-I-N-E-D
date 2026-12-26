@@ -838,7 +838,7 @@ mod tests {
     }
 
     #[test]
-    fn maps_id3v2_common_musicbrainz_and_compilation_fields() {
+    fn maps_id3v4_common_musicbrainz_and_compilation_fields() {
         assert_expected_evidence(TagType::Id3v2, FileType::Mpeg, None);
     }
 

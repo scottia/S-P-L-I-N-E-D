@@ -15,7 +15,6 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::config::{Config, configured_shared_artist_art_dir};
-use crate::media_database::claim_shared_database;
 use crate::safe_write::{replace_binary_file, replace_file_from, replace_text_file};
 use crate::settings::{config_text, save_config_text, ui_preferences_path};
 use rusqlite::backup::{Backup, StepResult};
@@ -160,10 +159,7 @@ pub fn export_backup(
         }
     }
     if selection.database {
-        let database = Path::new(&config.scan.cache_dir).join("splined.db");
-        let _shared_lock = (config.scan.sqlite_shared && config.scan.windows_client_lock)
-            .then(|| claim_shared_database(&database))
-            .transpose()?;
+        let database = Path::new(&config.scan.cache_dir).join("workspace-v4.sqlite");
         if database.is_file() {
             let (_temporary, snapshot_path) = create_sqlite_snapshot(&database)?;
             payload.database = Some(encode(&std::fs::read(&snapshot_path).map_err(|error| {
@@ -192,171 +188,6 @@ pub fn export_backup(
 /// be updating them.
 pub fn export_database_backup(requested_path: &Path, config: &Config) -> Result<PathBuf, String> {
     export_database_backup_with_artist_art(requested_path, config, false)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SqliteSnapshotValidation {
-    pub schema_version: i64,
-    pub library_root: String,
-    pub size_bytes: u64,
-    pub sha256: String,
-    pub quick_check: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PublishedSqliteSnapshot {
-    pub path: PathBuf,
-    pub provenance_path: PathBuf,
-    pub validation: SqliteSnapshotValidation,
-}
-
-/// Publish the authoritative Windows SQLite artifact consumed read-only by the
-/// WebGUI reconciliation workflow. This deliberately excludes backup-only
-/// Artist-image tables and never opens the live database for writing.
-pub fn export_reconciliation_snapshot(
-    requested_path: &Path,
-    config: &Config,
-) -> Result<PublishedSqliteSnapshot, String> {
-    let path = with_extension(requested_path, "sqlite");
-    let source_path = Path::new(&config.scan.cache_dir).join("splined.db");
-    let _shared_lock = (config.scan.sqlite_shared && config.scan.windows_client_lock)
-        .then(|| claim_shared_database(&source_path))
-        .transpose()?;
-    if !source_path.is_file() {
-        return Err(format!(
-            "The authoritative Windows SPLINED database does not exist: {}",
-            source_path.display()
-        ));
-    }
-
-    let (_temporary, staged_path) = create_sqlite_snapshot(&source_path)?;
-    let staged_validation = validate_reconciliation_snapshot(&staged_path)?;
-    replace_file_from(
-        &path,
-        &staged_path,
-        "authoritative SQLite snapshot",
-        |candidate| validate_reconciliation_snapshot(candidate).map(|_| ()),
-    )?;
-    let published_validation = validate_reconciliation_snapshot(&path)?;
-    if staged_validation.sha256 != published_validation.sha256 {
-        return Err(
-            "The published SQLite snapshot digest differs from the validated staged artifact."
-                .to_string(),
-        );
-    }
-
-    let provenance_path = snapshot_provenance_path(&path);
-    let provenance = json!({
-        "format": "SPLINED-WINDOWS-SQLITE-SNAPSHOT",
-        "version": 1,
-        "producer": "SPLINED Windows",
-        "splined_version": env!("CARGO_PKG_VERSION"),
-        "created_utc": unix_timestamp().to_string(),
-        "schema_version": published_validation.schema_version,
-        "library_root": published_validation.library_root,
-        "snapshot_filename": path.file_name().and_then(|value| value.to_str()).unwrap_or_default(),
-        "size_bytes": published_validation.size_bytes,
-        "sha256": published_validation.sha256,
-        "quick_check": published_validation.quick_check,
-    });
-    let body = serde_json::to_string_pretty(&provenance)
-        .map_err(|error| format!("Unable to serialize SQLite snapshot provenance: {error}"))?;
-    replace_text_file(
-        &provenance_path,
-        &body,
-        "SQLite snapshot provenance",
-        |candidate| {
-            let parsed: serde_json::Value = serde_json::from_str(candidate)
-                .map_err(|error| format!("Invalid SQLite snapshot provenance JSON: {error}"))?;
-            if parsed.get("format").and_then(serde_json::Value::as_str)
-                != Some("SPLINED-WINDOWS-SQLITE-SNAPSHOT")
-            {
-                return Err("SQLite snapshot provenance format marker is missing.".to_string());
-            }
-            Ok(())
-        },
-    )?;
-
-    Ok(PublishedSqliteSnapshot {
-        path,
-        provenance_path,
-        validation: published_validation,
-    })
-}
-
-pub fn validate_reconciliation_snapshot(path: &Path) -> Result<SqliteSnapshotValidation, String> {
-    let connection =
-        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|error| {
-            format!(
-                "Unable to open authoritative SQLite snapshot {}: {error}",
-                path.display()
-            )
-        })?;
-    let quick_check = connection
-        .query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))
-        .map_err(|error| {
-            format!(
-                "Unable to verify authoritative SQLite snapshot {}: {error}",
-                path.display()
-            )
-        })?;
-    if !quick_check.eq_ignore_ascii_case("ok") {
-        return Err(format!(
-            "Authoritative SQLite snapshot {} failed quick_check: {quick_check}",
-            path.display()
-        ));
-    }
-    let schema_version: i64 = connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(|error| format!("Unable to read SQLite snapshot schema version: {error}"))?;
-    if schema_version != crate::media_database::SCHEMA_VERSION {
-        return Err(format!(
-            "Authoritative SQLite snapshot schema v{schema_version} is incompatible with required v{}.",
-            crate::media_database::SCHEMA_VERSION
-        ));
-    }
-    let signature: String = connection
-        .query_row(
-            "SELECT signature_json FROM picker_inventory WHERE inventory_key='splined-media-library'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| format!("Unable to read SQLite snapshot library identity: {error}"))?;
-    let signature: serde_json::Value = serde_json::from_str(&signature)
-        .map_err(|error| format!("SQLite snapshot library identity is invalid JSON: {error}"))?;
-    let library_root = signature
-        .get("library_root")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "SQLite snapshot has no canonical library_root.".to_string())?
-        .to_string();
-    drop(connection);
-
-    let size_bytes = std::fs::metadata(path)
-        .map_err(|error| {
-            format!(
-                "Unable to inspect SQLite snapshot {}: {error}",
-                path.display()
-            )
-        })?
-        .len();
-    let sha256 = sha256_file(path)?;
-    Ok(SqliteSnapshotValidation {
-        schema_version,
-        library_root,
-        size_bytes,
-        sha256,
-        quick_check: "ok".to_string(),
-    })
-}
-
-fn snapshot_provenance_path(path: &Path) -> PathBuf {
-    let name = path
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("splined-snapshot.sqlite");
-    path.with_file_name(format!("{name}.snapshot.json"))
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
@@ -389,10 +220,7 @@ pub fn export_database_backup_with_artist_art(
     include_artist_images: bool,
 ) -> Result<PathBuf, String> {
     let path = with_extension(requested_path, "sqlite");
-    let source_path = Path::new(&config.scan.cache_dir).join("splined.db");
-    let _shared_lock = (config.scan.sqlite_shared && config.scan.windows_client_lock)
-        .then(|| claim_shared_database(&source_path))
-        .transpose()?;
+    let source_path = Path::new(&config.scan.cache_dir).join("workspace-v4.sqlite");
     if !source_path.is_file() {
         return Err(format!(
             "The configured SPLINED database does not exist: {}",
@@ -552,10 +380,7 @@ pub fn restore_database_backup_with_artist_art(
     validate_sqlite_backup(path)?;
     let PreparedArtistImagesRestore { clean_copy, images } =
         prepare_artist_images_restore(path, restore_artist_images)?;
-    let destination = Path::new(&config.scan.cache_dir).join("splined.db");
-    let _shared_lock = (config.scan.sqlite_shared && config.scan.windows_client_lock)
-        .then(|| claim_shared_database(&destination))
-        .transpose()?;
+    let destination = Path::new(&config.scan.cache_dir).join("workspace-v4.sqlite");
     restore_sqlite_snapshot(
         clean_copy
             .as_ref()
@@ -692,7 +517,7 @@ pub fn export_diagnostic_summary(
     config: &Config,
 ) -> Result<PathBuf, String> {
     let path = with_extension(requested_path, "json");
-    let database = Path::new(&config.scan.cache_dir).join("splined.db");
+    let database = Path::new(&config.scan.cache_dir).join("workspace-v4.sqlite");
     let database_metadata = std::fs::metadata(&database).ok();
     let database_check = if database.is_file() {
         validate_sqlite_backup(&database)
@@ -712,8 +537,6 @@ pub fn export_diagnostic_summary(
             "verbosity": format!("{:?}", config.verbosity),
             "scan_mode": config.scan.scan_mode,
             "library_scan": config.scan.library_scan,
-            "sqlite_shared": config.scan.sqlite_shared,
-            "windows_client_lock": config.scan.windows_client_lock,
         },
         "paths": {
             "music_library": config.library.music_library,
@@ -847,10 +670,7 @@ pub fn restore_backup(
         && let Some(encoded) = payload.database
     {
         let bytes = decode(&encoded, "database")?;
-        let database = Path::new(&destination.scan.cache_dir).join("splined.db");
-        let _shared_lock = (destination.scan.sqlite_shared && destination.scan.windows_client_lock)
-            .then(|| claim_shared_database(&database))
-            .transpose()?;
+        let database = Path::new(&destination.scan.cache_dir).join("workspace-v4.sqlite");
         let temporary = tempfile::TempDir::new().map_err(|error| {
             format!("Unable to create database restore staging directory: {error}")
         })?;
@@ -1130,12 +950,10 @@ mod tests {
 
         let mut current = Config::default();
         current.library.music_library = fixture.path().join("music").display().to_string();
-        current.scan.sqlite_shared = true;
         let loaded = read_setup_settings(&path, "", &current).unwrap();
         assert_eq!(loaded.config.output.embedded_thumbnail_size, 900);
         assert_eq!(loaded.config.library.music_library, current.library.music_library);
         assert_eq!(loaded.config.scan.cache_dir, current.scan.cache_dir);
-        assert!(loaded.config.scan.sqlite_shared);
         let mut preferences = crate::settings::UiPreferences::default();
         crate::media_classification_settings::apply_interface_import(
             &mut preferences, &loaded.portable_interface.unwrap(),
@@ -1170,7 +988,7 @@ mod tests {
         let artist_dir = root.path().join("artist-images");
         std::fs::create_dir_all(&database_dir).unwrap();
         std::fs::create_dir_all(&artist_dir).unwrap();
-        let database = database_dir.join("splined.db");
+        let database = database_dir.join("workspace-v4.sqlite");
         Connection::open(&database)
             .unwrap()
             .execute_batch(
@@ -1226,7 +1044,7 @@ mod tests {
         let root = TempDir::new().unwrap();
         let database_dir = root.path().join("database");
         std::fs::create_dir_all(&database_dir).unwrap();
-        let database = database_dir.join("splined.db");
+        let database = database_dir.join("workspace-v4.sqlite");
         let connection = Connection::open(&database).unwrap();
         connection
             .execute_batch(
@@ -1282,8 +1100,6 @@ mod tests {
         let directory = TempDir::new().unwrap();
         let path = directory.path().join("settings.spl");
         let mut config = Config::default();
-        config.scan.sqlite_shared = true;
-        config.scan.windows_client_lock = false;
         let payload = BackupPayload {
             version: FORMAT_VERSION,
             created_utc: "fixture".to_string(),
@@ -1302,8 +1118,6 @@ mod tests {
                 .contains("requires a password")
         );
         let restored = read_backup_settings(&path, "test password").unwrap();
-        assert!(restored.scan.sqlite_shared);
-        assert!(!restored.scan.windows_client_lock);
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
@@ -1382,7 +1196,7 @@ mod tests {
         let root = TempDir::new().unwrap();
         let cache = root.path().join("cache");
         std::fs::create_dir(&cache).unwrap();
-        let database = cache.join("splined.db");
+        let database = cache.join("workspace-v4.sqlite");
         let connection = Connection::open(&database).unwrap();
         connection
             .execute_batch(
@@ -1460,117 +1274,7 @@ mod tests {
         assert_eq!(value, "committed after the lock");
     }
 
-    #[test]
-    fn authoritative_reconciliation_snapshot_is_standalone_valid_and_provenanced() {
-        let root = TempDir::new().unwrap();
-        let cache = root.path().join("cache");
-        let snapshots = root.path().join("snapshots");
-        std::fs::create_dir(&cache).unwrap();
-        let database = cache.join("splined.db");
-        let writer = Connection::open(&database).unwrap();
-        writer
-            .execute_batch(&format!(
-                "PRAGMA journal_mode=WAL;
-                 PRAGMA user_version={};
-                 CREATE TABLE picker_inventory(
-                    inventory_key TEXT PRIMARY KEY,
-                    signature_json TEXT NOT NULL,
-                    folders_json TEXT NOT NULL,
-                    generated_at INTEGER NOT NULL,
-                    splined_version TEXT NOT NULL
-                 );
-                 CREATE TABLE fixture(value TEXT NOT NULL);
-                 INSERT INTO picker_inventory VALUES(
-                    'splined-media-library',
-                    '{{\"schema_version\":{},\"library_root\":\"E:/media/music\"}}',
-                    '{{}}', 1, 'test'
-                 );
-                 INSERT INTO fixture VALUES('committed-in-wal');",
-                crate::media_database::SCHEMA_VERSION,
-                crate::media_database::SCHEMA_VERSION,
-            ))
-            .unwrap();
 
-        let mut config = Config::default();
-        config.scan.cache_dir = cache.to_string_lossy().into_owned();
-        let published = export_reconciliation_snapshot(&snapshots.join("manual"), &config).unwrap();
-        assert_eq!(
-            published.path.extension().and_then(|value| value.to_str()),
-            Some("sqlite")
-        );
-        assert!(published.path.is_file());
-        assert!(published.provenance_path.is_file());
-        assert_eq!(published.validation.quick_check, "ok");
-        assert_eq!(
-            published.validation.schema_version,
-            crate::media_database::SCHEMA_VERSION
-        );
-        assert_eq!(published.validation.library_root, "E:/media/music");
-        assert_eq!(
-            published.validation.sha256,
-            sha256_file(&published.path).unwrap()
-        );
-
-        let snapshot_value: String = Connection::open(&published.path)
-            .unwrap()
-            .query_row("SELECT value FROM fixture", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(snapshot_value, "committed-in-wal");
-        assert!(!backup_has_artist_images(&published.path));
-        let source_value: String = writer
-            .query_row("SELECT value FROM fixture", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(source_value, "committed-in-wal");
-        assert!(!backup_has_artist_images(&database));
-
-        let provenance: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&published.provenance_path).unwrap())
-                .unwrap();
-        assert_eq!(provenance["format"], "SPLINED-WINDOWS-SQLITE-SNAPSHOT");
-        assert_eq!(provenance["producer"], "SPLINED Windows");
-        assert_eq!(provenance["library_root"], "E:/media/music");
-        assert_eq!(provenance["sha256"], published.validation.sha256);
-
-        drop(writer);
-        let _ = std::fs::remove_file(database.with_extension("db-wal"));
-        let _ = std::fs::remove_file(database.with_extension("db-shm"));
-        assert_eq!(
-            validate_reconciliation_snapshot(&published.path)
-                .unwrap()
-                .sha256,
-            published.validation.sha256
-        );
-    }
-
-    #[test]
-    fn invalid_authoritative_snapshot_is_not_published() {
-        let root = TempDir::new().unwrap();
-        let cache = root.path().join("cache");
-        let snapshots = root.path().join("snapshots");
-        std::fs::create_dir(&cache).unwrap();
-        let database = cache.join("splined.db");
-        let connection = Connection::open(&database).unwrap();
-        connection
-            .execute_batch(
-                "PRAGMA user_version=1;
-                 CREATE TABLE picker_inventory(
-                    inventory_key TEXT PRIMARY KEY,
-                    signature_json TEXT NOT NULL
-                 );
-                 INSERT INTO picker_inventory VALUES(
-                    'splined-media-library',
-                    '{\"library_root\":\"E:/media/music\"}'
-                 );",
-            )
-            .unwrap();
-        drop(connection);
-        let mut config = Config::default();
-        config.scan.cache_dir = cache.to_string_lossy().into_owned();
-        let requested = snapshots.join("invalid");
-        let error = export_reconciliation_snapshot(&requested, &config).unwrap_err();
-        assert!(error.contains("incompatible"));
-        assert!(!requested.with_extension("sqlite").exists());
-    }
 
     #[test]
     fn diagnostic_summary_loader_is_read_only_and_rejects_malformed_json() {
@@ -1599,14 +1303,14 @@ mod tests {
         let root = TempDir::new().unwrap();
         let cache = root.path().join("cache");
         std::fs::create_dir(&cache).unwrap();
-        let database = cache.join("splined.db");
+        let database = cache.join("workspace-v4.sqlite");
         let writer = Connection::open(&database).unwrap();
         writer
             .execute_batch(
                 "PRAGMA journal_mode=WAL; CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('from-wal');",
             )
             .unwrap();
-        assert!(database.with_extension("db-wal").is_file());
+        assert!(database.with_extension("sqlite-wal").is_file());
 
         let mut config = Config::default();
         config.scan.cache_dir = cache.to_string_lossy().into_owned();

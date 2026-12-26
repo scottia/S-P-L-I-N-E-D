@@ -1,7 +1,7 @@
 """Structural coverage for the activated shared lifecycle policy.
 
-These tests do not open SQLite/PostgreSQL or exercise audio writers. Native
-loader behavior is covered by focused Rust and WebGUI tests.
+The repository gate validates the shared contract. Each client validates
+its own installation before returning the workspace.
 """
 from __future__ import annotations
 
@@ -16,8 +16,7 @@ INDEX = ROOT / "docs" / "POLICY-INDEX.md"
 AGENTS = ROOT / "AGENTS.md"
 DOCS = ROOT / "docs" / "lifecycle-policy.md"
 DOCS_README = ROOT / "docs" / "README.md"
-WINDOWS_LOADER = ROOT / "build" / "Windows" / "src" / "lifecycle_policy.rs"
-WINDOWS_MAIN = ROOT / "build" / "Windows" / "src" / "main.rs"
+WINDOWS_LIBRARY = ROOT / "build" / "Windows" / "src" / "library.rs"
 RELEASE_LOADER = ROOT / ".github/scripts/canonical_lifecycle_policy.py"
 WEBGUI_SERVER = ROOT / "build" / "WEBGui" / "webgui" / "server.py"
 PROTECTION = ROOT / ".github" / "scripts" / "check_protected_policies.py"
@@ -104,9 +103,15 @@ class SharedLifecyclePolicyContractTests(unittest.TestCase):
         self.assertEqual(enforcement["automatic_sqlite_postgresql_sync"],
                          "not provided by JSON")
 
-    def test_native_consumers_and_automated_protection_are_source_bound(self):
-        windows = WINDOWS_LOADER.read_text(encoding="utf-8")
-        windows_main = WINDOWS_MAIN.read_text(encoding="utf-8")
+    def test_lifecycle_gate_rejects_missing_windows_scope(self):
+        from canonical_lifecycle_policy import validate_lifecycle_policy
+
+        invalid = dict(self.policy, runtimes=["webgui"])
+        with self.assertRaisesRegex(ValueError, "must apply to Windows and WebGUI"):
+            validate_lifecycle_policy(invalid)
+
+    def test_installation_ownership_and_automated_protection_are_source_bound(self):
+        windows = WINDOWS_LIBRARY.read_text(encoding="utf-8")
         loader = RELEASE_LOADER.read_text(encoding="utf-8")
         # PR #520 validates the installation before creating its workspace.
         # The canonical lifecycle JSON is checked by the repository release gate.
@@ -114,8 +119,12 @@ class SharedLifecyclePolicyContractTests(unittest.TestCase):
         check_behavioural_policies()
         webgui_server = WEBGUI_SERVER.read_text(encoding="utf-8")
         protection = PROTECTION.read_text(encoding="utf-8")
-        self.assertIn('include_str!("../../../schema/lifecycle-policy.json")', windows)
-        self.assertIn("lifecycle_policy::policy()", windows_main)
+        open_workspace = windows[windows.index("pub fn open("):]
+        self.assertLess(open_workspace.index("config.validate(store)?"),
+                        open_workspace.index("open_workspace_database("))
+        self.assertIn("client='windows'", open_workspace)
+        self.assertLess(open_workspace.index("if owner != config.installation"),
+                        open_workspace.index("Ok(db)"))
         self.assertIn('"schema" / "lifecycle-policy.json"', loader)
         self.assertLess(
             webgui_server.index("database.initialize(db, installation"),

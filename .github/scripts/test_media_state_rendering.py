@@ -14,10 +14,10 @@ class MediaStateRenderingContracts(unittest.TestCase):
         rust = (ROOT / "build/Windows/src/media_state_policy.rs").read_text(encoding="utf-8")
         python = (ROOT / "build/WEBGui/webgui/media_state_policy.py").read_text(encoding="utf-8")
         manifest = (ROOT / "build/WEBGui/Dockerfile").read_text(encoding="utf-8")
-        self.assertIn('include_str!("../../../schema/media-state-classification.json")', rust)
+        self.assertIn('include_str!("../defaults/media-state-classification.json")', rust)
         self.assertRegex(
             (ROOT / "build/Windows/src/media_classification_settings.rs").read_text(encoding="utf-8"),
-            r'include_str!\s*\(\s*"(?:\.\./){3}schema/media-classification-settings\.json"\s*,?\s*\)',
+            r'include_str!\s*\(\s*"\.\./defaults/media-classification-settings\.json"\s*,?\s*\)',
         )
         self.assertIn("from .media_rules import MEDIA_RULES", python)
         settings = (ROOT / "build/WEBGui/webgui/media_classification_settings.py").read_text(encoding="utf-8")
@@ -25,6 +25,22 @@ class MediaStateRenderingContracts(unittest.TestCase):
         self.assertIn("COPY webgui webgui", manifest)
         from validate_release_policy_contracts import check_v4_defaults
         check_v4_defaults()
+
+    def test_packaged_windows_defaults_match_the_independent_clients(self):
+        from webgui.classification import CLASSIFICATION
+        from webgui.comp_report_policy import COMP_RULES
+        from webgui.media_rules import MEDIA_RULES
+
+        defaults = ROOT / "build/Windows/defaults"
+        windows = deepcopy(MEDIA_RULES)
+        windows["database_monitor"]["backends"] = {"current": "Current", "sqlite": "SQLite"}
+        for name, expected in (
+            ("media-state-classification.json", windows),
+            ("media-classification-settings.json", CLASSIFICATION),
+            ("comp-report-policy.json", COMP_RULES),
+        ):
+            with self.subTest(filename=name):
+                self.assertEqual(json.loads((defaults / name).read_text(encoding="utf-8")), expected)
 
     def test_rev5_defaults_are_the_presentation_authority(self):
         contract = json.loads(

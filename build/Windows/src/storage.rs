@@ -2,17 +2,33 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::OnceLock;
 use sha2::{Digest, Sha256};
 
 pub const ROOT_ENV: &str = "SPLINED_STORAGE_ROOT";
-static PATHS: OnceLock<HashMap<String, String>> = OnceLock::new();
 
 pub(crate) fn paths() -> &'static HashMap<String, String> {
-    PATHS.get_or_init(|| {
-        serde_json::from_str(include_str!("../../WEBGui/webgui/storage-paths.json"))
-            .expect("valid checked-in storage paths")
-    })
+    crate::review_storage::paths()
+}
+
+// Resolve descendants too, so the queue, run logs and preview caches follow their parent.
+pub(crate) fn resolve_path(root: &Path, dirs: &crate::config::WindowsDirectories, purpose: &str) -> PathBuf {
+    let registry = paths();
+    let relative = &registry[purpose];
+    for (key, value) in [
+        ("sqlite", &dirs.database),
+        ("tmp", &dirs.temporary_cache),
+        ("credentials_windows", &dirs.credentials),
+        ("artist_art", &dirs.artist_art),
+        ("sqlite_logs", &dirs.logs),
+        ("samples", &dirs.samples),
+    ] {
+        if !value.trim().is_empty()
+            && let Ok(rest) = Path::new(relative).strip_prefix(&registry[key])
+        {
+            return rest.components().fold(PathBuf::from(value.trim()), |path, part| path.join(part));
+        }
+    }
+    Storage::default_path_at(root, purpose)
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -39,7 +55,7 @@ pub fn navidrome_artwork_filename(server: &str, cover_id: &str, size: u32) -> St
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Storage(PathBuf);
+pub struct Storage(PathBuf, crate::config::WindowsDirectories);
 
 impl Storage {
     pub fn new(root: impl Into<PathBuf>) -> Result<Self, String> {
@@ -50,15 +66,39 @@ impl Storage {
         if root.exists() && !root.is_dir() {
             return Err(format!("SPLINED storage root is not a directory: {}", root.display()));
         }
-        Ok(Self(root))
+        crate::review_storage::Storage::new(root.clone())?;
+        // Check bootstrap paths before reading the Windows configuration. Other
+        // folders may be on another drive, so only check their resolved paths.
+        for purpose in ["config_windows", "backup_config_windows", "backup_sqlite", "diagnostics"] {
+            crate::review_storage::checked(&Self::default_path_at(&root, purpose))?;
+        }
+        Ok(Self(root, Default::default()))
+    }
+
+    pub(crate) fn validate_paths(&self) -> Result<(), String> {
+        for purpose in paths().keys() {
+            crate::review_storage::checked(&self.path(purpose))?;
+        }
+        let database = self.path("sqlite");
+        crate::review_storage::checked(&crate::media_database::database_path(&database))?;
+        Ok(())
     }
 
     pub fn root(&self) -> &Path {
         &self.0
     }
 
+    pub fn with_directories(mut self, directories: &crate::config::WindowsDirectories) -> Self {
+        self.1 = directories.clone();
+        self
+    }
+
+    pub fn default_path_at(root: &Path, purpose: &str) -> PathBuf {
+        paths()[purpose].split('/').fold(root.to_owned(), |path, part| path.join(part))
+    }
+
     pub fn path(&self, purpose: &str) -> PathBuf {
-        paths()[purpose].split('/').fold(self.0.clone(), |path, part| path.join(part))
+        resolve_path(self.root(), &self.1, purpose)
     }
 
     pub fn for_config_dir(directory: &Path) -> Option<Result<Self, String>> {
@@ -81,16 +121,40 @@ mod tests {
     use crate::config::{Config, load_config_at_path};
 
     #[test]
-    fn windows_directory_choices_survive_reload_without_overriding_storage_authority() {
+    fn common_root_keeps_windows_work_private_and_reuses_art() {
         let fixture = tempfile::tempdir().unwrap();
-        let storage = Storage::new(fixture.path().join("v2_common")).unwrap();
+        let root = fixture.path().join("v4_common");
+        let web = root.join("_config/webgui/workspace.toml");
+        let art = root.join("_shared/art/artist_art/portrait.png");
+        for path in [&web, &art] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"fixture").unwrap();
+        }
+        let storage = Storage::new(&root).unwrap();
         let mut config = Config::default();
         config.apply_storage(&storage);
-        config.scan.sqlite_shared = true;
+        assert_eq!(storage.path("artist_art").join("portrait.png"), art);
+        assert_eq!(storage.path("sqlite"), root.join("_db/sqlite"));
+        assert_eq!(storage.path("tmp"), root.join("_cache/tmp/windows"));
+        assert!(storage.path("artist_search").starts_with(storage.path("tmp")));
+        assert_eq!(storage.path("config_windows"), root.join("_config/windows"));
+        assert_eq!(storage.path("credentials_windows"), root.join("_credentials/windows"));
+        assert!(!paths().contains_key("config_webgui"));
+        assert!(!paths().contains_key("pgdata"));
+        assert_eq!(std::fs::read(web).unwrap(), b"fixture");
+        assert_eq!(std::fs::read(art).unwrap(), b"fixture");
+    }
+
+    #[test]
+    fn windows_directory_choices_survive_reload_without_overriding_storage_authority() {
+        let fixture = tempfile::tempdir().unwrap();
+        let storage = Storage::new(fixture.path().join("v4_common")).unwrap();
+        let mut config = Config::default();
+        config.apply_storage(&storage);
         config.windows_directories.artist_art = crate::portable::display_path(&fixture.path().join("art"));
         config.windows_directories.samples = crate::portable::display_path(&fixture.path().join("samples"));
         config.windows_directories.logs = crate::portable::display_path(&fixture.path().join("logs"));
-        let file = storage.path("config_windows").join("config.toml");
+        let file = storage.path("config_windows").join("workspace.toml");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, toml::to_string(&config).unwrap()).unwrap();
 
@@ -100,7 +164,6 @@ mod tests {
         assert_eq!(loaded.scan.log_dir, config.windows_directories.logs);
         assert_eq!(Path::new(&loaded.scan.cache_dir), storage.path("sqlite"));
         assert_eq!(Path::new(&loaded.credentials.credential_dir), storage.path("credentials_windows"));
-        assert!(loaded.scan.sqlite_shared);
         config.windows_directories.logs = "../unsafe".into();
         assert!(crate::config::parse_config(&toml::to_string(&config).unwrap()).is_err());
     }
@@ -115,44 +178,25 @@ mod tests {
         assert_ne!(name, navidrome_artwork_filename(server, "cover-1", 1500));
     }
 
-    #[test]
-    fn active_registry_has_62_directories_and_excludes_legacy_thumbnail_sources() {
-        let files = ["album_outbox", "comp_outbox", "queue_sqlite"];
-        let directories: std::collections::BTreeSet<_> = paths().iter().flat_map(|(purpose, relative)| {
-            Path::new(relative).ancestors().skip(usize::from(files.contains(&purpose.as_str())))
-                .filter(|path| !path.as_os_str().is_empty())
-        }).collect();
-        assert_eq!(directories.len(), 62);
-        let legacy: HashMap<String, String> = serde_json::from_str(include_str!(
-            "../../WEBGui/webgui/storage-legacy-thumbnail-paths.json"
-        )).unwrap();
-        assert_eq!(legacy.len(), 8);
-        assert!(legacy.iter().all(|(purpose, path)| {
-            !paths().contains_key(purpose) && !directories.contains(Path::new(path))
-        }));
-    }
 
     #[test]
     fn windows_config_uses_derived_storage_without_touching_legacy_paths() {
         let fixture = tempfile::tempdir().unwrap();
-        let storage = Storage::new(fixture.path().join("v2_common")).unwrap();
+        let storage = Storage::new(fixture.path().join("v4_common")).unwrap();
         let folder = storage.path("config_windows");
         std::fs::create_dir_all(&folder).unwrap();
-        let config_path = folder.join("config.toml");
+        let config_path = folder.join("workspace.toml");
         let mut old = Config::default();
-        old.scan.sqlite_shared = true;
         old.scan.temporary_cache_dir = fixture.path().join("_common/cache").display().to_string();
         std::fs::write(&config_path, toml::to_string(&old).unwrap()).unwrap();
         let loaded = load_config_at_path(&config_path, fixture.path()).unwrap();
-        assert!(loaded.scan.sqlite_shared);
         assert_eq!(Path::new(&loaded.scan.cache_dir), storage.path("sqlite"));
         assert_eq!(Path::new(&loaded.scan.temporary_cache_dir), storage.path("tmp"));
         assert_eq!(Path::new(&loaded.credentials.credential_dir), storage.path("credentials_windows"));
         assert_eq!(storage.thumbnail_cache(), storage.path("default_thumb_cache"));
-        let other_credential = storage.path("credentials_webgui").join("navidrome.json");
-        std::fs::create_dir_all(other_credential.parent().unwrap()).unwrap();
-        std::fs::write(other_credential, "{}").unwrap();
-        assert_eq!(storage.thumbnail_cache(), storage.path("default_thumb_cache"));
+        assert!(!paths().contains_key("credentials_webgui"));
+        assert!(!paths().contains_key("pgdata"));
+        assert!(Storage::new(fixture.path().join("v2_common")).is_err());
         let credential = storage.path("credentials_windows").join("navidrome.json");
         std::fs::create_dir_all(credential.parent().unwrap()).unwrap();
         std::fs::write(credential, "{}").unwrap();

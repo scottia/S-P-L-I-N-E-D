@@ -4,18 +4,18 @@ export struct UiLibraryRow { key: string, track-album-key: string, primary: stri
 export struct UiStateLegendRule { label: string, detail: string, primary: color, secondary-label: string, secondary: color, count: int, control: bool, banner: bool, banner-background: color, banner-frame: color }
 export struct UiStatusKeyColumn { title: string, rows: [UiStateLegendRule] }
 export struct UiAlbumStatusBullet { key: string, color: color, secondary: color, blinking: bool, tip: string }
-export struct UiArtistAlbumRow { key: string, title: string, display-title: string, year: string, artwork: image, has-artwork: bool, status-color: color, state-key: string, key-indicator: string, unprocessed-inventory: bool, selected: bool, bullets: [UiAlbumStatusBullet], check-embedded: bool, validating: bool, comp-loading: bool, processed: bool, fully-complete: bool, fallback: bool, fallback-complete: bool, featured: bool, soundtrack: bool, various-artists: bool, separator-before: bool, banner-key: string, banner-display: string, banner-background: color, banner-frame: color, banner-letters: color, frame-condition: string, frame-primary: color, frame-secondary: color, complete-frame: color, pending-frame: color, attention-frame: color, queue-locked: bool, queue-state: string, overridden: bool }
+export struct UiArtistAlbumRow { key: string, title: string, display-title: string, year: string, artwork: image, has-artwork: bool, status-color: color, state-key: string, key-indicator: string, unprocessed-inventory: bool, selected: bool, bullets: [UiAlbumStatusBullet], check-embedded: bool, validating: bool, comp-loading: bool, processed: bool, fully-complete: bool, fallback: bool, fallback-complete: bool, featured: bool, soundtrack: bool, various-artists: bool, separator-before: bool, banner-key: string, banner-display: string, banner-background: color, banner-frame: color, banner-letters: color, frame-condition: string, frame-primary: color, frame-secondary: color, complete-frame: color, pending-frame: color, attention-frame: color, queue-locked: bool, queue-state: string }
 export struct UiAdjustmentPresetRow { index: int, name: string, summary: string, saved: bool }
 export struct UiBannerThemeRow { key: string, name: string, background: color, frame: color, letters: color, at-baseline: bool }
 export struct UiAlbumFrameThemeRow { key: string, name: string, color: color, at-baseline: bool }
 export struct UiMediaClassificationRow { key: string, label: string, indicator-type: string, rank: int, rankable: bool, enabled: bool, primary: color, secondary: color, has-secondary: bool, webp-supported: bool, webp-enabled: bool }
 export struct UiMediaClassificationGroup { key: string, label: string, definition-label: string, disable-label: string, disabled: bool, has-webp: bool, rows: [UiMediaClassificationRow] }
-export struct UiArtistOverviewLegendCounts { shown: int, completed: int, in-process: int, validating: int, overridden: int }
+export struct UiArtistOverviewLegendCounts { shown: int, completed: int, in-process: int, validating: int }
 export struct UiSimilarArtistRow { name: string, artwork: image, available: bool }
 export struct UiBiographyWord { text: string, x: float, width: float }
 export struct UiBiographyLine { words: [UiBiographyWord], justified: bool, extent: float }
 export struct UiCompilationTrackRow { album-key: string, path: string, file-name: string, status-color: color, classification: string, key-indicator: string, completed: bool, selected: bool }
-export struct UiCompilationReportRow { album-key: string, album-title: string, path: string, file-name: string, status: string, name-color: color, error-color: color, album-header: bool, expanded: bool, overridden: bool, recorded: bool }
+export struct UiCompilationReportRow { album-key: string, album-title: string, path: string, file-name: string, status: string, name-color: color, error-color: color, album-header: bool, expanded: bool, recorded: bool }
 export struct UiSourceRow { name: string, label: string, icon: string, count: int, artist-count: int, cover-count: int, status: string, mode: string, enabled: bool, artist-enabled: bool }
 export struct UiCandidateRow { index: int, other-sources: string, source: string, dimensions: string, range-class: string, policy: string, image-type: string, selected: bool, recommended: bool, compared: bool, portrait-available: bool, portrait-active: bool, banner-available: bool, banner-active: bool, preview: image }
 export struct UiCandidateResultSource { key: string, label: string }
@@ -592,7 +592,7 @@ component ArtistAlbumCard inherits Rectangle {
     VerticalLayout {
         Rectangle {
             property <bool> mixed-embedded-outline: root.item.frame-secondary != transparent;
-            property <bool> staged-outline: !root.item.overridden && root.item.queue-state == "staged";
+            property <bool> staged-outline: root.item.queue-state == "staged";
             clip: true;
             border-radius: (7px * AppTheme.ui-scale);
             border-width: self.mixed-embedded-outline || self.staged-outline ? (0px * AppTheme.ui-scale) : (2px * AppTheme.ui-scale);
@@ -2076,66 +2076,6 @@ export component StartupWindow inherits Window {
     }
 }
 
-export component DatabaseUpgradeWindow inherits Window {
-    title: "S.P.L.I.N.E.D. — Database Upgrade";
-    preferred-width: 820px;
-    preferred-height: 610px;
-    min-width: 680px;
-    min-height: 540px;
-    background: AppTheme.window-background;
-
-    in property <int> source-schema: 0;
-    in property <int> target-schema: 0;
-    in property <string> database-path;
-    in property <string> backup-directory;
-    in property <string> catalog-summary;
-    in-out property <string> upgrade-message;
-    in-out property <bool> upgrade-running: false;
-    in-out property <bool> upgrade-failed: false;
-    in-out property <bool> upgrade-complete: false;
-    callback start-upgrade();
-    callback exit-upgrade();
-    callback open-splined();
-
-    Rectangle {
-        background: AppTheme.window-background;
-        VerticalLayout {
-            padding: 24px;
-            spacing: 14px;
-            HorizontalLayout {
-                height: 58px;
-                BrandMark { width: 310px; height: 52px; compact: true; }
-                Rectangle { horizontal-stretch: 1; background: transparent; }
-                Text { text: "SQLite v" + root.source-schema + "  →  v" + root.target-schema; color: AppTheme.yellow; font-size: 20px * AppTheme.font-scale; font-weight: 700; vertical-alignment: center; }
-            }
-            Heading { text: root.upgrade-complete ? "Database Upgrade Complete" : (root.upgrade-running ? "Database Conversion In Progress" : "Prepare This Database Upgrade"); color: root.upgrade-failed ? AppTheme.danger : (root.upgrade-complete ? AppTheme.green : AppTheme.cyan); font-size: 25px * AppTheme.font-scale; height: 40px; }
-            Text {
-                text: root.upgrade-complete
-                    ? "Your published Albums, Tracks, artwork history, and completion history were preserved. The existing catalog is now the legacy published generation, so SPLINED can open without a reset or re-index."
-                    : "This Microsoft Store update requires a one-way, additive SQLite schema conversion. SPLINED will first create and verify a standalone v" + root.source-schema + " backup, lock SQLite for the conversion, preserve the current catalog, and validate the upgraded database before opening the workspace.";
-                color: AppTheme.foreground; wrap: word-wrap; height: 86px; font-size: 15px * AppTheme.font-scale;
-            }
-            Rectangle { height: 106px; border-radius: 8px; border-width: 1px; border-color: AppTheme.border; background: AppTheme.quiet-surface;
-                VerticalLayout { padding: 10px; spacing: 5px;
-                    Text { text: "Database: " + root.database-path; color: AppTheme.foreground; wrap: word-wrap; height: 38px; font-size: 13px * AppTheme.font-scale; }
-                    Text { text: "Pre-upgrade backup: " + root.backup-directory; color: AppTheme.cyan; wrap: word-wrap; height: 38px; font-size: 13px * AppTheme.font-scale; }
-                    Text { text: root.catalog-summary; color: AppTheme.secondary-foreground; overflow: elide; font-size: 13px * AppTheme.font-scale; }
-                }
-            }
-            Text { text: "Important: an older v" + root.source-schema + "-only SPLINED build cannot safely reopen the resulting v" + root.target-schema + " database. A manual downgrade requires restoring the pre-upgrade SQLite backup shown here. This operation does not reset SQLite, scan music, or read, write, truncate, or migrate PostgreSQL."; color: AppTheme.yellow; wrap: word-wrap; height: 84px; font-size: 14px * AppTheme.font-scale; }
-            Rectangle { vertical-stretch: 1; border-radius: 8px; border-width: 1px; border-color: root.upgrade-failed ? AppTheme.danger : (root.upgrade-complete ? AppTheme.green : AppTheme.cyan); background: AppTheme.panel-background;
-                Text { x: 12px; y: 10px; width: parent.width - 24px; height: parent.height - 20px; text: root.upgrade-message; color: root.upgrade-failed ? AppTheme.danger : (root.upgrade-complete ? AppTheme.green : AppTheme.foreground); wrap: word-wrap; vertical-alignment: center; horizontal-alignment: center; font-size: 15px * AppTheme.font-scale; }
-            }
-            HorizontalLayout { height: 42px; spacing: 12px;
-                if !root.upgrade-running && !root.upgrade-complete: NeonAction { width: 150px; label: "Exit Safely"; clicked => root.exit-upgrade(); }
-                Rectangle { horizontal-stretch: 1; background: transparent; }
-                if !root.upgrade-running && !root.upgrade-complete: NeonAction { width: 235px; label: root.upgrade-failed ? "Retry Back Up & Upgrade" : "Back Up & Upgrade"; tone: "active"; clicked => root.start-upgrade(); }
-                if root.upgrade-running: NeonAction { width: 235px; label: "Conversion Running…"; enabled: false; tone: "active"; }
-                if root.upgrade-complete: NeonAction { width: 190px; label: "Open SPLINED"; tone: "active"; clicked => root.open-splined(); }
-            }
-        }
-    }
-}
 
 export component AppWindow inherits Window {
     title: "S:P:L:I:N:E:D — Artwork Workspace";
@@ -2173,8 +2113,6 @@ export component AppWindow inherits Window {
     private property <string> media-classification-rank-focus;
     in-out property <float> media-classification-wheel-diameter: 128;
     out property <float> media-classification-wheel-maximum: 288;
-    in-out property <bool> media-classification-sharing: false;
-    in property <bool> media-classification-conflict: false;
     in property <bool> media-classification-saving: false;
     in-out property <bool> media-disable-artist-name: false;
     in-out property <bool> media-disable-album-name: false;
@@ -2295,10 +2233,8 @@ export component AppWindow inherits Window {
         root.compilation-report-pending-scope = root.compilation-report-pending-only ? "" : root.compilation-report-filter-scope;
         root.compilation-report-filter-changed();
     }
-    in property <int> compilation-report-override-count;
     in property <bool> compilation-report-needs-save;
     in property <bool> compilation-report-existing-can-save;
-    in property <bool> compilation-report-can-swap;
     in property <bool> compilation-report-launchable;
     in property <int> compilation-report-checking-count;
     in property <int> compilation-report-error-count;
@@ -2407,7 +2343,6 @@ export component AppWindow inherits Window {
     in property <string> selected-artwork-embedded-info;
     in property <bool> selected-artwork-webp-needs-still: false;
     in property <bool> selected-artwork-webp-static-footer: false;
-    in property <string> selected-artwork-override-notice;
     in property <bool> selected-artwork-embed-available: false;
     in property <bool> artist-artwork-mode: false;
     in property <image> artist-package-portrait;
@@ -2573,21 +2508,12 @@ export component AppWindow inherits Window {
     in-out property <bool> setup-saving: false;
     private property <bool> setup-library-ready: root.settings-music-library != "";
     private property <bool> setup-inputs-enabled: !root.setup-saving && !root.settings-storage-checking;
-    private property <bool> setup-share-required: root.setup-database-network-path && !root.settings-sqlite-shared && !root.settings-storage-checking;
-    private property <bool> setup-ready: root.settings-configuration-dir != "" && root.setup-library-ready && root.setup-inputs-enabled && !root.setup-share-required && (root.setup-postgres-choice != "yes" || root.setup-postgres-validated);
+    out property <bool> setup-ready: root.settings-configuration-dir != "" && root.setup-library-ready && root.setup-inputs-enabled;
     in-out property <bool> setup-storage-pinned: false;
     in-out property <bool> setup-storage-has-config: false;
     in-out property <string> setup-loaded-archive-path: "";
-    in-out property <bool> import-client-lock-prompt-visible: false;
     in-out property <string> setup-message;
-    in property <bool> setup-database-network-path: false;
-    in property <string> setup-database-summary: "Choose the directory that owns splined.db.";
-    in-out property <string> setup-postgres-choice: "";
-    in-out property <string> setup-postgres-server;
-    in-out property <string> setup-postgres-username;
-    in-out property <string> setup-postgres-password;
-    in-out property <bool> setup-postgres-validated: false;
-    in-out property <string> setup-postgres-status: "PostgreSQL coordination is optional in either SQLite mode.";
+    in property <string> setup-database-summary: "Choose the directory that owns workspace-v4.sqlite.";
     in-out property <bool> setup-progress-failed: false;
     in-out property <string> setup-progress-phase: "Review setup paths";
     in-out property <string> setup-progress-detail: "Nothing is written until Save & Open Settings is selected.";
@@ -2610,6 +2536,10 @@ export component AppWindow inherits Window {
     in-out property <bool> settings-storage-checking: false;
     in-out property <string> settings-storage-message;
     in-out property <string> settings-database-dir;
+    in property <string> active-database-dir;
+    in property <string> active-credential-dir;
+    in-out property <string> setup-defaults-root;
+    callback use-launch-database();
     in-out property <string> settings-shared-artist-art-dir;
     in-out property <string> storage-cache-usage: "Calculating…";
     in-out property <string> storage-database-usage: "Calculating…";
@@ -2623,9 +2553,6 @@ export component AppWindow inherits Window {
     in-out property <bool> settings-library-scan: false;
     in-out property <string> settings-scan-timeout: "1 Day Override";
     in property <[string]> settings-override-options: ["Always Override", "1 Hour Override", "3 Hour Override", "6 Hour Override", "12 Hour Override", "1 Day Override", "1 Week Override", "1 Month Override"];
-    in-out property <bool> settings-sqlite-shared: false;
-    in-out property <bool> settings-postgres-coordination: false;
-    in-out property <bool> settings-windows-client-lock: false;
     in-out property <bool> settings-sample-write: false;
     in-out property <string> settings-sample-dir;
     in-out property <bool> settings-disable-intro-message: false;
@@ -2725,16 +2652,11 @@ export component AppWindow inherits Window {
     in-out property <string> settings-backup-directory;
     in-out property <string> database-backup-directory;
     in-out property <string> diagnostics-backup-directory;
-    in-out property <string> snapshot-backup-directory;
-    in property <bool> snapshot-publishing: false;
-    in property <string> snapshot-publish-message;
     in-out property <string> settings-restore-path;
     in-out property <string> database-restore-path;
-    in-out property <string> snapshot-restore-path;
     in-out property <string> max-settings-backup-files: "5";
     in-out property <string> max-database-backup-files: "5";
     in-out property <string> max-diagnostic-backup-files: "5";
-    in-out property <string> max-snapshot-backup-files: "5";
     in-out property <bool> backup-prompt-dismissed: false;
     in-out property <bool> backup-first-run-prompt-visible: false;
     in-out property <bool> portable-settings-export-busy: false;
@@ -2748,15 +2670,9 @@ export component AppWindow inherits Window {
     in-out property <string> backup-schedule: "Off";
     in-out property <string> database-backup-schedule: "Off";
     in-out property <string> diagnostics-backup-schedule: "Off";
-    in-out property <string> snapshot-backup-schedule: "Off";
     in property <string> backup-settings-summary;
     in property <string> backup-database-summary;
     in property <string> backup-diagnostics-summary;
-    in property <string> backup-snapshot-summary;
-    in property <string> snapshot-current-max;
-    in property <string> snapshot-total-size;
-    in property <string> snapshot-latest-status;
-    in property <string> webgui-runtime-label: "Separate service · status and configuration are not available to Windows";
     in-out property <string> backup-password;
     in-out property <string> new-backup-password;
     in-out property <string> replacement-backup-password;
@@ -2813,7 +2729,6 @@ export component AppWindow inherits Window {
     callback save-artist-lookup(string, string);
     callback compilation-report-track-activated(string, string, bool);
     callback set-compilation-report-preview(bool);
-    callback swap-compilation-report();
     callback save-compilation-report();
     callback compilation-report-album-toggled(string); callback close-compilation-report();
     callback load-artist-top-songs();
@@ -2866,8 +2781,7 @@ export component AppWindow inherits Window {
         theme-picker-overlay.focus();
     }
     callback theme-color-target-changed(string); callback theme-color-picked(float, float, bool); callback theme-exact-color-changed(string); callback theme-color-channel-changed(int, string); callback theme-picker-color(float, float, float); callback theme-wheel-range-changed(string, float, bool); callback banner-theme-name-changed(string, string); callback banner-theme-sync-changed(bool); callback banner-theme-random-changed(bool); callback theme-style-reset(string);
-    callback media-classification-sharing-changed(bool); callback media-classification-enabled-changed(string, bool); callback media-classification-rank-moved(string, int); callback media-classification-webp-changed(string, bool); callback media-classification-reset(string); callback media-classification-disable-changed(string, bool); callback media-classification-type-changed(string, string);
-    callback reload-shared-media-classification();
+    callback media-classification-enabled-changed(string, bool); callback media-classification-rank-moved(string, int); callback media-classification-webp-changed(string, bool); callback media-classification-reset(string); callback media-classification-disable-changed(string, bool); callback media-classification-type-changed(string, string);
     callback pick-theme-screen-color();
     callback set-upscale-preview(bool); callback save-adjustments(); callback edit-existing-cover(bool);
     callback auto-banner-framing();
@@ -2880,7 +2794,6 @@ export component AppWindow inherits Window {
     callback setup-storage-edited(string, bool);
     callback open-setup-storage();
     callback select-settings-storage-root();
-    callback test-setup-postgres(string, string, string);
     callback refresh-database-monitor();
     callback browse-backup-directory(string); callback browse-restore-file(); callback browse-setup-settings-file(); callback load-setup-settings-file();
     callback refresh-archived-backups();
@@ -2894,7 +2807,6 @@ export component AppWindow inherits Window {
     callback backup-action(string, string, string, bool, bool, bool, bool, bool); callback check-update();
     callback prepare-backup-password-reset();
     callback confirm-backup-password-reset(bool, string);
-    callback choose-import-client-lock(bool);
     callback install-store-update();
     callback open-about-link(string);
 
@@ -3005,7 +2917,7 @@ export component AppWindow inherits Window {
                         Text { text: "WINDOWS SETUP"; color: AppTheme.yellow; font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; vertical-alignment: center; }
                         Button { text: "Windows Setup Guide ↗"; width: (186px * AppTheme.ui-scale); clicked => root.open-about-link("guide"); }
                     }
-                    Text { text: "Choose the music library and storage locations this PC will use. Setup saves Config v5, opens an existing SQLite catalog when one is usable, or publishes the first index for a new local or shared database. Music and artwork files are not modified by Setup."; color: AppTheme.foreground; wrap: word-wrap; height: (46px * AppTheme.ui-scale); font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; }
+                    Text { text: "Choose a music library and a fresh v4_common folder. This installation maintains its own SQLite index."; color: AppTheme.foreground; wrap: word-wrap; height: 46px * AppTheme.ui-scale; }
 
                     Rectangle {
                         height: root.setup-saving ? (170px * AppTheme.ui-scale) : (root.setup-progress-failed ? (146px * AppTheme.ui-scale) : (104px * AppTheme.ui-scale));
@@ -3031,11 +2943,11 @@ export component AppWindow inherits Window {
                     }
 
                     Heading { text: "Configuration Storage"; color: AppTheme.cyan; height: (30px * AppTheme.ui-scale); }
-                    Text { text: "Browse to v2_common or its existing _config/windows folder. Save & Open Settings writes config.toml and ui.toml under _config/windows."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (42px * AppTheme.ui-scale); }
+                    Text { text: "Browse to v4_common or its existing _config/windows folder. Save & Open Settings writes config.toml and ui.toml under _config/windows."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (42px * AppTheme.ui-scale); }
                     SetupPathField {
                         label: "Storage Root";
                         value <=> root.settings-configuration-dir;
-                        summary: root.setup-storage-pinned ? "This launch uses the root set by SPLINED_STORAGE_ROOT." : "Choose the folder containing _config, _db, and other SPLINED storage.";
+                        summary: root.setup-storage-pinned ? "This launch uses the root set by SPLINED_STORAGE_ROOT." : "Choose v4_common for Windows settings and shared artwork. Each folder below can use another drive.";
                         enabled: !root.setup-saving && !root.setup-storage-pinned;
                         browse => root.browse-setting-directory("configuration");
                         edited(value) => root.setup-storage-edited(value, false);
@@ -3051,7 +2963,7 @@ export component AppWindow inherits Window {
                         VerticalLayout { padding: (11px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                             HorizontalLayout { height: (27px * AppTheme.ui-scale); spacing: (10px * AppTheme.ui-scale);
                                 Text { text: "Portable Settings (.SPL)"; color: AppTheme.cyan; font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; horizontal-stretch: 1; }
-                                Text { text: "Optional. Use a .SPL file from Windows or WebGUI."; color: AppTheme.secondary-foreground; vertical-alignment: center; }
+                                Text { text: "Optional. Load portable preferences from a .SPL file."; color: AppTheme.secondary-foreground; vertical-alignment: center; }
                             }
                             PathSettingField { label: "Settings file (.SPL)"; value <=> root.restore-path; hint: "Choose a portable Settings file"; browse => root.browse-setup-settings-file(); }
                             HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
@@ -3070,80 +2982,30 @@ export component AppWindow inherits Window {
                     }
 
                     Heading { text: "Library and SQLite"; color: AppTheme.cyan; height: (30px * AppTheme.ui-scale); }
-                    Text { text: "The Media Library must already exist. The database directory owns splined.db; Setup identifies an existing catalog before opening it. Scan Library defaults to Media Library when blank."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (42px * AppTheme.ui-scale); }
+                    Text { text: "The Media Library must already exist. The database directory owns workspace-v4.sqlite; Setup identifies an existing catalog before opening it. Scan Library defaults to Media Library when blank."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (42px * AppTheme.ui-scale); }
                     SetupPathField { label: "Various Artist"; value <=> root.settings-various-artist-path; hint: "Defaults to Media Library"; summary: "Optional root that groups its Albums under V/A OST without creating Artists."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("various-artist"); guide => root.open-about-link("setup-various"); }
                     SetupPathField { label: "Soundtracks"; value <=> root.settings-soundtracks-path; hint: "Defaults to Media Library"; summary: "Independent optional root for soundtrack Albums; it may be outside Various Artist."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("soundtracks"); guide => root.open-about-link("setup-soundtracks"); }
                     SetupPathField { label: "Curated Compilations"; value <=> root.settings-curated-compilations-path; hint: "Defaults to Media Library"; summary: "Highest-priority category root; Albums remain overview cards but leave Artist file lists."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("curated-compilations"); guide => root.open-about-link("setup-curated"); }
                     SetupPathField { label: "Scan Library (optional)"; value <=> root.settings-scan-library; hint: "Defaults to Media Library when blank"; summary: "Optional discovery boundary; blank scans the Music Library and never changes its authority."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("scan"); guide => root.open-about-link("setup-scan"); }
-                    SetupPathField { label: "SQLite/database directory"; value <=> root.settings-database-dir; hint: "Directory that owns splined.db"; summary: "Persistent catalog location; network shares require Shared/network SQLite mode."; enabled: false; browse => root.browse-setting-directory("database"); guide => root.open-about-link("setup-database"); edited(value) => root.setup-database-path-edited(value); }
+                    SetupPathField { label: "SQLite/database directory"; value <=> root.settings-database-dir; hint: "Directory that owns workspace-v4.sqlite"; summary: "Choose a private folder for the Windows index and embedding queue, even when artwork is on a network drive."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("database"); guide => root.open-about-link("setup-database"); edited(value) => root.setup-database-path-edited(value); }
 
-                    Rectangle {
-                        height: (170px * AppTheme.ui-scale); border-radius: (8px * AppTheme.ui-scale); border-width: (2px * AppTheme.ui-scale);
-                        border-color: root.setup-share-required ? AppTheme.danger : (root.settings-sqlite-shared && root.settings-windows-client-lock ? AppTheme.green : (root.settings-sqlite-shared ? AppTheme.yellow : AppTheme.border));
-                        background: AppTheme.panel-background;
-                        VerticalLayout { padding: (11px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                            HorizontalLayout { height: (29px * AppTheme.ui-scale); spacing: (10px * AppTheme.ui-scale);
-                                Text {
-                                    text: root.settings-storage-checking ? "Reading saved SQLite options…" : (root.setup-share-required ? "⚠ Network SQLite requires Shared mode" : (root.setup-database-network-path && root.settings-windows-client-lock ? "✓ Shared network database + extra client lock" : (root.setup-database-network-path ? "⚠ Shared network database — extra client lock is off" : (root.settings-sqlite-shared ? "Shared mode selected for a path that appears local" : "Local SQLite database"))));
-                                    color: root.setup-share-required ? AppTheme.danger : (root.settings-sqlite-shared && root.settings-windows-client-lock ? AppTheme.green : (root.settings-sqlite-shared ? AppTheme.yellow : AppTheme.cyan));
-                                    font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; horizontal-stretch: 1; overflow: elide;
-                                }
-                                Button { text: "Shared DB Guide ↗"; width: (156px * AppTheme.ui-scale); enabled: root.setup-inputs-enabled; clicked => root.open-about-link("shared-db"); }
-                            }
-                            Text { text: root.setup-database-summary; color: AppTheme.foreground; overflow: elide; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; }
-                            Text {
-                                text: root.settings-storage-checking ? "The existing configuration is being loaded for review." : root.setup-share-required
-                                    ? "Setup is blocked because local mode would create a WAL journal on network storage. Select Shared/network SQLite to use rollback journaling and FULL synchronization."
-                                    : (root.settings-sqlite-shared && !root.settings-windows-client-lock
-                                        ? "SQLite locking and a 30-second busy timeout remain active. The extra .client-lock is recommended only when every client can acquire it; otherwise coordinate all writers and refreshes yourself."
-                                        : (root.settings-sqlite-shared
-                                            ? "Every client must open this same physical database and the share must honor cross-host locking. Do not refresh from two clients at once."
-                                            : "Local mode uses WAL and NORMAL synchronization. Select Shared mode before saving if this database directory is on a mapped drive or UNC share."));
-                                color: root.setup-share-required ? AppTheme.danger : (root.settings-sqlite-shared ? AppTheme.yellow : AppTheme.secondary-foreground); wrap: word-wrap; height: (43px * AppTheme.ui-scale); font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale;
-                            }
-                            HorizontalLayout { height: (34px * AppTheme.ui-scale); spacing: (16px * AppTheme.ui-scale);
-                                RadioToggle { label: "Shared/network SQLite (advanced)"; checked <=> root.settings-sqlite-shared; enabled: root.setup-inputs-enabled; horizontal-stretch: 1; }
-                                RadioToggle { label: "Use extra .client-lock"; checked <=> root.settings-windows-client-lock; enabled: root.setup-inputs-enabled && root.settings-sqlite-shared; horizontal-stretch: 1; }
-                            }
-                        }
-                    }
-
-                    if root.setup-library-ready: Rectangle {
-                        height: root.setup-postgres-choice == "yes" ? (300px * AppTheme.ui-scale) : (126px * AppTheme.ui-scale);
-                        border-radius: (8px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale);
-                        border-color: root.setup-postgres-choice == "yes" && root.setup-postgres-validated ? AppTheme.green : AppTheme.yellow;
-                        background: AppTheme.quiet-surface;
-                        VerticalLayout { padding: (11px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                            Text { text: "Coordinate with a separate WebGUI PostgreSQL instance?"; color: AppTheme.yellow; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; height: (26px * AppTheme.ui-scale); }
-                            HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                Button { text: "Yes · PostgreSQL"; enabled: !root.setup-saving; clicked => { root.setup-postgres-choice = "yes"; root.settings-postgres-coordination = true; root.setup-postgres-validated = false; root.setup-postgres-status = "Enter and test the WebGUI PostgreSQL connection. No JSON is written until Setup Save."; } }
-                                Button { text: "No · SQLite only"; enabled: !root.setup-saving; clicked => { root.setup-postgres-choice = "no"; root.settings-postgres-coordination = false; root.setup-postgres-validated = false; root.setup-postgres-status = "Windows will use its local media-state and COMP report policies."; } }
-                            }
-                            if root.setup-postgres-choice == "yes": VerticalLayout { spacing: (6px * AppTheme.ui-scale);
-                                SettingField { label: "PostgreSQL Server URL"; value: root.setup-postgres-server; hint: "postgresql://host:5432/database"; edited(value) => { root.setup-postgres-server = value; root.setup-postgres-validated = false; } }
-                                SettingField { label: "PostgreSQL Username"; value: root.setup-postgres-username; hint: "WebGUI database user"; edited(value) => { root.setup-postgres-username = value; root.setup-postgres-validated = false; } }
-                                HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                    Label { text: "PostgreSQL Password"; width: (230px * AppTheme.ui-scale); }
-                                    LineEdit { text: root.setup-postgres-password; input-type: InputType.password; horizontal-stretch: 1; edited(value) => { root.setup-postgres-password = value; root.setup-postgres-validated = false; } }
-                                    Button { text: root.setup-postgres-validated ? "Validated" : "Test"; width: (110px * AppTheme.ui-scale); enabled: !root.setup-saving && !root.setup-postgres-validated; clicked => root.test-setup-postgres(root.setup-postgres-server, root.setup-postgres-username, root.setup-postgres-password); }
-                                }
-                            }
-                            Text { text: root.setup-postgres-status; color: root.setup-postgres-validated ? AppTheme.green : AppTheme.yellow; wrap: word-wrap; height: (36px * AppTheme.ui-scale); font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; }
-                        }
+                    HorizontalLayout { height: 32px * AppTheme.ui-scale; spacing: 8px * AppTheme.ui-scale;
+                        Button { text: "Use launch folder"; enabled: root.setup-inputs-enabled; clicked => root.use-launch-database(); }
+                        Text { text: root.setup-database-summary; color: AppTheme.foreground; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
                     }
 
                     Heading { text: "Supporting Storage"; color: AppTheme.cyan; height: (30px * AppTheme.ui-scale); }
-                    Text { text: "Storage Root provides the default folders. You can choose a different location for Artist Images, Logs, or Sample Images."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (40px * AppTheme.ui-scale); }
+                    Text { text: "Browse to any local or network folder for each setting. Leave a field blank to use its default."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (40px * AppTheme.ui-scale); }
                     SetupPathField { label: "V/A / OST Artist Images Directory"; value <=> root.settings-shared-artist-art-dir; hint: "Materialized portrait/banner files"; summary: "Shared portraits and banners for real Artists credited on V/A and soundtrack Albums."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("artist-art"); guide => root.open-about-link("setup-artist-art"); }
-                    SetupPathField { label: "Temporary cache"; value <=> root.settings-temporary-cache-dir; hint: "Disposable candidate and preview files"; summary: "Disposable downloads and previews; local storage avoids slow artwork searches."; enabled: false; browse => root.browse-setting-directory("temporary"); guide => root.open-about-link("setup-cache"); }
+                    SetupPathField { label: "Temporary cache"; value <=> root.settings-temporary-cache-dir; hint: "Disposable candidate and preview files"; summary: "Use a local folder for faster downloads and previews."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("temporary"); guide => root.open-about-link("setup-cache"); }
                     SetupPathField { label: "Log directory"; value <=> root.settings-log-dir; hint: "Runtime diagnostics"; summary: "Current per-run diagnostics are written below this root in run; no music is stored here."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("logs"); guide => root.open-about-link("setup-logs"); }
-                    SetupPathField { label: "Credential directory"; value <=> root.settings-credential-dir; hint: "Provider and shared policy JSON files"; summary: "Provider credentials plus media-state-classification.json and comp-report-policy.json; existing files are never replaced by Setup."; enabled: false; browse => root.browse-setting-directory("credentials"); guide => root.open-about-link("setup-credentials"); }
+                    SetupPathField { label: "Credential directory"; value <=> root.settings-credential-dir; hint: "Provider credentials"; summary: "Windows provider credentials and local policies. Setup keeps existing files."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("credentials"); guide => root.open-about-link("setup-credentials"); }
                     SetupPathField { label: "Sample images directory"; value <=> root.settings-sample-dir; hint: "Optional Artist / Album Sample Library"; summary: "Optional Samples source images; this directory is never indexed as music."; enabled: root.setup-inputs-enabled; browse => root.browse-sample-directory(); guide => root.open-about-link("setup-samples"); }
                     SettingField { label: "Ignored subdirectories"; value <=> root.settings-ignored-subs; hint: "Comma-separated; optional"; enabled: root.setup-inputs-enabled; }
 
                     Rectangle { height: (78px * AppTheme.ui-scale); border-radius: (8px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: AppTheme.border; background: AppTheme.quiet-surface;
                         HorizontalLayout { padding: (12px * AppTheme.ui-scale); spacing: (12px * AppTheme.ui-scale);
-                            Text { text: root.setup-share-required ? "Select Shared/network SQLite above to continue safely." : "Setup may take several minutes for a large first index. Keep this window open; album counts, current path, errors, and publication progress will be shown here."; color: AppTheme.secondary-foreground; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                            Text { text: "Setup may take several minutes for a large first index. Keep this window open; album counts, current path, errors, and publication progress will be shown here."; color: AppTheme.secondary-foreground; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
                             Button { text: root.setup-saving ? "Setup in Progress…" : "Save & Open Settings"; width: root.setup-saving ? (220px * AppTheme.ui-scale) : (210px * AppTheme.ui-scale); enabled: root.setup-ready; clicked => root.save-setup(); }
                         }
                     }
@@ -3719,8 +3581,6 @@ export component AppWindow inherits Window {
                                                             Text { text: root.artist-overview-legend-counts.completed + " Completed"; color: root.media-state-green; font-size: (artist-scroll.visible-width < (520px * AppTheme.ui-scale) ? (12px * AppTheme.ui-scale) : (14px * AppTheme.ui-scale)) * AppTheme.font-scale; font-weight: 800; vertical-alignment: center; }
                                                             Text { text: "/"; color: AppTheme.foreground; font-size: (artist-scroll.visible-width < (520px * AppTheme.ui-scale) ? (12px * AppTheme.ui-scale) : (14px * AppTheme.ui-scale)) * AppTheme.font-scale; vertical-alignment: center; }
                                                             Text { text: root.artist-overview-legend-counts.in-process + " in Process"; color: root.media-state-orange; font-size: (artist-scroll.visible-width < (520px * AppTheme.ui-scale) ? (12px * AppTheme.ui-scale) : (14px * AppTheme.ui-scale)) * AppTheme.font-scale; font-weight: 800; vertical-alignment: center; }
-                                                            if root.media-classification-sharing: Text { text: "/"; color: AppTheme.foreground; font-size: (artist-scroll.visible-width < (520px * AppTheme.ui-scale) ? (12px * AppTheme.ui-scale) : (14px * AppTheme.ui-scale)) * AppTheme.font-scale; vertical-alignment: center; }
-                                                            if root.media-classification-sharing: Text { text: root.artist-overview-legend-counts.overridden + " Overridden"; color: root.media-state-dark-grey; font-size: (artist-scroll.visible-width < (520px * AppTheme.ui-scale) ? (12px * AppTheme.ui-scale) : (14px * AppTheme.ui-scale)) * AppTheme.font-scale; font-weight: 800; vertical-alignment: center; }
                                                             if root.artist-overview-legend-counts.validating > 0: Text { text: "/"; color: AppTheme.foreground; font-size: (artist-scroll.visible-width < (520px * AppTheme.ui-scale) ? (12px * AppTheme.ui-scale) : (14px * AppTheme.ui-scale)) * AppTheme.font-scale; vertical-alignment: center; }
                                                             if root.artist-overview-legend-counts.validating > 0: Text { text: root.artist-overview-legend-counts.validating + " Validating"; color: AppTheme.cyan; font-size: (artist-scroll.visible-width < (520px * AppTheme.ui-scale) ? (12px * AppTheme.ui-scale) : (14px * AppTheme.ui-scale)) * AppTheme.font-scale; font-weight: 800; vertical-alignment: center; }
                                                         }
@@ -3773,7 +3633,6 @@ export component AppWindow inherits Window {
                                                                 if !root.compilation-report-needs-save && (root.overview-mode == "Fallback" || root.compilation-report-artist-album): NeonAction { label: "REPAIR COMP"; width: (112px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); label-font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; tone: "purple"; enabled: !root.operation-busy && !root.compilation-report-preview-mode && root.compilation-report-purple-count > 0; clicked => root.prepare-compilation-repair(root.overview-album-key); }
                                                                 if !root.compilation-report-needs-save && root.overview-mode == "Artist" && !root.compilation-report-artist-album: NeonAction { label: "REPAIR COMP"; width: (112px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); label-font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; tone: "purple"; enabled: !root.operation-busy && !root.running && !root.compilation-report-preview-mode && root.compilation-report-purple-count > 0; clicked => root.request-artist-compilation-repair(); }
                                                                 if root.compilation-report-existing-can-save || (!root.compilation-report-artist-album && root.compilation-report-needs-save): NeonAction { label: "SAVE COMP"; width: (112px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); label-font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; tone: "cyan"; enabled: !root.running && !root.operation-busy && !root.confirm-compilation-repair; accessible-role: button; accessible-label: "SAVE COMP"; accessible-description: root.compilation-report-needs-save ? "Save the pending COMP swap" : "Verify and record existing embedded COMP artwork"; clicked => root.save-compilation-report(); }
-                                                                if !root.compilation-report-artist-album: NeonAction { label: "SWAP COMP"; width: (112px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); label-font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; tone: "cyan"; enabled: root.compilation-report-can-swap && !root.running && !root.operation-busy && !root.confirm-compilation-repair; accessible-role: button; accessible-label: "SWAP COMP"; accessible-description: root.compilation-report-needs-save ? "Undo the unsaved COMP swap" : "Swap verified COMP overrides between complete and overridden"; clicked => root.swap-compilation-report(); }
                                                                 NeonAction { label: root.running ? "STOP PROCESS" : "LAUNCH COMP"; width: (112px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); label-font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; tone: root.running ? "red" : "cyan"; enabled: root.running || (!root.operation-busy && !root.compilation-report-preview-mode && root.compilation-report-launchable); clicked => { if (root.running) { root.stop(); } else if (root.overview-mode == "Fallback" || root.compilation-report-artist-album) { root.compilation-album-launch(root.overview-album-key, root.include-bypassed); } else { root.launch-artist-compilation-report(root.include-bypassed); } } }
                                                                 if root.confirm-compilation-repair: NeonAction { label: "NO"; width: (48px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); clicked => { root.confirm-compilation-repair-action(false); root.confirm-compilation-repair = false; } }
                                                                 if root.confirm-compilation-repair: NeonAction { label: "YES, Repair"; width: (130px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); tone: "purple"; enabled: !root.operation-busy && !root.compilation-report-preview-mode; clicked => { root.confirm-compilation-repair-action(true); root.confirm-compilation-repair = false; } }
@@ -3807,7 +3666,6 @@ export component AppWindow inherits Window {
                                                                     }
                                                                     clicked => root.toggle-compilation-report-pending-filter();
                                                                 }
-                                                                Text { text: root.compilation-report-override-count + " overridden"; color: root.media-state-dark-grey; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; }
                                                                 if root.compilation-report-checking-count > 0: Text { text: root.compilation-report-checking-count + " checking"; color: AppTheme.cyan; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; }
                                                                 if root.compilation-report-error-count > 0: Text { text: root.compilation-report-error-count + " errors"; color: AppTheme.danger; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; }
                                                                 Rectangle { horizontal-stretch: 1; background: transparent; }
@@ -3823,7 +3681,7 @@ export component AppWindow inherits Window {
                                                                 Text { text: "TRACK FILE"; width: max((170px * AppTheme.ui-scale), min((310px * AppTheme.ui-scale), parent.width * 0.38)); horizontal-alignment: right; color: AppTheme.secondary-foreground; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; }
                                                             }
                                                             VerticalLayout { spacing: (3px * AppTheme.ui-scale);
-                                                                for track in root.compilation-report-rows: Rectangle { height: track.album-header ? (25px * AppTheme.ui-scale) : (24px * AppTheme.ui-scale); border-radius: (4px * AppTheme.ui-scale); background: !track.album-header && track.path != "" && track.path == root.compilation-report-preview-track-path ? #263b4b : (track.overridden ? #25272b : (track.album-header ? #182a38 : #171d24)); border-color: track.error-color != transparent ? track.error-color : (track.album-header ? #398efa : track.name-color); border-width: (1px * AppTheme.ui-scale);
+                                                                for track in root.compilation-report-rows: Rectangle { height: track.album-header ? (25px * AppTheme.ui-scale) : (24px * AppTheme.ui-scale); border-radius: (4px * AppTheme.ui-scale); background: !track.album-header && track.path != "" && track.path == root.compilation-report-preview-track-path ? #263b4b : (track.album-header ? #182a38 : #171d24); border-color: track.error-color != transparent ? track.error-color : (track.album-header ? #398efa : track.name-color); border-width: (1px * AppTheme.ui-scale);
                                                                     HorizontalLayout { padding-left: (7px * AppTheme.ui-scale); padding-right: (7px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                                                         if track.album-header: ArtworkDisclosure {
                                                                             subject: track.album-title + " tracks";
@@ -4310,7 +4168,6 @@ export component AppWindow inherits Window {
                                 }
                                 if root.selected-artwork-webp-needs-still && !root.animated-webp-active: Text { text: "cover.webp → WRITE Cover creates cover.jpg; WebP stays."; color: AppTheme.blue; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; height: (17px * AppTheme.ui-scale); overflow: elide; }
                                 if root.selected-artwork-comp: Text { text: root.selected-artwork-embedded-target; color: AppTheme.cyan; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; height: (17px * AppTheme.ui-scale); overflow: elide; }
-                                if root.selected-artwork-override-notice != "": Text { text: root.selected-artwork-override-notice; color: #ff344f; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (17px * AppTheme.ui-scale); overflow: elide; }
                             }
                         }
                     }
@@ -4502,17 +4359,17 @@ export component AppWindow inherits Window {
                     VerticalLayout { padding: (10px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                         HorizontalLayout { height: (32px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                             SettingsHeading { text: "Library & Files"; horizontal-stretch: 1; }
-                            NeonAction { width: (72px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); label: "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
+                            NeonAction { width: (root.settings-database-dir != root.active-database-dir ? 150px : 72px) * AppTheme.ui-scale; height: (30px * AppTheme.ui-scale); label: root.settings-database-dir != root.active-database-dir ? "Save & Close" : "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
                         }
-                        Text { text: "Choose where Windows reads music, manage its library index, or create a catalog snapshot for WebGUI."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (36px * AppTheme.ui-scale); wrap: word-wrap; }
+                        Text { text: "Choose the music library and manage its local SQLite index."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (36px * AppTheme.ui-scale); wrap: word-wrap; }
                         ScrollView { vertical-stretch: 1;
                             VerticalLayout { spacing: (5px * AppTheme.ui-scale);
-                                SettingsHelpTip { summary: "Which folders does SPLINED use?"; detail: "The music library is read as your collection. The database directory contains splined.db, which records inventory and progress. Temporary cache holds disposable artwork and previews; logs contain diagnostics. Saving settings validates these paths and reloads the library, but does not write music files."; }
+                                SettingsHelpTip { summary: "Which folders does SPLINED use?"; detail: "The music library is read as your collection. The database directory contains workspace-v4.sqlite, which records inventory and progress. Temporary cache holds disposable artwork and previews; logs contain diagnostics. Saving settings validates these paths and reloads the library, but does not write music files."; }
                                 SettingsHeading { text: "Music and storage folders"; height: (27px * AppTheme.ui-scale); }
                                 PathSettingField {
                                     label: "Storage Root";
                                     value <=> root.settings-next-storage-root;
-                                    hint: "Folder containing _config and _db";
+                                    hint: "v4_common folder containing _config and shared artwork";
                                     enabled: !root.setup-storage-pinned && !root.settings-storage-checking;
                                     browse => root.browse-setting-directory("next-storage-root");
                                 }
@@ -4535,10 +4392,15 @@ export component AppWindow inherits Window {
                                 SettingToggle { label: "Scan Mode Enabled"; value <=> root.settings-scan-mode; }
                                 if root.settings-scan-mode: PathSettingField { label: "Scan Folder"; value <=> root.settings-scan-library; hint: "Optional · defaults to Music Library"; browse => root.browse-setting-directory("scan"); }
                                 if root.settings-scan-mode: Text { text: "Optional alternate folder to scan while the Music Library remains the catalog authority."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (30px * AppTheme.ui-scale); wrap: word-wrap; }
-                                PathSettingField { label: "Database Directory"; value <=> root.settings-database-dir; hint: "Owns splined.db"; enabled: false; browse => root.browse-setting-directory("database"); }
+                                PathSettingField { label: "Database Directory"; value <=> root.settings-database-dir; hint: "Owns workspace-v4.sqlite"; edited(value) => { root.settings-section-dirty = true; } browse => root.browse-setting-directory("database"); }
+                    HorizontalLayout { height: 32px * AppTheme.ui-scale; spacing: 8px * AppTheme.ui-scale;
+                        Button { text: "Use launch folder"; clicked => root.use-launch-database(); }
+                        Text { text: root.settings-database-dir != root.active-database-dir ? "Reopen after saving to use the selected index and queue. Existing files stay in place." : "Keep SQLite beside the Windows app or browse to another folder.";
+                            color: AppTheme.secondary-foreground; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                    }
                                 HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                     SettingsHeading { text: "Library changes"; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; horizontal-stretch: 1; }
-                                    NeonAction { width: (186px * AppTheme.ui-scale); height: (32px * AppTheme.ui-scale); label: root.media-refresh-running ? (root.media-refresh-cancel-requested ? "Stopping…" : "Stop index refresh") : "Run full index refresh"; tone: root.media-refresh-running ? "red" : "yellow"; enabled: root.media-refresh-running ? !root.media-refresh-cancel-requested : (!root.running && !root.operation-busy && !root.snapshot-publishing); clicked => { if (root.media-refresh-running) { root.cancel-media-refresh(); } else { root.refresh-library(true); } } }
+                                    NeonAction { width: (186px * AppTheme.ui-scale); height: (32px * AppTheme.ui-scale); label: root.media-refresh-running ? (root.media-refresh-cancel-requested ? "Stopping…" : "Stop index refresh") : "Run full index refresh"; tone: root.media-refresh-running ? "red" : "yellow"; enabled: root.media-refresh-running ? !root.media-refresh-cancel-requested : (!root.running && !root.operation-busy); clicked => { if (root.media-refresh-running) { root.cancel-media-refresh(); } else { root.refresh-library(true); } } }
                                 }
                                 if root.media-refresh-running: Rectangle { height: (54px * AppTheme.ui-scale); border-radius: (5px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: AppTheme.cyan; background: AppTheme.quiet-surface;
                                     VerticalLayout { padding: (5px * AppTheme.ui-scale); spacing: (3px * AppTheme.ui-scale);
@@ -4549,34 +4411,7 @@ export component AppWindow inherits Window {
                                         Text { text: root.media-refresh-current-path; color: AppTheme.secondary-foreground; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; overflow: elide; }
                                     }
                                 }
-                                SettingsHelpTip { summary: "When should I refresh the full index?"; detail: "Use a full refresh to recheck the entire Windows library index. It reuses unchanged tag information. For added or removed Album folders, use the library-change notice on Home when it appears. Another Windows client must close the shared database first."; }
-                                Rectangle { height: 1px * AppTheme.ui-scale; background: AppTheme.border; }
-                                SettingsHeading { text: "Windows catalog snapshot"; height: 27px * AppTheme.ui-scale; }
-                                Text {
-                                    text: "Create a snapshot after Windows finishes catalog work you want to bring into WebGUI. Keep the SQLite file and its companion .snapshot.json together.";
-                                    color: AppTheme.secondary-foreground; wrap: word-wrap;
-                                }
-                                PathSettingField {
-                                    label: "Snapshot folder";
-                                    value <=> root.snapshot-backup-directory;
-                                    hint: "Folder for the SQLite snapshot and companion JSON";
-                                    enabled: !root.snapshot-publishing;
-                                    browse => root.browse-backup-directory("snapshot");
-                                }
-                                NeonAction {
-                                    width: 188px * AppTheme.ui-scale; height: 32px * AppTheme.ui-scale;
-                                    label: root.snapshot-publishing ? "Creating snapshot…" : "Create snapshot";
-                                    enabled: !root.running && !root.operation-busy && !root.media-refresh-running && !root.snapshot-publishing;
-                                    tone: "active";
-                                    clicked => root.backup-action("create-snapshot", root.snapshot-backup-directory, "", false, false, false, false, false);
-                                }
-                                if root.snapshot-publish-message != "": Text {
-                                    text: root.snapshot-publish-message; color: AppTheme.yellow; wrap: word-wrap;
-                                }
-                                Text {
-                                    text: "In WebGUI, open Settings → Library & Files, turn on Advanced, then open Windows catalog snapshot. Refresh the list and select the snapshot you created.";
-                                    color: AppTheme.secondary-foreground; wrap: word-wrap;
-                                }
+                                SettingsHelpTip { summary: "When should I refresh the full index?"; detail: "Use a full refresh to recheck the entire Windows library index. It reuses unchanged tag information. For added or removed Album folders, use the library-change notice on Home when it appears."; }
                                 if root.settings-advanced-visible: VerticalLayout { spacing: (6px * AppTheme.ui-scale);
                                     SettingsHeading { text: "Artist Credit Separator"; height: (27px * AppTheme.ui-scale); }
                                     HorizontalLayout { height: (30px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
@@ -4589,7 +4424,7 @@ export component AppWindow inherits Window {
                                     Text { text: "Navidrome default · spaced slash, feat./feat, ft./ft, semicolon-space"; color: AppTheme.secondary-foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; height: (22px * AppTheme.ui-scale); wrap: word-wrap; }
                                     SettingsHelpTip { summary: "How is the Artist separator applied?"; detail: "Use literal delimiters, positive ASCII classes, whitespace \\s, groups and alternatives. A leading (?i) folds ASCII case. Groups may be optional. Individual characters and classes support ?, * and +. The expression must consume characters. Import a JSON separators array for literal delimiters. After changing and saving this setting, Reset SQLite Database before Refresh DB."; }
                                 }
-                                PathSettingField { label: "Temporary Cache Directory"; value <=> root.settings-temporary-cache-dir; hint: "Disposable run files"; enabled: false; browse => root.browse-setting-directory("temporary"); }
+                                PathSettingField { label: "Temporary Cache Directory"; value <=> root.settings-temporary-cache-dir; hint: "Disposable run files"; edited(value) => { root.settings-section-dirty = true; } browse => root.browse-setting-directory("temporary"); }
                                 SettingField { label: "Ignored Folders"; value <=> root.settings-ignored-subs; hint: "Comma-separated"; }
                                 SettingsHeading { text: "Confirmation Messages"; height: (27px * AppTheme.ui-scale); }
                                 SettingToggle { label: "Disable Intro Message"; value <=> root.settings-disable-intro-message; }
@@ -4604,15 +4439,11 @@ export component AppWindow inherits Window {
                                     Text { text: "SQLite .db + journal"; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; horizontal-stretch: 1; vertical-alignment: center; }
                                     Text { text: root.storage-database-usage; color: AppTheme.yellow; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; }
                                 }
-                                SettingsHelpTip { summary: "What is included in storage usage?"; detail: "Temporary Cache Directory includes disposable candidate and preview files. SQLite shows splined.db and its current journal sidecars. The values refresh while this page is open; cache cleanup removes only stale SPLINED-generated artwork, not the database, saved samples, or Artist image files."; }
+                                SettingsHelpTip { summary: "What is included in storage usage?"; detail: "Temporary Cache Directory includes disposable candidate and preview files. SQLite shows workspace-v4.sqlite and its current journal sidecars. The values refresh while this page is open; cache cleanup removes only stale SPLINED-generated artwork, not the database, saved samples, or Artist image files."; }
                                 Rectangle { height: (1px * AppTheme.ui-scale); background: AppTheme.border; }
                                 SettingsHeading { text: "Runtime"; height: (27px * AppTheme.ui-scale); }
                                 Text { text: root.version-label; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (24px * AppTheme.ui-scale); }
                                 Text { text: root.database-label; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (42px * AppTheme.ui-scale); }
-                                HorizontalLayout { min-height: (28px * AppTheme.ui-scale); spacing: (10px * AppTheme.ui-scale);
-                                    Text { text: "WebGUI Runtime"; color: #ECC05F; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; width: (210px * AppTheme.ui-scale); vertical-alignment: center; }
-                                    Text { text: root.webgui-runtime-label; color: AppTheme.yellow; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
-                                }
                                 Text { text: root.running ? "SPLINED run: active" : "SPLINED run: idle"; color: root.running ? AppTheme.yellow : AppTheme.green; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (22px * AppTheme.ui-scale); }
                                 if root.settings-advanced-visible: VerticalLayout { spacing: (6px * AppTheme.ui-scale);
                                     SettingsHeading { text: "Reset SQLite Catalog"; height: (27px * AppTheme.ui-scale); }
@@ -4623,7 +4454,7 @@ export component AppWindow inherits Window {
                                     }
                                     if root.confirm-reset-database: Rectangle { height: (76px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); background: #3d1520; border-color: AppTheme.danger; border-width: (1px * AppTheme.ui-scale);
                                         VerticalLayout { padding: (7px * AppTheme.ui-scale); spacing: (5px * AppTheme.ui-scale);
-                                            Text { text: "Remove all SQLite index, queue, coordination, cache, and history records? Schema/indexes stay; music files are unchanged."; color: AppTheme.foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (31px * AppTheme.ui-scale); }
+                                            Text { text: "Remove all local SQLite index, queue, cache, and history records? Schema/indexes stay; music files are unchanged."; color: AppTheme.foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (31px * AppTheme.ui-scale); }
                                             HorizontalLayout { height: (28px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                                                 Rectangle { horizontal-stretch: 1; background: transparent; }
                                                 NeonAction { width: (142px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); label: "RESET DATABASE"; danger: true; clicked => { root.confirm-reset-database = false; root.reset-database(); } }
@@ -4631,15 +4462,9 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                     }
-                                    SettingsHelpTip { summary: "What does Reset SQLite Database do?"; detail: "This destructive action empties SPLINED's accepted SQLite application tables while preserving the schema, indexes, and user_version. It does not delete splined.db or touch music. Use Refresh DB afterward to build a new index. Shared database locking is honored."; }
+                                    SettingsHelpTip { summary: "What does Reset SQLite Database do?"; detail: "This destructive action empties SPLINED's accepted SQLite application tables while preserving the schema, indexes, and user_version. It does not delete workspace-v4.sqlite or touch music. Use Refresh DB afterward to build a new index."; }
                                 }
                                 if root.settings-advanced-visible: VerticalLayout { spacing: (6px * AppTheme.ui-scale);
-                                    SettingsHeading { text: "Database Access"; height: (29px * AppTheme.ui-scale); }
-                                    SettingToggle { label: "Shared/Network SQLite"; value <=> root.settings-sqlite-shared; }
-                                    SettingToggle { label: "Coordinate with WebGUI PostgreSQL"; value <=> root.settings-postgres-coordination; }
-                                    RadioToggle { label: "Use extra .client-lock for shared SQLite"; checked <=> root.settings-windows-client-lock; enabled: root.settings-sqlite-shared; height: (30px * AppTheme.ui-scale); }
-                                    SettingsHelpTip { summary: "What must I check before sharing SQLite?"; detail: "Advanced: every client must point to the same database on a share with reliable cross-host locking. Shared mode uses SQLite rollback journaling and a 30-second busy timeout. The extra .client-lock is recommended only when every client participates and can acquire it; otherwise coordinate writes yourself. Read the Shared DB Guide before enabling."; }
-                                    NeonAction { label: "Shared DB Guide ↗"; clicked => root.open-about-link("shared-db"); }
                                     SettingsHeading { text: "Reset Operational Settings"; height: (29px * AppTheme.ui-scale); }
                                     SettingsHelpTip { summary: "What would Reset / Validate / Save change?"; detail: "This restores output, enhancement, source, scan, logging and history settings to safe defaults. Processing Mode becomes READ. It preserves the database, music, credentials, interface preferences and backup schedules. A timestamped config backup is made first."; }
                                     NeonAction { width: (220px * AppTheme.ui-scale); label: "Reset / Validate / Save"; danger: true; enabled: !root.running; clicked => { root.reset-settings-preview-visible = true; root.reset-settings-confirm-visible = false; root.reset-settings-confirmation-text = ""; } }
@@ -4657,7 +4482,7 @@ export component AppWindow inherits Window {
                             }
                             ScrollView { vertical-stretch: 1;
                                 VerticalLayout { spacing: (7px * AppTheme.ui-scale);
-                                    SettingsHelpTip { summary: "When can SPLINED change files?"; detail: "Read reviews without writing artwork. Write permits validated output during an explicit run. Shared/Network SQLite reads an externally managed library inventory. These settings do not start a run."; }
+                                    SettingsHelpTip { summary: "When can SPLINED change files?"; detail: "Read reviews without writing artwork. Write permits validated output during an explicit run. These settings do not start a run."; }
                                     HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                         SettingsLabel { text: "Processing Mode"; width: (208px * AppTheme.ui-scale); }
                                         ComboBox { horizontal-stretch: 1; model: ["Read", "Write"]; current-value <=> root.settings-mode; }
@@ -4764,10 +4589,9 @@ export component AppWindow inherits Window {
                     VerticalLayout { padding: 10px * AppTheme.ui-scale; spacing: 7px * AppTheme.ui-scale;
                         HorizontalLayout { height: 32px * AppTheme.ui-scale; spacing: 8px * AppTheme.ui-scale;
                             SettingsHeading { text: "Media Classification"; horizontal-stretch: 1; }
-                            if root.media-classification-conflict: NeonAction { width: 110px * AppTheme.ui-scale; height: 30px * AppTheme.ui-scale; label: "Reload Shared"; clicked => root.reload-shared-media-classification(); }
                             NeonAction { width: 170px * AppTheme.ui-scale; height: 30px * AppTheme.ui-scale; label: root.media-classification-saving ? "Saving…" : "Save Media Classification"; label-font-size: 12px * AppTheme.ui-scale * AppTheme.font-scale; enabled: !root.media-classification-saving; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
                         }
-                        Text { text: "Configure status colors, presentation conditions, rankings, banners, frames, dots, sharing, and portable settings transfer."; color: AppTheme.secondary-foreground; font-size: 12px * AppTheme.ui-scale * AppTheme.font-scale; height: self.preferred-height; wrap: word-wrap; }
+                        Text { text: "Configure status colors, presentation conditions, rankings, banners, frames, dots and local settings."; color: AppTheme.secondary-foreground; font-size: 12px * AppTheme.ui-scale * AppTheme.font-scale; height: self.preferred-height; wrap: word-wrap; }
                         classification-scroll := ScrollView { vertical-stretch: 1; content-width: self.visible-width;
                             VerticalLayout { spacing: 10px * AppTheme.ui-scale; padding-right: 6px * AppTheme.ui-scale;
                                 NeonAction {
@@ -4809,13 +4633,6 @@ export component AppWindow inherits Window {
                                                 }
                                             }
                                             VerticalLayout { horizontal-stretch: 1; vertical-stretch: 1; spacing: 3px * AppTheme.ui-scale; alignment: center;
-                                                Rectangle {
-                                                    height: 30px * AppTheme.ui-scale; border-width: AppTheme.hairline; border-color: AppTheme.cyan; border-radius: 4px * AppTheme.ui-scale;
-                                                    HorizontalLayout { spacing: 2px * AppTheme.ui-scale;
-                                                        MediaClassificationCheck { label: "Share Media Classification Settings"; checked: root.media-classification-sharing; toggled(value) => root.media-classification-sharing-changed(value); }
-                                                        Text { text: "Share Media Classification Settings"; color: AppTheme.foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; vertical-alignment: center; horizontal-stretch: 1; }
-                                                    }
-                                                }
                                                 HorizontalLayout { height: 27px * AppTheme.ui-scale; spacing: 8px * AppTheme.ui-scale;
                                                     Rectangle { width: 26px * AppTheme.ui-scale; background: root.theme-selected-color; border-radius: 3px * AppTheme.ui-scale; }
                                                     Text { text: root.theme-selected-label + "  " + root.theme-selected-hex; color: AppTheme.foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
@@ -5120,7 +4937,7 @@ export component AppWindow inherits Window {
                         HorizontalLayout { height: (32px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                             SettingsHeading { text: root.settings-section == "Sources" ? "Artwork Sources" : "Connections"; horizontal-stretch: 1; }
                             if root.settings-section == "Sources": NeonAction { width: (72px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); label: "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
-                            if root.settings-section == "Connections" && root.settings-advanced-visible: NeonAction { width: (72px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); label: "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
+                            if root.settings-section == "Connections": NeonAction { width: (root.settings-credential-dir != root.active-credential-dir ? 150px : 72px) * AppTheme.ui-scale; height: (30px * AppTheme.ui-scale); label: root.settings-credential-dir != root.active-credential-dir ? "Save & Close" : "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
                         }
                         Text { text: root.settings-section == "Sources" ? "Choose which providers search for artwork, their priority, and candidate quality rules." : "Manage provider sign-in and test connectivity separately from artwork search."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (36px * AppTheme.ui-scale); wrap: word-wrap; }
                         ScrollView { vertical-stretch: 1;
@@ -5177,40 +4994,41 @@ export component AppWindow inherits Window {
                                 if root.settings-section == "Connections": VerticalLayout { spacing: (6px * AppTheme.ui-scale);
                                 SettingsHelpTip { summary: "Does Test enable artwork search?"; detail: "No. Test checks the provider connection (Navidrome uses a live OpenSubsonic ping). Credentials are stored in separate provider JSON files. To include a connected service in candidate search, also enable it and save Artwork Sources."; }
                                 SettingsHeading { text: "Credentials Path"; height: (27px * AppTheme.ui-scale); }
-                                PathSettingField { label: "Provider Credential Directory"; value <=> root.settings-credential-dir; hint: "Provider and shared policy JSON files"; enabled: false; }
+                                PathSettingField { label: "Provider Credential Directory"; value <=> root.settings-credential-dir; hint: "Provider credentials"; edited(value) => { root.settings-section-dirty = true; } browse => root.browse-setting-directory("credentials"); }
+                    if root.settings-credential-dir != root.active-credential-dir: Text {
+                        text: "Save and close, then reopen SPLINED to load this folder’s credentials and policies. Existing files stay in place.";
+                        color: AppTheme.yellow; wrap: word-wrap;
+                    }
                                 SettingsHeading { text: "Source Provider Credentials"; height: (27px * AppTheme.ui-scale); }
                                 HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                     SettingsLabel { text: "Provider"; width: (220px * AppTheme.ui-scale); }
-                                    ComboBox { horizontal-stretch: 1; model: ["Navidrome", "Fanart.tv", "Last.fm", "Discogs", "MusicBrainz OAuth", "Album Coordination"]; current-value <=> root.credential-provider; selected(value) => root.load-credential(value); }
+                                    ComboBox { horizontal-stretch: 1; model: ["Navidrome", "Fanart.tv", "Last.fm", "Discogs", "MusicBrainz OAuth"]; current-value <=> root.credential-provider; selected(value) => root.load-credential(value); }
                                 }
                                 if root.credential-provider == "Navidrome": SettingField { label: "Server Name"; value <=> root.credential-server-name; hint: "SPLINED · shown in Navidrome logs"; }
-                                if root.credential-provider == "Navidrome" || root.credential-provider == "Album Coordination": SettingField { label: root.credential-provider == "Album Coordination" ? "PostgreSQL Server URL" : "Server URL"; value <=> root.credential-server; hint: root.credential-provider == "Album Coordination" ? "postgresql://host:5432/database" : "https://music.example"; }
-                                if root.credential-provider != "Album Coordination": HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
+                                if root.credential-provider == "Navidrome": SettingField { label: "Server URL"; value <=> root.credential-server; hint: "https://music.example"; }
+                                HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                     SettingsLabel { text: "Authentication"; width: (220px * AppTheme.ui-scale); }
                                     ComboBox { horizontal-stretch: 1; model: ["password", "api_key"]; current-value <=> root.credential-auth; }
                                 }
-                                SettingField { label: "Username"; value <=> root.credential-username; hint: root.credential-provider == "Album Coordination" ? "PostgreSQL user" : "Optional"; }
-                                if root.credential-provider != "Album Coordination": SettingField { label: "API key / Client ID"; value <=> root.credential-identifier; hint: "Optional"; }
+                                SettingField { label: "Username"; value <=> root.credential-username; hint: "Optional"; }
+                                SettingField { label: "API key / Client ID"; value <=> root.credential-identifier; hint: "Optional"; }
                                 HorizontalLayout { height: (34px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                    SettingsLabel { text: root.credential-provider == "Album Coordination" ? "PostgreSQL Password" : "Password / token"; width: (220px * AppTheme.ui-scale); }
+                                    SettingsLabel { text: "Password / token"; width: (220px * AppTheme.ui-scale); }
                                     LineEdit { text <=> root.credential-secret; input-type: InputType.password; horizontal-stretch: 1; }
                                 }
-                                if root.credential-provider == "Album Coordination": SettingsHelpTip { summary: "What does Album Coordination connect?"; detail: "Optional. Use the same PostgreSQL database as WebGUI. A successful write or embed then persists the opposing-app grayscale thumbnail and red frame across normal Windows restarts. The password stays in the protected credential directory, not Config v5 or SQLite."; }
                                 Text { text: root.credential-status; color: root.credential-status.starts-with("Connected") ? #55d790 : #f1c458; wrap: word-wrap; height: (42px * AppTheme.ui-scale); }
                                 HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (6px * AppTheme.ui-scale);
                                     Button { text: "Reload"; clicked => root.load-credential(root.credential-provider); }
                                     Button { text: "Test"; clicked => root.test-credential(root.credential-provider, root.credential-server-name, root.credential-server, root.credential-auth, root.credential-username, root.credential-identifier, root.credential-secret); }
-                                    Button { text: "Save Connection"; clicked => root.save-credential(root.credential-provider, root.credential-server-name, root.credential-server, root.credential-auth, root.credential-username, root.credential-identifier, root.credential-secret); }
+                                    Button { text: "Save Connection"; enabled: root.settings-credential-dir == root.active-credential-dir; clicked => root.save-credential(root.credential-provider, root.credential-server-name, root.credential-server, root.credential-auth, root.credential-username, root.credential-identifier, root.credential-secret); }
                                 }
                                 if root.settings-advanced-visible: VerticalLayout { spacing: (6px * AppTheme.ui-scale);
                                     SettingsHeading { text: "Artist & Album State Policy · JSON"; height: (27px * AppTheme.ui-scale); }
                                     Text { text: "Functional Artist/Album condition definitions and validated fallback delivery. Media Classification Settings own configurable colors, enabled presentation and ranks."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (38px * AppTheme.ui-scale); }
-                                    SettingsHelpTip { summary: "How is media-state-classification.json used?"; detail: "Windows uses the validated local policy or the packaged default at startup. Shared SQLite can use an editable local policy. With PostgreSQL coordination, Windows activates the authorized and validated PostgreSQL policy in memory. The default editor text comes from the packaged schema. Reference: docs/media-state-classification-policy.md"; }
                                     TextEdit { height: (300px * AppTheme.ui-scale); text <=> root.settings-media-state-policy-json; wrap: word-wrap; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; }
                                     Text { text: root.settings-media-state-policy-status; color: AppTheme.green; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; height: (18px * AppTheme.ui-scale); overflow: elide; }
                                     SettingsHeading { text: "Artist COMP Report Policy · JSON"; height: (27px * AppTheme.ui-scale); }
-                                    Text { text: "Shared matching, grouping, existing-artwork reuse, batch completion, coordination publishing, refresh, and pinned-revision rules."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (38px * AppTheme.ui-scale); }
-                                    SettingsHelpTip { summary: "How is comp-report-policy.json used?"; detail: "Every COMP batch pins one validated policy revision. Coordinated Windows starts from its local mirror, checks PostgreSQL asynchronously, and activates a newer revision only after processing is idle. Reference: docs/comp-report-policy.md"; }
+                        Text { text: "Local COMP matching, artwork reuse and batch settings"; color: AppTheme.foreground; }
                                     TextEdit { height: (300px * AppTheme.ui-scale); text <=> root.settings-comp-report-policy-json; wrap: word-wrap; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; }
                                     Text { text: root.settings-comp-report-policy-status; color: AppTheme.green; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; height: (18px * AppTheme.ui-scale); overflow: elide; }
                                 }
@@ -5262,7 +5080,7 @@ export component AppWindow inherits Window {
                 ScrollView {
                 VerticalLayout { padding: (12px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                     SettingsHeading { text: "Portable Settings (.SPL)"; height: (30px * AppTheme.ui-scale); }
-                    Text { text: "Share compatible preferences with Windows or another WebGUI including classifications. Storage paths, connections, and credentials stay local."; color: AppTheme.violet; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (44px * AppTheme.ui-scale); wrap: word-wrap; }
+                    Text { text: "Export interface and artwork preferences. Classifications, paths, connections and credentials stay local."; color: AppTheme.violet; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (44px * AppTheme.ui-scale); wrap: word-wrap; }
                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                         NeonAction { label: root.portable-settings-export-busy ? "EXPORTING SETTINGS…" : "EXPORT SETTINGS (.SPL)"; horizontal-stretch: 1; tone: "cyan"; enabled: !root.running && !root.portable-settings-export-busy; clicked => root.export-portable-settings(); }
                         NeonAction { label: "IMPORT SETTINGS (.SPL)"; horizontal-stretch: 1; tone: "purple"; enabled: !root.running; clicked => root.import-portable-settings(); }
@@ -5275,25 +5093,22 @@ export component AppWindow inherits Window {
                     Text { text: "Save Backup Preferences records the selected directories, schedules and retention limits."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (28px * AppTheme.ui-scale); wrap: word-wrap; }
                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                         SettingsLabel { text: "Backup Type"; width: (230px * AppTheme.ui-scale); }
-                        ComboBox { horizontal-stretch: 1; model: ["Backup Saved Settings", "Backup SQLite Database", "Backup .JSON Diagnostic Summaries", "Backup SQLite Database Snapshots"]; current-value <=> root.backup-selected-type; }
+                        ComboBox { horizontal-stretch: 1; model: ["Backup Saved Settings", "Backup SQLite Database", "Backup .JSON Diagnostic Summaries"]; current-value <=> root.backup-selected-type; }
                     }
                     if root.backup-selected-type == "Backup Saved Settings": PathSettingField { label: "Backup Directory"; value <=> root.settings-backup-directory; hint: "Settings Archive directory"; browse => root.browse-backup-directory("settings"); }
                     if root.backup-selected-type == "Backup SQLite Database": PathSettingField { label: "Backup Directory"; value <=> root.database-backup-directory; hint: "Restorable SQLite Database Backup directory"; browse => root.browse-backup-directory("database"); }
                     if root.backup-selected-type == "Backup .JSON Diagnostic Summaries": PathSettingField { label: "Backup Directory"; value <=> root.diagnostics-backup-directory; hint: "Diagnostic Summary directory"; browse => root.browse-backup-directory("diagnostics"); }
-                    if root.backup-selected-type == "Backup SQLite Database Snapshots": PathSettingField { label: "Backup Directory"; value <=> root.snapshot-backup-directory; hint: "Authoritative reconciliation snapshot directory"; browse => root.browse-backup-directory("snapshot"); }
                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                         SettingsLabel { text: "Schedule"; width: (230px * AppTheme.ui-scale); }
                         if root.backup-selected-type == "Backup Saved Settings": ComboBox { horizontal-stretch: 1; model: ["Off", "Daily", "Weekly", "Monthly"]; current-value <=> root.backup-schedule; }
                         if root.backup-selected-type == "Backup SQLite Database": ComboBox { horizontal-stretch: 1; model: ["Off", "Daily", "Weekly", "Monthly"]; current-value <=> root.database-backup-schedule; }
                         if root.backup-selected-type == "Backup .JSON Diagnostic Summaries": ComboBox { horizontal-stretch: 1; model: ["Off", "Daily", "Weekly", "Monthly"]; current-value <=> root.diagnostics-backup-schedule; }
-                        if root.backup-selected-type == "Backup SQLite Database Snapshots": ComboBox { horizontal-stretch: 1; model: ["Off", "Daily", "Weekly", "Monthly"]; current-value <=> root.snapshot-backup-schedule; }
                     }
                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                         SettingsLabel { text: "Max Files"; width: (230px * AppTheme.ui-scale); }
                         if root.backup-selected-type == "Backup Saved Settings": LineEdit { horizontal-stretch: 1; text <=> root.max-settings-backup-files; placeholder-text: "0 = Keep All"; }
                         if root.backup-selected-type == "Backup SQLite Database": LineEdit { horizontal-stretch: 1; text <=> root.max-database-backup-files; placeholder-text: "0 = Keep All"; }
                         if root.backup-selected-type == "Backup .JSON Diagnostic Summaries": LineEdit { horizontal-stretch: 1; text <=> root.max-diagnostic-backup-files; placeholder-text: "0 = Keep All"; }
-                        if root.backup-selected-type == "Backup SQLite Database Snapshots": LineEdit { horizontal-stretch: 1; text <=> root.max-snapshot-backup-files; placeholder-text: "0 = Keep All"; }
                     }
                     SettingsHelpTip { summary: "How do independent schedules and retention work?"; detail: "Each type owns its directory, schedule and Max Files value. Zero keeps all matching files. Retention manages only timestamped SPLINED files of that type inside that directory and never removes unrelated files."; }
                     if root.backup-selected-type == "Backup Saved Settings": VerticalLayout { spacing: (7px * AppTheme.ui-scale);
@@ -5315,51 +5130,21 @@ export component AppWindow inherits Window {
                         SettingsHelpTip { summary: "What can a Diagnostic Summary change?"; detail: "Nothing. It is a secret-safe reference artifact for review. Loading it later displays the JSON in Verbose / Run Details without restoring application state."; }
                         NeonAction { label: "Backup .JSON Diagnostic Summary"; height: (38px * AppTheme.ui-scale); emphasized: true; enabled: !root.running; clicked => root.backup-action("backup-diagnostics", root.diagnostics-backup-directory, "", false, false, false, false, true); }
                     }
-                    if root.backup-selected-type == "Backup SQLite Database Snapshots": VerticalLayout { spacing: (7px * AppTheme.ui-scale);
-                        SettingsHeading { text: "Windows catalog snapshot"; height: (28px * AppTheme.ui-scale); }
-                        Text { text: "Create a snapshot here for use in WebGUI. The Library & Files page explains how to compare it."; color: AppTheme.secondary-foreground; wrap: word-wrap; }
-                        NeonAction { label: root.snapshot-publishing ? "Creating snapshot…" : "Create snapshot"; height: (38px * AppTheme.ui-scale); emphasized: true; tone: "yellow"; enabled: !root.running && !root.operation-busy && !root.media-refresh-running && !root.snapshot-publishing; clicked => root.backup-action("create-snapshot", root.snapshot-backup-directory, "", false, false, false, false, false); }
-                        if root.snapshot-publish-message != "": Text { text: root.snapshot-publish-message; color: AppTheme.yellow; wrap: word-wrap; }
-                    }
                     Text { text: "Automatic jobs run only while SPLINED is open and idle."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (28px * AppTheme.ui-scale); }
                     Rectangle { height: (1px * AppTheme.ui-scale); background: AppTheme.border; }
                     SettingsHeading { text: "Backup Status Summary"; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (24px * AppTheme.ui-scale); }
                     Text { text: root.backup-settings-summary; color: AppTheme.yellow; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (28px * AppTheme.ui-scale); overflow: elide; }
                     Text { text: root.backup-database-summary; color: AppTheme.yellow; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (28px * AppTheme.ui-scale); overflow: elide; }
                     Text { text: root.backup-diagnostics-summary; color: AppTheme.yellow; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (28px * AppTheme.ui-scale); overflow: elide; }
-                    Text { text: root.backup-snapshot-summary; color: AppTheme.yellow; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (28px * AppTheme.ui-scale); overflow: elide; }
-
-                    Rectangle { height: (1px * AppTheme.ui-scale); background: AppTheme.border; }
-                    SettingsHeading { text: "Catalog snapshot status"; height: (32px * AppTheme.ui-scale); }
-                    HorizontalLayout { height: (26px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                        Text { text: "Current / Max Files"; color: #ECC05F; width: (230px * AppTheme.ui-scale); }
-                        Text { text: root.snapshot-current-max; color: AppTheme.yellow; }
-                    }
-                    HorizontalLayout { height: (26px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                        Text { text: "Total File Size"; color: #ECC05F; width: (230px * AppTheme.ui-scale); }
-                        Text { text: root.snapshot-total-size; color: AppTheme.yellow; }
-                    }
-                    HorizontalLayout { min-height: (34px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                        Text { text: "Latest Snapshot"; color: #ECC05F; width: (230px * AppTheme.ui-scale); }
-                        Text { text: root.snapshot-latest-status; color: AppTheme.yellow; wrap: word-wrap; horizontal-stretch: 1; }
-                    }
 
                     Rectangle { height: (1px * AppTheme.ui-scale); background: AppTheme.border; }
                     SettingsHeading { text: "Restore Windows Backups"; height: (32px * AppTheme.ui-scale); }
                     Text { text: "Restore actions are always explicit and manual. No restore is scheduled."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (28px * AppTheme.ui-scale); }
-                    HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                        SettingsLabel { text: "Restore Type"; width: (230px * AppTheme.ui-scale); }
-                        ComboBox { horizontal-stretch: 1; model: ["Restore Saved Settings", "Restore SQLite Database", "Restore SQLite Database Snapshot"]; current-value <=> root.restore-selected-type; selected(value) => { root.restore-selected-type = value; root.refresh-archived-backups(); } }
-                    }
                     if root.restore-selected-type == "Restore Saved Settings": PathSettingField { label: "Selected File"; value <=> root.settings-restore-path; hint: "Existing Windows Settings backup (.SPL)"; browse => root.browse-restore-file(); }
-                    if root.restore-selected-type == "Restore SQLite Database": PathSettingField { label: "Selected File"; value <=> root.database-restore-path; hint: "Existing restorable .sqlite database"; browse => root.browse-restore-file(); }
-                    if root.restore-selected-type == "Restore SQLite Database Snapshot": PathSettingField { label: "Selected File"; value <=> root.snapshot-restore-path; hint: "Existing authoritative .sqlite snapshot"; browse => root.browse-restore-file(); }
                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                         SettingsLabel { text: "Available Matching File"; width: (230px * AppTheme.ui-scale); }
                         ComboBox { horizontal-stretch: 1; model: root.archived-backup-files; current-value <=> root.archived-backup-selection; selected(value) => {
-                            if (root.restore-selected-type == "Restore SQLite Database") { root.database-restore-path = value; }
-                            else if (root.restore-selected-type == "Restore SQLite Database Snapshot") { root.snapshot-restore-path = value; }
-                            else { root.settings-restore-path = value; }
+                        root.settings-restore-path = value;
                         } }
                     }
                     if root.restore-selected-type == "Restore Saved Settings": VerticalLayout { spacing: (7px * AppTheme.ui-scale);
@@ -5375,13 +5160,6 @@ export component AppWindow inherits Window {
                             LineEdit { text <=> root.backup-password; input-type: InputType.password; horizontal-stretch: 1; }
                         }
                         NeonAction { label: "Restore Saved Settings"; height: (38px * AppTheme.ui-scale); emphasized: true; enabled: !root.running; clicked => root.backup-action("restore", root.settings-restore-path, root.backup-password, root.backup-settings, root.backup-credentials, false, root.backup-interface, false); }
-                    }
-                    if root.restore-selected-type == "Restore SQLite Database": VerticalLayout { spacing: (7px * AppTheme.ui-scale);
-                        if root.settings-advanced-visible: RadioToggle { label: "Restore legacy V/A / OST Artist images when present"; checked <=> root.restore-artist-images; }
-                        NeonAction { label: "Restore SQLite Database"; height: (38px * AppTheme.ui-scale); emphasized: true; enabled: !root.running; clicked => root.backup-action("restore", root.database-restore-path, "", false, false, true, false, false); }
-                    }
-                    if root.restore-selected-type == "Restore SQLite Database Snapshot": VerticalLayout { spacing: (7px * AppTheme.ui-scale);
-                        NeonAction { label: "Restore SQLite Database Snapshot"; height: (38px * AppTheme.ui-scale); emphasized: true; enabled: !root.running; clicked => root.backup-action("restore-snapshot", root.snapshot-restore-path, "", false, false, true, false, false); }
                     }
                     SettingsHelpTip { summary: "Which Settings file should I choose?"; detail: "Use Import Settings for a portable .SPL from either client. Use Restore Full Settings for a Windows backup archive."; }
                 }
@@ -5581,7 +5359,7 @@ export component AppWindow inherits Window {
         Rectangle { width: min((720px * AppTheme.ui-scale), root.width - (48px * AppTheme.ui-scale)); height: (200px * AppTheme.ui-scale); x: (root.width - self.width) / 2; y: (root.height - self.height) / 2; border-radius: (10px * AppTheme.ui-scale); background: AppTheme.panel-background; border-color: AppTheme.cyan; border-width: (2px * AppTheme.ui-scale);
             VerticalLayout { padding: (18px * AppTheme.ui-scale); spacing: (12px * AppTheme.ui-scale);
                 Heading { text: "Export Portable Settings (.SPL)?"; color: AppTheme.cyan; height: (32px * AppTheme.ui-scale); }
-                Text { text: "Setup saved this installation’s configuration. Export a .SPL to use these preferences in Windows or WebGUI."; color: AppTheme.foreground; wrap: word-wrap; height: (62px * AppTheme.ui-scale); }
+                Text { text: "Setup saved this installation’s configuration. Export a .SPL to reuse your portable preferences."; color: AppTheme.foreground; wrap: word-wrap; height: (62px * AppTheme.ui-scale); }
                 HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (10px * AppTheme.ui-scale);
                     NeonAction { width: (120px * AppTheme.ui-scale); label: "Later"; clicked => { root.backup-prompt-dismissed = true; root.backup-first-run-prompt-visible = false; } }
                     Rectangle { horizontal-stretch: 1; background: transparent; }
@@ -5591,21 +5369,6 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.import-client-lock-prompt-visible: Rectangle {
-        x: (0px * AppTheme.ui-scale); y: (0px * AppTheme.ui-scale); width: root.width; height: root.height; background: #bf10080c;
-        TouchArea { }
-        Rectangle { width: min((630px * AppTheme.ui-scale), root.width - (48px * AppTheme.ui-scale)); height: (220px * AppTheme.ui-scale); x: (root.width - self.width) / 2; y: (root.height - self.height) / 2; border-radius: (10px * AppTheme.ui-scale); background: AppTheme.panel-background; border-color: AppTheme.cyan; border-width: (2px * AppTheme.ui-scale);
-            VerticalLayout { padding: (18px * AppTheme.ui-scale); spacing: (12px * AppTheme.ui-scale);
-                Heading { text: "Extra Shared-Database Lock?"; color: AppTheme.cyan; height: (32px * AppTheme.ui-scale); }
-                Text { text: "This .spl archive has the optional Windows .client-lock disabled. Enable it for this installation? SQLite's own locks and busy timeout remain active either way. If the extra lock cannot be acquired, SPLINED will continue without it and show a warning."; color: AppTheme.foreground; wrap: word-wrap; vertical-stretch: 1; }
-                HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (10px * AppTheme.ui-scale);
-                    Rectangle { horizontal-stretch: 1; background: transparent; }
-                    NeonAction { width: (120px * AppTheme.ui-scale); label: "No"; clicked => root.choose-import-client-lock(false); }
-                    NeonAction { width: (120px * AppTheme.ui-scale); label: "Yes"; tone: "active"; clicked => root.choose-import-client-lock(true); }
-                }
-            }
-        }
-    }
 
     if root.restore-password-prompt-visible && !root.backup-reset-visible: Rectangle {
         x: (0px * AppTheme.ui-scale); y: (0px * AppTheme.ui-scale); width: root.width; height: root.height; background: #bf10080c;
@@ -5679,7 +5442,7 @@ export component AppWindow inherits Window {
             VerticalLayout { padding: (20px * AppTheme.ui-scale); spacing: (12px * AppTheme.ui-scale);
                 Heading { text: root.reset-settings-confirm-visible ? "RED CONFIRMATION · Reset Config v5" : "Preview · Reset Config v5"; color: AppTheme.danger; font-size: (24px * AppTheme.ui-scale) * AppTheme.font-scale; height: (36px * AppTheme.ui-scale); horizontal-alignment: center; }
                 Text { text: "WILL RESET: output and embedding rules; enhancement defaults; artwork sources, order and policies; scan/runtime mode (to READ); log/history retention; optional AISPLINED settings."; color: AppTheme.foreground; font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (86px * AppTheme.ui-scale); }
-                Text { text: "WILL PRESERVE: music library and ignored folders; database, cache, log and credential paths; SQLite shared mode; splined.db, all music and artwork files, provider credential files; interface theme/layout/status bar and backup schedules."; color: AppTheme.green; font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (100px * AppTheme.ui-scale); }
+                Text { text: "WILL PRESERVE: music library and ignored folders; database, cache, log and credential paths; workspace-v4.sqlite, all music and artwork files, provider credential files; interface theme/layout/status bar and backup schedules."; color: AppTheme.green; font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (100px * AppTheme.ui-scale); }
                 Text { text: "A timestamped copy of config.toml will be saved before the reset."; color: AppTheme.yellow; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; height: (30px * AppTheme.ui-scale); }
                 if root.reset-settings-confirm-visible: HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                     Label { text: "Type RESET"; width: (130px * AppTheme.ui-scale); }

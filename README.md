@@ -13,7 +13,9 @@
 > The [WebGUI source](build/WEBGui/) uses `v4_common` and an independent PostgreSQL database.
 > Keep existing v3 deployments, databases and `v2_common` separate. See the
 > [WebGUI setup notes](docs/webgui-docker-deployment.md) before switching images.
-> Windows remains on its existing release line.
+> [Windows from PR #520](https://github.com/scottia/S-P-L-I-N-E-D/pull/520)
+> uses its own SQLite database. Its connected library import reads
+> `navidrome.jsonl`. WebGUI imports directly from the Navidrome API.
 
 ## 🎨 What is S:P:L:I:N:E:D?
 

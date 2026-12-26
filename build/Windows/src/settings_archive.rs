@@ -3,7 +3,7 @@
 use base64::Engine;
 use ring::{aead, pbkdf2, rand};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
@@ -12,37 +12,26 @@ use std::path::{Path, PathBuf};
 
 use crate::backup::RestoredBackup;
 use crate::config::Config;
-use crate::credential_store::{PROVIDERS, credential_path, load_album_coordination_database_url};
-use crate::{comp_report_policy, media_classification_settings, media_state_policy};
+use crate::credential_store::{PROVIDERS, credential_path};
+use crate::{comp_report_policy, media_state_policy};
 
-const FORMAT: &str = "SPLINED-SETTINGS-BACKUP/1";
+const FORMAT: &str = "SPLINED-WINDOWS-V4-BACKUP/1";
 const MAX_ARCHIVE: usize = 8 * 1024 * 1024;
 const MAX_ENTRY: usize = 1024 * 1024;
 const LOCAL_MEDIA: &str = "local/media-state-classification.json";
 const LOCAL_COMP: &str = "local/comp-report-policy.json";
-const POSTGRES_MEDIA: &str = "postgres/media-state-classification.json";
-const POSTGRES_COMP: &str = "postgres/comp-report-policy.json";
-const POSTGRES_SETTINGS: &str = "postgres/media-classification-settings.json";
 const CONTRACTS: &[(&str, &str)] = &[
     (
         "contracts/media-state-classification.json",
-        include_str!("../../../schema/media-state-classification.json"),
+        include_str!("../defaults/media-state-classification.json"),
     ),
     (
         "contracts/comp-report-policy.json",
-        include_str!("../../../schema/comp-report-policy.json"),
+        include_str!("../defaults/comp-report-policy.json"),
     ),
     (
         "contracts/media-classification-settings.json",
-        include_str!("../../../schema/media-classification-settings.json"),
-    ),
-    (
-        "contracts/lifecycle-policy.json",
-        include_str!("../../../schema/lifecycle-policy.json"),
-    ),
-    (
-        "contracts/settings-ui.json",
-        include_str!("../../../schema/settings-ui.json"),
+        include_str!("../defaults/media-classification-settings.json"),
     ),
     (
         "contracts/storage-paths.json",
@@ -334,90 +323,6 @@ fn client_files(config: &Config) -> Result<BTreeMap<String, PathBuf>, String> {
     Ok(targets)
 }
 
-fn read_postgres(config: &Config, files: &mut BTreeMap<String, String>) -> Result<(), String> {
-    if !config.scan.postgres_coordination {
-        return Ok(());
-    }
-    let unavailable =
-        "PostgreSQL policy revisions are unavailable. Settings backup was not created.";
-    let url = load_album_coordination_database_url(config)
-        .map_err(|_| unavailable)?
-        .ok_or(unavailable)?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| unavailable)?;
-    let (media, comp, shared) = runtime
-        .block_on(async {
-            tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                let pool = crate::override_coordination::connect_pool(&url).await?;
-                let mut transaction = pool.begin().await.map_err(|_| unavailable)?;
-                sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                    .execute(&mut *transaction)
-                    .await
-                    .map_err(|_| unavailable)?;
-                // Archive the complete row JSON. Runtime readers project just the fields
-                // consumed by Windows and may omit reference fields from these policies.
-                let (media, media_revision, comp, comp_revision): (String, i64, String, i64) =
-                    sqlx::query_as(
-                        "SELECT media.policy::text, media.revision, comp.policy::text, comp.revision \
-                         FROM media_state_classification_policy media CROSS JOIN comp_report_policy comp \
-                         WHERE media.singleton AND comp.singleton",
-                    )
-                    .fetch_one(&mut *transaction)
-                    .await
-                    .map_err(|_| unavailable)?;
-                media_state_policy::validate_policy(&media)?;
-                comp_report_policy::validate_policy(&comp)?;
-                let shared = if config.media_classification.sharing_enabled {
-                    let (settings, revision): (String, i64) = sqlx::query_as(
-                        "SELECT settings::text, revision FROM media_classification_settings WHERE singleton",
-                    )
-                    .fetch_one(&mut *transaction)
-                    .await
-                    .map_err(|_| unavailable)?;
-                    let validated: media_classification_settings::MediaClassificationSettings =
-                        serde_json::from_str(&settings).map_err(|_| unavailable)?;
-                    validated.validate_portable()?;
-                    if !validated.sharing_enabled {
-                        return Err(unavailable.into());
-                    }
-                    Some((json_object(&settings)?, revision))
-                } else {
-                    None
-                };
-                transaction.commit().await.map_err(|_| unavailable)?;
-                Ok::<_, String>(((media, media_revision), (comp, comp_revision), shared))
-            })
-            .await
-        })
-        .map_err(|_| unavailable)?
-        .map_err(|_| unavailable)?;
-    files.insert(
-        POSTGRES_MEDIA.into(),
-        json!({
-            "policy": json_object(&media.0)?, "revision": media.1
-        })
-        .to_string(),
-    );
-    files.insert(
-        POSTGRES_COMP.into(),
-        json!({
-            "policy": json_object(&comp.0)?, "revision": comp.1
-        })
-        .to_string(),
-    );
-    if let Some((settings, revision)) = shared {
-        files.insert(
-            POSTGRES_SETTINGS.into(),
-            json!({
-                "settings": settings, "revision": revision
-            })
-            .to_string(),
-        );
-    }
-    Ok(())
-}
 
 pub fn export(path: &Path, config: &Config, password: &str) -> Result<PathBuf, String> {
     let layout = crate::portable::app_layout()?;
@@ -458,7 +363,6 @@ fn export_at(
     for (name, text) in CONTRACTS {
         files.insert((*name).into(), (*text).into());
     }
-    read_postgres(config, &mut files)?;
     let archive = seal(files, password)?;
     crate::safe_write::replace_text_file(path, &archive, "Settings backup", |text| {
         unseal(text, password).map(|_| ())
@@ -536,24 +440,14 @@ fn restore_at(
         if name == "config.toml" || name == "ui.toml" {
             continue;
         }
-        let value = json_object(data)?;
+        json_object(data)?;
         if name == LOCAL_MEDIA {
             media_state_policy::validate_policy(data)?;
         } else if name == LOCAL_COMP {
             comp_report_policy::validate_policy(data)?;
         }
-        // PostgreSQL records and bundled contracts are references in Windows recovery.
         if let Some(path) = targets.get(name) {
             writes.push((path.clone(), data.clone()));
-        } else if name == POSTGRES_MEDIA {
-            media_state_policy::validate_policy(&value["policy"].to_string())?;
-        } else if name == POSTGRES_COMP {
-            comp_report_policy::validate_policy(&value["policy"].to_string())?;
-        } else if name == POSTGRES_SETTINGS {
-            let settings: media_classification_settings::MediaClassificationSettings =
-                serde_json::from_value(value["settings"].clone())
-                    .map_err(|_| "Settings backup contains invalid shared Media Classification.")?;
-            settings.validate_portable()?;
         } else if !CONTRACTS.iter().any(|(contract, _)| name == contract) {
             return Err("Settings backup contains an unrecognized entry.".into());
         }
@@ -574,17 +468,16 @@ mod tests {
     #[test]
     fn full_backup_restores_windows_settings_and_credentials_at_receiving_root() {
         let fixture = tempfile::tempdir().unwrap();
-        let old = crate::storage::Storage::new(fixture.path().join("old/v2_common")).unwrap();
-        let new = crate::storage::Storage::new(fixture.path().join("new/v2_common")).unwrap();
+        let old = crate::storage::Storage::new(fixture.path().join("old/v4_common")).unwrap();
+        let new = crate::storage::Storage::new(fixture.path().join("new/v4_common")).unwrap();
         let music = fixture.path().join("music");
         fs::create_dir(&music).unwrap();
         let mut config = Config::default();
         config.library.music_library = music.display().to_string();
-        config.scan.sqlite_shared = true;
         config.apply_storage(&old);
         let directory = old.root().join("_config/windows");
         fs::create_dir_all(&directory).unwrap();
-        let config_file = directory.join("config.toml");
+        let config_file = directory.join("workspace.toml");
         fs::write(&config_file, toml::to_string(&config).unwrap()).unwrap();
         let interface = directory.join("ui.toml");
         let ui = "appearance = \"Chalk\"\nartist_filter = \"Fixture Artist\"\n";
@@ -621,7 +514,7 @@ mod tests {
                 .all(|(name, _)| contents.files.contains_key(*name))
         );
 
-        let new_config = new.root().join("_config/windows/config.toml");
+        let new_config = new.root().join("_config/windows/workspace.toml");
         let new_ui = new.root().join("_config/windows/ui.toml");
         let restore = |archive: &str, password: &str| {
             restore_at(
@@ -640,7 +533,6 @@ mod tests {
         assert!(!new_ui.exists());
         let restored = restore(&archive, "fixture password").unwrap();
         assert!(restored.interface_restored);
-        assert!(restored.config.scan.sqlite_shared);
         assert_eq!(Path::new(&restored.config.storage_root), new.root());
         assert_eq!(fs::read_to_string(&new_ui).unwrap(), ui);
         let restored_paths = client_files(&restored.config).unwrap();
