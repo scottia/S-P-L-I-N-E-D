@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SPLINED WebGUI Help</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <main class="guide-document">
+    <p><a href="/">Return to SPLINED</a></p>
+    <h1>SPLINED WebGUI Help</h1>
+    <nav aria-label="In this guide">
+      <ul>
+        <li><a href="#first-run">First run and index refresh</a></li>
+        <li><a href="#artist-art">Artist Art and UNKNOWN biography</a></li>
+        <li><a href="#album-review">Album review and Embedding Center</a></li>
+        <li><a href="#comp-report">COMP Report</a></li>
+        <li><a href="#settings-recovery">Settings and recovery</a></li>
+      </ul>
+    </nav>
+
+    <section aria-labelledby="first-run">
+      <h2 id="first-run">First run and index refresh</h2>
+      <p>Use the <a href="https://github.com/scottia/S-P-L-I-N-E-D/blob/main/docs/webgui-docker-deployment.md" target="_blank" rel="external noopener noreferrer">Docker deployment guide</a>
+        to set up WebGUI and PostgreSQL. Sign in with the WebGUI administrator.
+        In <strong>Set Up WebGUI</strong>, select the server’s Music Library and optionally
+        choose a portable Settings file from Windows or WebGUI.
+        <strong>Save Setup</strong> creates <code>_config/webgui/config.toml</code>.
+        In <strong>Library &amp; Files → Catalog Maintenance</strong>, run <strong>Full Refresh Library Index</strong>
+        to publish the first catalog.
+        The incremental action applies detected additions, changes and removals.
+        Begin in Read mode, then enable Write when you are ready to save artwork.</p>
+    </section>
+
+    <section aria-labelledby="artist-art">
+      <h2 id="artist-art">Artist Art and UNKNOWN biography</h2>
+      <p>Artist Overview groups locally identified aliases and credited appearances while
+        retaining each Album and Track identity. In <strong>Artist Art Enhancements</strong>,
+        choose <strong>UNKNOWN</strong> to stage the bundled portrait and banner.
+        Use <strong>WRITE Artist Art</strong> to save the selected components.</p>
+      <p>For an existing biography, <strong>REVIEW BIOGRAPHY</strong> keeps it and returns
+        to the Overview. <strong>REPLACE BIOGRAPHY</strong> preserves the original and
+        displays the generated biography. <strong>Cancel</strong> dismisses the choice.
+        A generated biography can link to a related Artist within SPLINED.
+        <strong>Refresh Artist Info</strong> restores a preserved biography or obtains
+        valid provider text. It keeps the generated biography if neither is available
+        and leaves the saved portrait and banner alone.</p>
+    </section>
+
+    <section aria-labelledby="album-review">
+      <h2 id="album-review">Album review and Embedding Center</h2>
+      <p>Choose an Artist and select eligible identified Albums before using
+        <strong>LAUNCH</strong> to begin batch review. For one Album, open its overview
+        and use <strong>LAUNCH</strong> or direct <strong>MusicBrainz</strong> release review.
+        After checking the selected art, use <strong>WRITE Cover</strong> to save the
+        cover or <strong>EMBED Batch</strong> to stage a prepared thumbnail. Staging
+        leaves the Artist review available so you can continue to the next Album.</p>
+      <p>Open <strong>Album Track Embedding</strong> to start staged jobs. Queue cards show
+        current progress and recorded errors. Use <strong>Review</strong> on one job
+        and <strong>Refresh diagnostics</strong> to check its preview separately from
+        the prepared artwork. Start, Retry and execution still validate the prepared
+        artwork. Use the queue controls to pause, resume, retry or remove affected work.
+        <strong>STOP PROCESS</strong> stops the active Album review or COMP operation.
+        The queue reports completion after verified artwork readback.</p>
+    </section>
+
+    <section aria-labelledby="comp-report">
+      <h2 id="comp-report">COMP Report</h2>
+      <p>Artist COMP Report scopes the list to that Artist’s matching Tracks.
+        The Fallback Album report displays the indexed Tracks for that Album.
+        Choose a Track to review its own embedded artwork or MusicBrainz results.
+        <strong>EMBED Comp</strong> writes the prepared thumbnail to the selected
+        Track. <strong>REPAIR COMP</strong> repairs eligible mismatched thumbnails.
+        <strong>SWAP COMP</strong> previews an eligible presentation transfer and
+        <strong>SAVE COMP</strong> commits it against the verified write. The transfer
+        keeps the original writer, artwork digest and media.</p>
+    </section>
+
+    <section aria-labelledby="settings-recovery">
+      <h2 id="settings-recovery">Settings and recovery</h2>
+      <p>Media Classification controls the display conditions, colors and ranks on this installation. The library index and verified artwork determine completion. Back up your PostgreSQL database, staged artwork, artist images and music separately.</p>
+    </section>
+  </main>
+</body>
+</html>

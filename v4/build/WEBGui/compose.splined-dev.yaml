@@ -1,0 +1,69 @@
+# Run with --profile media after initial setup and docker load.
+services:
+  splined-dev-v4:
+    image: dev-splined-v4:candidate
+    pull_policy: never
+    container_name: splined-dev-v4
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+    profiles: ["media", "all"]
+    networks: [default, splined-v4-db]
+    user: "${SPLINED_UID:-1000}:${SPLINED_GID:-1000}"
+    depends_on:
+      splined-dev-postgres:
+        condition: service_healthy
+    ports:
+      - "${SPLINEDEV4_PORT:-9757}:8080"
+    volumes:
+      - type: bind
+        source: ${MEDIADIR3:?Set MEDIADIR3}
+        target: /music
+        bind: {create_host_path: false}
+      - ${DOWNLOADSDIR:?Set DOWNLOADSDIR}/0_backups/splined/v4_common/_cache:/splined/v4_common/_cache:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v4_common/_config/webgui:/splined/v4_common/_config/webgui:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v4_common/_credentials/webgui:/splined/v4_common/_credentials/webgui:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v4_common/_backups/config/webgui:/splined/v4_common/_backups/config/webgui:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v4_common/_logs/postgres:/splined/v4_common/_logs/postgres:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v4_common/_logs/history/postgres:/splined/v4_common/_logs/history/postgres:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v4_common/_backups/db_backups/postgres:/splined/v4_common/_backups/db_backups/postgres:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v4_common/_shared:/splined/v4_common/_shared:rw
+    tmpfs:
+      - /tmp
+    environment:
+      TZ: ${TZ:-UTC}
+      SPLINED_WEB_TOKEN: ${SPLINED_WEB_TOKEN:?Set the administrator setup token}
+      SPLINED_STORAGE_ROOT: /splined/v4_common
+      SPLINED_PG_HOST: splined-dev-postgres
+      SPLINED_PG_PORT: "5432"
+    # DOCKER-LABELS-PLACEHOLDER
+
+  splined-dev-postgres:
+    image: postgres:16
+    profiles: ["media", "all"]
+    restart: "no"
+    networks: [splined-v4-db]
+    entrypoint: ["bash", "/init/postgres.sh"]
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - type: bind
+        source: ${DOWNLOADSDIR:?Set DOWNLOADSDIR}/0_backups/splined/v4_common/_db/postgres/data
+        target: /var/lib/postgresql/data
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${DOWNLOADSDIR}/0_backups/splined/v4_common/_credentials/webgui/postgres.secret
+        target: /run/postgres.secret
+        read_only: true
+        bind: {create_host_path: false}
+      - ${DOWNLOADSDIR}/scripts/splined/_splined_dev/build/WEBGui/postgres.sh:/init/postgres.sh:ro
+      - ${DOWNLOADSDIR}/scripts/splined/_splined_dev/build/WEBGui/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "splined_v4", "-d", "splined_v4"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+networks:
+  splined-v4-db:
+    internal: true

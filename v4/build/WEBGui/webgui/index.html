@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SPLINED · Artwork</title>
+<link rel="stylesheet" href="/local-review.css">
+<header><a href="/">Workspace</a><strong>S:P:L:I:N:E:D</strong><button id="refresh">Refresh library</button></header>
+<main>
+<section>
+<h1>Tracks and local matches</h1>
+<form id="search"><input id="query" placeholder="Artist, track or album" aria-label="Search library"><button>Search</button></form>
+<div id="tracks"></div>
+<footer><button id="prev">Previous</button><span id="page"></span><button id="next">Next</button></footer>
+</section>
+<aside>
+<h2>Front artwork</h2>
+<figure><img id="art" hidden alt="Selected front artwork"></figure>
+<p id="selection">Select a track to preview its picture.</p>
+<button id="embed" disabled>Embed selected picture</button>
+<p id="status" role="status"></p>
+</aside>
+</main>
+<script src="/local-review.js"></script>
+</html>

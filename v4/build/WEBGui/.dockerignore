@@ -1,0 +1,9 @@
+**
+!Dockerfile
+!requirements.txt
+!webgui/
+!webgui/**
+**/__pycache__/
+**/*.pyc
+**/*.secret
+**/v4_common/
