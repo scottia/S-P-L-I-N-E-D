@@ -194,23 +194,18 @@ pub struct UiPreferences {
     pub settings_backup_directory: String,
     pub database_backup_directory: String,
     pub diagnostics_backup_directory: String,
-    pub snapshot_backup_directory: String,
     pub settings_restore_path: String,
-    pub database_restore_path: String,
-    pub snapshot_restore_path: String,
     /// Zero keeps every matching file. Limits apply only to SPLINED's own
     /// timestamped backups in the selected backup directory.
     pub max_settings_backup_files: String,
     pub max_database_backup_files: String,
     pub max_diagnostic_backup_files: String,
-    pub max_snapshot_backup_files: String,
     pub backup_prompt_dismissed: bool,
     /// Settings/credentials/interface `.spl` schedule. The original field name
     /// is retained so existing portable UI preferences migrate without loss.
     pub backup_schedule: String,
     pub database_backup_schedule: String,
     pub diagnostics_backup_schedule: String,
-    pub snapshot_backup_schedule: String,
     pub backup_mode: String,
     pub backup_settings: bool,
     pub backup_credentials: bool,
@@ -225,7 +220,6 @@ pub struct UiPreferences {
     pub album_filter: String,
     /// Local Navidrome lookup hints keyed by the album-tagged Artist name.
     pub artist_lookup_overrides: Vec<ArtistLookupOverride>,
-    pub compilation_report_swaps: CompReportSwaps,
     pub candidate_included_sources: Vec<String>,
     pub candidate_included_types: Vec<String>,
     pub candidate_included_policies: Vec<String>,
@@ -305,19 +299,14 @@ impl Default for UiPreferences {
             settings_backup_directory: String::new(),
             database_backup_directory: String::new(),
             diagnostics_backup_directory: String::new(),
-            snapshot_backup_directory: String::new(),
             settings_restore_path: String::new(),
-            database_restore_path: String::new(),
-            snapshot_restore_path: String::new(),
             max_settings_backup_files: "5".to_string(),
             max_database_backup_files: "5".to_string(),
             max_diagnostic_backup_files: "5".to_string(),
-            max_snapshot_backup_files: "5".to_string(),
             backup_prompt_dismissed: false,
             backup_schedule: "Off".to_string(),
             database_backup_schedule: "Off".to_string(),
             diagnostics_backup_schedule: "Off".to_string(),
-            snapshot_backup_schedule: "Off".to_string(),
             backup_mode: "Backup".to_string(),
             backup_settings: true,
             backup_credentials: true,
@@ -329,7 +318,6 @@ impl Default for UiPreferences {
             artist_filter: String::new(),
             album_filter: String::new(),
             artist_lookup_overrides: Vec::new(),
-            compilation_report_swaps: BTreeMap::new(),
             candidate_included_sources: Vec::new(),
             candidate_included_types: Vec::new(),
             candidate_included_policies: Vec::new(),
@@ -449,21 +437,9 @@ impl UiPreferences {
                     self.settings_restore_path = legacy_restore;
                 }
                 self.restore_selected_type = "Restore Saved Settings".to_string();
-            } else if extension.eq_ignore_ascii_case("sqlite")
-                || extension.eq_ignore_ascii_case("db")
-            {
-                if self.database_restore_path.trim().is_empty() {
-                    self.database_restore_path = legacy_restore;
-                }
-                self.restore_selected_type = "Restore SQLite Database".to_string();
             }
         }
 
-        if self.max_snapshot_backup_files.trim().is_empty() {
-            self.max_snapshot_backup_files = "5".to_string();
-        }
-        self.snapshot_backup_schedule =
-            normalize_saved_schedule(&self.snapshot_backup_schedule).to_string();
         self.backup_preferences_revision = CURRENT_BACKUP_PREFERENCES_REVISION;
         true
     }
@@ -826,7 +802,7 @@ pub fn save_config_text(text: &str) -> Result<Config, String> {
 }
 
 pub fn save_config_text_at_root(text: &str, root: &Path) -> Result<Config, String> {
-    let path = default_configuration_directory(root).join("config.toml");
+    let path = default_configuration_directory(root).join("workspace.toml");
     save_config_text_at_path(text, root, &path)
 }
 
@@ -901,7 +877,7 @@ pub fn save_config(config: &Config) -> Result<Config, String> {
 }
 
 pub fn save_config_at_root(config: &Config, root: &Path) -> Result<Config, String> {
-    let path = default_configuration_directory(root).join("config.toml");
+    let path = default_configuration_directory(root).join("workspace.toml");
     save_config_at_path(config, root, &path)
 }
 
@@ -948,7 +924,7 @@ pub fn save_config_in_directory(
 
 pub fn save_setup_config(config: &Config, storage: &crate::storage::Storage) -> Result<Config, String> {
     crate::portable::validate_setup_storage_root(storage)?;
-    let path = storage.path("config_windows").join("config.toml");
+    let path = storage.path("config_windows").join("workspace.toml");
     save_config_at_path(config, &state_root()?, &path)
 }
 
@@ -988,7 +964,7 @@ fn save_config_in_directory_at(
         .unwrap_or_else(|_| current.config_dir.clone());
     let same_physical_directory = current_directory == canonical_destination;
 
-    let destination_config = destination.join("config.toml");
+    let destination_config = destination.join("workspace.toml");
     let destination_ui = destination.join("ui.toml");
     save_config_at_path(config, root, &destination_config)?;
 
@@ -1176,7 +1152,6 @@ fn load_ui_preferences_at_path(path: &Path) -> Result<UiPreferences, String> {
     preferences.settings_backup_directory.clear();
     preferences.database_backup_directory.clear();
     preferences.diagnostics_backup_directory.clear();
-    preferences.snapshot_backup_directory.clear();
     Ok(preferences)
 }
 
@@ -1205,7 +1180,7 @@ fn save_ui_preferences_at_path(path: &Path, preferences: &UiPreferences) -> Resu
         .map_err(|error| format!("Unable to serialize SPLINED interface settings: {error}"))?;
     let table = saved.as_table_mut().ok_or("Invalid SPLINED interface settings table")?;
     for key in ["backup_directory", "settings_backup_directory", "database_backup_directory",
-                "diagnostics_backup_directory", "snapshot_backup_directory"] {
+                "diagnostics_backup_directory"] {
         table.remove(key);
     }
     let body = toml::to_string_pretty(&saved)
@@ -1237,17 +1212,15 @@ mod tests {
     #[test]
     fn setup_saves_selected_root_without_touching_legacy_or_existing_ui() {
         let fixture = TempDir::new().unwrap();
-        let selected = crate::storage::Storage::new(fixture.path().join("v2_common")).unwrap();
+        let selected = crate::storage::Storage::new(fixture.path().join("v4_common")).unwrap();
         let old = fixture.path().join("_common");
         std::fs::create_dir_all(&old).unwrap();
-        let old_file = old.join("config.toml");
+        let old_file = old.join("workspace.toml");
         std::fs::write(&old_file, "legacy owner file").unwrap();
         let mut config = test_config(fixture.path());
         config.scan.cache_dir = old.display().to_string();
-        config.scan.sqlite_shared = true;
         let saved = save_setup_config(&config, &selected).unwrap();
         assert_eq!(saved.storage().unwrap(), selected);
-        assert!(saved.scan.sqlite_shared);
         assert_eq!(Path::new(&saved.scan.cache_dir), selected.path("sqlite"));
         let target = selected.path("config_windows");
         save_setup_interface(&selected, None).unwrap();
@@ -1256,7 +1229,61 @@ mod tests {
         save_setup_interface(&selected, None).unwrap();
         assert_eq!(std::fs::read_to_string(path).unwrap(), "display_scale_percent = 110\n");
         assert_eq!(std::fs::read_to_string(old_file).unwrap(), "legacy owner file");
-        assert!(!selected.path("queue_sqlite").exists());
+        assert!(!selected.path("sqlite").join(crate::media_database::DB_NAME).exists());
+    }
+
+    #[test]
+    fn shared_root_keeps_sqlite_and_working_directories_at_the_selected_locations() {
+        use crate::portable::display_path;
+        let launcher = TempDir::new().unwrap();
+        let share = TempDir::new().unwrap();
+        let storage = crate::storage::Storage::new(share.path().join("v4_common")).unwrap();
+        let local = launcher.path().join("v4_common/_db/sqlite");
+        let credentials = launcher.path().join("Provider files");
+        let scratch = launcher.path().join("Scratch");
+        // Store music outside the mock launcher so it resolves identically for
+        // the workspace and for a second process opening Local Matches.
+        let mut config = test_config(share.path());
+        config.windows_directories.database = display_path(&local);
+        config.windows_directories.credentials = display_path(&credentials);
+        config.windows_directories.temporary_cache = display_path(&scratch);
+        config.windows_directories.logs = display_path(&launcher.path().join("Run logs"));
+        config.apply_storage(&storage);
+
+        let file = storage.path("config_windows").join("workspace.toml");
+        save_config_at_path(&config, launcher.path(), &file).unwrap();
+        let loaded = load_config_at_path(&file, launcher.path()).unwrap();
+        let runtime = loaded.storage().unwrap();
+        assert_eq!(loaded.windows_directories, config.windows_directories);
+        assert_eq!(Path::new(&loaded.scan.cache_dir), local);
+        assert_eq!(runtime.path("artist_art"), storage.path("artist_art"));
+        assert_eq!(runtime.path("active_thumbs"), storage.path("active_thumbs"));
+        assert_eq!(runtime.path("artist_search"), scratch.join("artist_search"));
+        assert_eq!(runtime.path("sqlite_run"), launcher.path().join("Run logs/run"));
+        assert_eq!(Path::new(&loaded.musicbrainz.token_file), credentials.join("musicbrainz.json"));
+        assert_eq!(Path::new(&loaded.fanarttv.credential_file), credentials.join("fanarttv.json"));
+        assert_eq!(Path::new(&loaded.lastfm.credential_file), credentials.join("lastfm.json"));
+        assert!(scratch.is_dir() && credentials.is_dir());
+        std::fs::write(credentials.join("navidrome.json"), "{}").unwrap();
+        assert_eq!(runtime.thumbnail_cache(), storage.path("navidrome"));
+
+        crate::media_database::media_snapshot_for_setup(&loaded).unwrap();
+        assert!(local.join("workspace-v4.sqlite").is_file());
+        let queue = crate::embed_queue::local_queue_path(&loaded).unwrap();
+        assert_eq!(queue, local.join("workspace-v4.sqlite"));
+        let _lock = crate::embed_queue::lock_worker(&queue).unwrap();
+        assert!(crate::embed_queue::list(&queue).unwrap().is_empty());
+        assert!(queue.is_file());
+        let review = crate::review_storage::Storage::new(storage.root()).unwrap().with_workspace().unwrap();
+        let setup = crate::library::Setup::load(&review).unwrap();
+        assert_eq!(setup.music, share.path().join("music"));
+        let db = crate::library::open(&review, &setup).unwrap();
+        let db_path: String = db.query_row("SELECT file FROM pragma_database_list WHERE name='main'", [], |r| r.get(0)).unwrap();
+        assert_eq!(Path::new(&db_path), queue);
+        assert_eq!(std::fs::read_dir(&local).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "sqlite")).count(), 1);
+        assert!(!storage.path("sqlite").exists());
+        assert!(!storage.path("credentials_windows").exists());
+        assert!(!storage.path("tmp").exists());
     }
 
     fn test_config(root: &Path) -> Config {
@@ -1288,19 +1315,6 @@ mod tests {
         assert!(crate::config::parse_config("config_version = 999").is_err());
     }
 
-    #[test]
-    fn local_sqlite_accepts_postgres_coordination_in_saved_settings() {
-        let root = TempDir::new().unwrap();
-        let mut config = test_config(root.path());
-        config.scan.postgres_coordination = true;
-        let saved = save_config_at_root(&config, root.path()).unwrap();
-        assert!(!saved.scan.sqlite_shared);
-        assert!(saved.scan.postgres_coordination);
-        validate_operational_config(&saved).unwrap();
-        let reloaded = crate::config::load_config_at_root(root.path()).unwrap();
-        assert!(!reloaded.scan.sqlite_shared);
-        assert!(reloaded.scan.postgres_coordination);
-    }
 
     #[test]
     fn clean_root_stays_empty_until_explicit_save() {
@@ -1334,7 +1348,7 @@ mod tests {
 
         let saved = save_config_at_root(&config, root.path()).unwrap();
 
-        assert!(root.path().join("config.toml").is_file());
+        assert!(root.path().join("workspace.toml").is_file());
         assert!(Path::new(&saved.scan.cache_dir).is_dir());
         assert!(Path::new(&saved.scan.temporary_cache_dir).is_dir());
         assert!(Path::new(&saved.scan.log_dir).is_dir());
@@ -1360,7 +1374,7 @@ mod tests {
 
         let saved = save_config_in_directory_at(&config, &root, &current, &destination).unwrap();
 
-        assert!(destination.join("config.toml").is_file());
+        assert!(destination.join("workspace.toml").is_file());
         assert!(destination.join("ui.toml").is_file());
         assert!(
             !root
@@ -1375,7 +1389,7 @@ mod tests {
             configuration_directory_for_root(&root).unwrap(),
             destination
         );
-        let body = std::fs::read_to_string(destination.join("config.toml")).unwrap();
+        let body = std::fs::read_to_string(destination.join("workspace.toml")).unwrap();
         let parsed: Config = toml::from_str(&body).unwrap();
         assert_eq!(parsed.configuration_path, destination.to_string_lossy());
         assert_eq!(saved.library.music_library, config.library.music_library);
@@ -1401,7 +1415,7 @@ mod tests {
         assert!(!current.ui_file.exists());
         save_config_in_directory_at(&config, &root, &current, &root).unwrap();
 
-        assert!(root.join("config.toml").is_file());
+        assert!(root.join("workspace.toml").is_file());
         assert!(root.join("ui.toml").is_file());
         assert!(!credentials.join("media-state-classification.json").exists());
         assert_eq!(
@@ -1607,44 +1621,32 @@ max_diagnostic_backup_files = '0'
             CURRENT_BACKUP_PREFERENCES_REVISION
         );
         assert_eq!(restored.backup_selected_type, "Backup SQLite Database");
-        assert_eq!(restored.restore_selected_type, "Restore SQLite Database");
+        assert_eq!(restored.restore_selected_type, "Restore Saved Settings");
         assert_eq!(restored.settings_backup_directory, r"E:\legacy-backups");
         assert_eq!(restored.database_backup_directory, r"E:\legacy-backups");
         assert_eq!(restored.diagnostics_backup_directory, r"E:\legacy-backups");
-        assert!(restored.snapshot_backup_directory.is_empty());
-        assert_eq!(
-            restored.database_restore_path,
-            r"E:\legacy-backups\splined-database.sqlite"
-        );
         assert_eq!(restored.backup_schedule, "Daily");
         assert_eq!(restored.database_backup_schedule, "Weekly");
         assert_eq!(restored.diagnostics_backup_schedule, "Monthly");
-        assert_eq!(restored.snapshot_backup_schedule, "Off");
         assert_eq!(restored.max_settings_backup_files, "9");
         assert_eq!(restored.max_database_backup_files, "7");
         assert_eq!(restored.max_diagnostic_backup_files, "0");
-        assert_eq!(restored.max_snapshot_backup_files, "5");
         assert!(!restored.migrate_backup_preferences());
     }
 
     #[test]
-    fn four_independent_backup_preferences_round_trip() {
+    fn three_independent_backup_preferences_round_trip() {
         let preferences = UiPreferences {
             settings_backup_directory: r"E:\state\settings".to_string(),
             database_backup_directory: r"E:\state\sqlite".to_string(),
             diagnostics_backup_directory: r"E:\state\diagnostics".to_string(),
-            snapshot_backup_directory: r"E:\state\snapshots".to_string(),
             backup_schedule: "Daily".to_string(),
             database_backup_schedule: "Weekly".to_string(),
             diagnostics_backup_schedule: "Monthly".to_string(),
-            snapshot_backup_schedule: "Off".to_string(),
             max_settings_backup_files: "1".to_string(),
             max_database_backup_files: "2".to_string(),
             max_diagnostic_backup_files: "3".to_string(),
-            max_snapshot_backup_files: "4".to_string(),
             settings_restore_path: r"E:\state\settings\one.spl".to_string(),
-            database_restore_path: r"E:\state\sqlite\one.sqlite".to_string(),
-            snapshot_restore_path: r"E:\state\snapshots\one.sqlite".to_string(),
             ..UiPreferences::default()
         };
         let serialized = toml::to_string(&preferences).unwrap();

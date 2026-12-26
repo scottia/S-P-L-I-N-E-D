@@ -18,7 +18,6 @@ import secrets
 import re
 import shutil
 import signal
-import sqlite3
 import sys
 import tempfile
 import threading
@@ -45,9 +44,8 @@ from interaction.picker_index import (
     should_ignore as picker_should_ignore,
 )
 from interaction.result_filters import order_musicbrainz_results, musicbrainz_title_match
-from splined_db_audit import connect_sqlite
 
-USER_AGENT = "SPLINED/3.0.55 (https://github.com/scottia/S-P-L-I-N-E-D)"
+USER_AGENT = "SPLINED/3.0.56 (https://github.com/scottia/S-P-L-I-N-E-D)"
 MB_BASE = "https://musicbrainz.org/ws/2"
 MB_AUTHORIZE_URL = "https://musicbrainz.org/oauth2/authorize"
 MB_OAUTH_ENDPOINT = "https://musicbrainz.org/oauth2/token"
@@ -125,6 +123,7 @@ class Track:
     recording_mbid: str | None
     compilation: str | None
     artist_mbid: str | None = None
+    isrc: str | None = None
 
 
 @dataclass
@@ -522,30 +521,12 @@ SOURCE_HISTORY_CACHE_KEY = "source-selection-stats"
 
 
 def source_history_path(cache_dir: Path) -> Path:
-    return Path(cache_dir) / "splined.db"
+    return Path(cache_dir) / "workspace"
 
 
 def _load_cache_state(database: Path, key: str) -> dict[str, Any] | None:
-    if not database.exists():
-        return None
-    try:
-        connection = connect_sqlite(database, timeout=30.0)
-        row = connection.execute(
-            "SELECT payload_json FROM cache_entries WHERE cache_key=?",
-            (key,),
-        ).fetchone()
-    except sqlite3.Error:
-        return None
-    finally:
-        if "connection" in locals():
-            connection.close()
-    if row is None:
-        return None
-    try:
-        value = json.loads(str(row[0]))
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return None
-    return value if isinstance(value, dict) else None
+    raise RuntimeError("WebGUI runtime required for cache reads")
+
 
 
 def _save_cache_state(
@@ -554,32 +535,7 @@ def _save_cache_state(
     cache_type: str,
     value: dict[str, Any],
 ) -> None:
-    if not database.exists():
-        raise SplinedError(f"SPLINED database is missing: {database}")
-    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    body = json.dumps(value, sort_keys=True, separators=(",", ":"))
-    try:
-        connection = connect_sqlite(database, timeout=30.0)
-        with connection:
-            connection.execute(
-                "INSERT INTO cache_entries"
-                "(cache_key, cache_type, album_key, payload_json, "
-                "splined_version, created_at, updated_at) "
-                "VALUES(?, ?, NULL, ?, ?, ?, ?) "
-                "ON CONFLICT(cache_key) DO UPDATE SET "
-                "cache_type=excluded.cache_type, "
-                "payload_json=excluded.payload_json, "
-                "splined_version=excluded.splined_version, "
-                "updated_at=excluded.updated_at",
-                (key, cache_type, body, display_version(), now, now),
-            )
-    except sqlite3.Error as exc:
-        raise SplinedError(
-            f"Unable to persist SPLINED SQLite runtime state: {exc}"
-        ) from exc
-    finally:
-        if "connection" in locals():
-            connection.close()
+    raise RuntimeError("WebGUI runtime required for cache writes")
 
 
 def empty_source_history() -> dict[str, Any]:
@@ -691,7 +647,7 @@ SCAN_COMPLETION_CACHE_KEY = "album-completion-state"
 
 
 def scan_completion_history_path(cache_dir: Path) -> Path:
-    return Path(cache_dir) / "splined.db"
+    return Path(cache_dir) / "workspace"
 
 
 def empty_scan_completion_history() -> dict[str, Any]:
@@ -1240,12 +1196,14 @@ def musicbrainz_recording_ufid(tags: Any) -> str | None:
 
 def read_track(path: Path) -> Track:
     suffix = path.suffix.lower()
+    isrc = None
     title = artist = album = album_artist = album_mbid = recording_mbid = compilation = artist_mbid = None
     try:
         if suffix == ".mp3":
             tags = ID3(path)
             title = first(tags.get("TIT2")); artist = all_values(tags.get("TPE1")); album = first(tags.get("TALB")); album_artist = all_values(tags.get("TPE2"))
             compilation = first(tags.get("TCMP"))
+            isrc = all_values(tags.get("TSRC"))
             for f in tags.getall("TXXX"):
                 desc = (getattr(f, "desc", "") or "").strip().lower()
                 val = first(getattr(f, "text", None))
@@ -1257,10 +1215,12 @@ def read_track(path: Path) -> Track:
                 recording_mbid = musicbrainz_recording_ufid(tags)
         elif suffix == ".flac":
             f = FLAC(path)
+            isrc = all_values(f.get("isrc"))
             title = first(f.get("title")); artist = all_values(f.get("artist")); album = first(f.get("album")); album_artist = all_values(f.get("albumartist"))
             album_mbid = first(f.get("musicbrainz_albumid")); recording_mbid = first(f.get("musicbrainz_trackid")); artist_mbid = all_values(f.get("musicbrainz_artistid")); compilation = first(f.get("compilation"))
         elif suffix in {".m4a", ".mp4"}:
             tags = MP4(path).tags or {}
+            isrc = all_values(tags.get("----:com.apple.iTunes:ISRC"))
             title = first(tags.get("\xa9nam")); artist = all_values(tags.get("\xa9ART")); album = first(tags.get("\xa9alb")); album_artist = all_values(tags.get("aART"))
             album_mbid = first(tags.get("----:com.apple.iTunes:MusicBrainz Album Id")); recording_mbid = first(tags.get("----:com.apple.iTunes:MusicBrainz Track Id"))
             artist_mbid = all_values(tags.get("----:com.apple.iTunes:MusicBrainz Artist Id"))
@@ -1269,6 +1229,7 @@ def read_track(path: Path) -> Track:
             f = MutagenFile(path, easy=True)
             tags = getattr(f, "tags", None) if f is not None else None
             if tags:
+                isrc = all_values(tags.get("isrc"))
                 title = first(tags.get("title")); artist = all_values(tags.get("artist")); album = first(tags.get("album")); album_artist = all_values(tags.get("albumartist"))
                 album_mbid = first(tags.get("musicbrainz_albumid")); recording_mbid = first(tags.get("musicbrainz_trackid")); artist_mbid = all_values(tags.get("musicbrainz_artistid")); compilation = first(tags.get("compilation"))
     except Exception as exc:
@@ -1277,7 +1238,7 @@ def read_track(path: Path) -> Track:
         raise SplinedError(f"SPLINED scan requires TITLE in actual file tags: {path}")
     if not artist:
         raise SplinedError(f"SPLINED scan requires ARTIST in actual file tags: {path}")
-    return Track(path, title, artist, album, album_artist, album_mbid, recording_mbid, compilation, artist_mbid)
+    return Track(path, title, artist, album, album_artist, album_mbid, recording_mbid, compilation, artist_mbid, isrc)
 
 
 def read_album_tracks(album: AlbumDir) -> list[Track]:
@@ -1932,15 +1893,6 @@ def init_debug_log(config_file: Path, cfg: dict[str, Any]) -> Path | None:
         "========================================\n"
     )
     _RUNTIME_LOG_HANDLE.flush()
-    if bool(section(cfg, "logging").get("database_audit", False)):
-        from splined_db_audit import configure as configure_db_audit
-
-        configure_db_audit(
-            log_dir,
-            runtime_cache_dir(config_file, cfg) / "splined.db",
-            shared=bool(section(cfg, "scan").get("sqlite_shared", False)),
-            retention_days=retention_days,
-        )
     # Native library failures bypass Python exception
     # handling. Record their thread stacks in the same per-run log once, only
     # on a fatal interpreter signal; routine debug output remains compact.
@@ -5317,7 +5269,7 @@ def resolve_scan_root(
 
 
 APP_NAME = "SPLINED"
-VERSION = "3.0.55"
+VERSION = "4.0.0-dev"
 CONFIG_VERSION = 5
 DEFAULT_ARTIST_SEPARATOR_REGEX = r"(?i)(?: / | feat\. | feat | ft\. | ft |; )"
 DEFAULT_ARTIST_SEPARATOR_PROFILE = "Navidrome default"

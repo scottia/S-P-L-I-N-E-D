@@ -950,7 +950,7 @@ mod tests {
         for path in [&nested_artist, &nested_musicbrainz, &other_session] {
             fs::write(path, b"candidate").unwrap();
         }
-        fs::write(root.path().join("splined.db"), b"database").unwrap();
+        fs::write(root.path().join("workspace-v4.sqlite"), b"database").unwrap();
         fs::create_dir(root.path().join("samples")).unwrap();
 
         cleanup_run_cache_files(root.path());
@@ -976,7 +976,7 @@ mod tests {
         assert!(!nested_artist.exists());
         assert!(!nested_musicbrainz.exists());
         assert!(other_session.exists());
-        assert!(root.path().join("splined.db").exists());
+        assert!(root.path().join("workspace-v4.sqlite").exists());
         assert!(root.path().join("samples").is_dir());
     }
 
@@ -1000,7 +1000,7 @@ mod tests {
         let old_banner = navidrome.join("banner-v2-old.png");
         let recent_candidate = candidates.join("splined-candidate-recent.png");
         let old_musicbrainz = musicbrainz.join("splined-candidate-old-release.jpg");
-        let database = cache.join("splined.db");
+        let database = cache.join("workspace-v4.sqlite");
         for path in [
             &old_candidate,
             &old_banner,

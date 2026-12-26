@@ -17,7 +17,7 @@ from splined_artist_art import (
     compose_package, local_candidates, prepare_banner, prepare_portrait,
     saved_package, write_image,
 )
-from splined_db_audit import connect_sqlite
+from catalog_access import connect_catalog
 
 
 @dataclass
@@ -59,10 +59,7 @@ class ArtistWorkspace:
         cls, artist: str, database: Path, managed_directory: Path,
         cache_dir: Path, *, writable: bool,
     ) -> "ArtistWorkspace":
-        if not database.is_file():
-            raise FileNotFoundError(f"SPLINED index is missing: {database}")
-        with closing(connect_sqlite(database)) as connection:
-            connection.execute("PRAGMA query_only=ON")
+        with closing(connect_catalog(database)) as connection:
             albums = artist_albums_from_db(connection, artist)
         targets = artist_targets(albums, artist, managed_directory)
         if not targets:

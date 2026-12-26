@@ -22,13 +22,15 @@ pub mod gui_events;
 pub mod history;
 pub mod index_batch_policy;
 pub mod inspect;
-pub mod lifecycle_policy;
+
 pub mod local_artwork;
 pub mod media_classification_settings;
 pub mod media_database;
 pub mod media_state_policy;
 pub mod musicbrainz;
-pub mod override_coordination;
+pub mod library;
+pub mod navidrome_library;
+pub mod review_storage;
 pub mod pipeline;
 pub mod portable;
 pub mod range;

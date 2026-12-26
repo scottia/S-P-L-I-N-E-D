@@ -1,4 +1,4 @@
-//! Portable presentation data. Catalog membership and biography edits remain in their databases.
+//! Local artist presentation cache. Catalog membership and biography edits remain in their databases.
 
 use crate::storage::{Storage, artist_art_name_key, sha256_hex};
 use serde::{Deserialize, Serialize};
@@ -32,7 +32,7 @@ mod tests {
     #[test]
     fn preserves_verified_data_on_failed_and_superseded_attempts() {
         let root = tempfile::tempdir().unwrap();
-        let storage = Storage::new(root.path()).unwrap();
+        let storage = Storage::new(root.path().join("v4_common")).unwrap();
         let store = Store::new(storage, "Straße");
         let key = provider_key("https://navidrome.invalid/");
         let revision = store.begin(&key, false).unwrap();
@@ -66,9 +66,31 @@ mod tests {
     }
 
     #[test]
+    fn external_portraits_round_trip_using_the_portable_artwork_reference() {
+        let fixture = tempfile::tempdir().unwrap();
+        let art = fixture.path().join("External images");
+        fs::create_dir(&art).unwrap();
+        let portrait = art.join("portrait.png");
+        image::RgbaImage::new(2, 2).save(&portrait).unwrap();
+        let storage = Storage::new(fixture.path().join("v4_common")).unwrap()
+            .with_directories(&crate::config::WindowsDirectories {
+                artist_art: art.display().to_string(),
+                ..Default::default()
+            });
+        let music = fixture.path().join("Music");
+        let reference = portable_reference(&portrait, &music, &storage).unwrap();
+        assert_eq!(reference, "storage/_shared/art/artist_art/portrait.png");
+        assert_eq!(resolve_picture(&reference, &music, &storage).unwrap(), portrait);
+        let store = Store::new(storage, "Artist");
+        assert_eq!(store.reference(&portrait), "_shared/art/artist_art/portrait.png");
+        assert_eq!(store.artwork(&store.reference(&portrait)).unwrap(), portrait);
+        assert!(store.artwork("_shared/art/artist_art/../outside.png").is_none());
+    }
+
+    #[test]
     fn windows_and_webgui_open_and_extend_the_same_portable_profile() {
         let root = tempfile::tempdir().unwrap();
-        let storage = Storage::new(root.path()).unwrap();
+        let storage = Storage::new(root.path().join("v4_common")).unwrap();
         let store = Store::new(storage.clone(), "Straße");
         let key = provider_key("https://navidrome.invalid/");
         let image_root = storage.path("navidrome");
@@ -197,7 +219,7 @@ store.finish(key, lease, overview(biography="WebGUI provider biography", biograp
             assert_eq!(fs::read(portrait).unwrap(), contents);
         }
         assert_eq!(
-            fs::read_dir(storage.path("default_thumb_cache"))
+            fs::read_dir(storage.path("cache").join("windows/artist-overview"))
                 .unwrap()
                 .count(),
             1
@@ -207,7 +229,7 @@ store.finish(key, lease, overview(biography="WebGUI provider biography", biograp
     #[test]
     fn card_publication_preserves_old_readers_and_rejects_stale_writers() {
         let root = tempfile::tempdir().unwrap();
-        let store = Store::new(Storage::new(root.path()).unwrap(), "Artist");
+        let store = Store::new(Storage::new(root.path().join("v4_common")).unwrap(), "Artist");
         store.save_local(5, Overview { biography: "Verified".into(), ..Overview::default() });
         let original = fs::read(&store.path).unwrap();
         let claim = store.path.with_extension("json.pending");
@@ -405,7 +427,10 @@ fn reference_parts(reference: &str) -> Option<(&str, &str)> {
 }
 
 pub fn portable_reference(path: &Path, music: &Path, storage: &Storage) -> Option<String> {
-    for (prefix, root) in [("music", music), ("storage", storage.root())] {
+    for (prefix, root) in [
+        ("music", music),
+        ("storage/_shared/art/artist_art", storage.path("artist_art").as_path()),
+    ] {
         if let Ok(relative) = path.strip_prefix(root) {
             let value = format!("{prefix}/{}", relative.to_str()?.replace('\\', "/"));
             if reference_parts(&value).is_some() {
@@ -421,7 +446,10 @@ pub fn resolve_picture(reference: &str, music: &Path, storage: &Storage) -> Opti
     let (root, path) = if kind == "music" {
         (music.to_path_buf(), music.join(suffix))
     } else {
-        (storage.path("artist_art"), storage.root().join(suffix))
+        let root = storage.path("artist_art");
+        let relative = Path::new(suffix).strip_prefix(crate::storage::paths().get("artist_art")?).ok()?;
+        let path = root.join(relative);
+        (root, path)
     };
     if !matches!(path.extension()?.to_str()?.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp") {
         return None;
@@ -514,7 +542,7 @@ impl Store {
     pub fn new(storage: Storage, artist: &str) -> Self {
         let identity = artist_art_name_key(artist);
         let path = storage
-            .path("default_thumb_cache")
+            .path("cache").join("windows/artist-overview")
             .join(format!("artist-{identity}-overview.json"));
         Self {
             storage,
@@ -734,31 +762,32 @@ impl Store {
     }
 
     pub fn reference(&self, path: &Path) -> String {
-        let Ok(relative) = path.strip_prefix(self.storage.root()) else {
+        let Some(parent) = path.parent() else { return String::new() };
+        let Some(purpose) = Self::ARTWORK_FOLDERS.iter().find(|key| self.storage.path(key) == parent) else {
             return String::new();
         };
-        let name = relative.to_string_lossy().replace('\\', "/");
-        self.artwork(&name).map_or_else(String::new, |_| name)
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            return String::new();
+        };
+        let reference = format!("{}/{name}", crate::storage::paths()[*purpose]);
+        self.artwork(&reference).map_or_else(String::new, |_| reference)
     }
+
+    const ARTWORK_FOLDERS: [&str; 5] = [
+        "artist_art", "navidrome", "default_thumb_cache", "active_thumbs", "inactive_thumbs",
+    ];
 
     pub fn artwork(&self, reference: &str) -> Option<PathBuf> {
         let (parent, name) = reference.rsplit_once('/')?;
-        let allowed = [
-            "artist_art",
-            "navidrome",
-            "default_thumb_cache",
-            "active_thumbs",
-            "inactive_thumbs",
-        ];
-        if !allowed
-            .iter()
-            .any(|purpose| crate::storage::paths()[*purpose] == parent)
+        let purpose = Self::ARTWORK_FOLDERS.iter().find(|key| crate::storage::paths()[**key] == parent)?;
+        if name == "." || name == ".."
             || name.is_empty()
             || name.contains(['\\', ':', '\0'])
         {
             return None;
         }
-        let path = self.storage.root().join(reference);
+        let root = self.storage.path(purpose);
+        let path = root.join(name);
         if !matches!(
             path.extension()?.to_str()?.to_ascii_lowercase().as_str(),
             "png" | "jpg" | "jpeg" | "webp"
@@ -766,7 +795,7 @@ impl Store {
         {
             return None;
         }
-        let root = self.storage.root().canonicalize().ok()?;
+        let root = root.canonicalize().ok()?;
         path.canonicalize().ok()?.starts_with(root).then_some(path)
     }
 }

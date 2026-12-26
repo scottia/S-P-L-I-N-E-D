@@ -1,9 +1,4 @@
-"""Shared Artist and Album name-color classification policy.
-
-The policy is usable by a PostgreSQL-only WebGUI, a SQLite-only Windows
-installation, or both clients together. Cross-client coordination contributes
-opposing-writer evidence; it is not required to classify local catalog state.
-"""
+"""WebGUI classification from local evidence."""
 
 from __future__ import annotations
 from webgui import source_root
@@ -21,79 +16,17 @@ import tomllib
 from typing import Iterable
 
 
-POLICY_ENV = "SPLINED_MEDIA_STATE_POLICY"
-DEFAULT_POLICY = source_root() / "schema" / "media-state-classification.json"
-POLICY_FILENAME = "media-state-classification.json"
+from .media_rules import MEDIA_RULES
 CURRENT_POLICY_ID = "splined-media-state-v2"
-LEGACY_POLICY_IDS = {"splined-media-state-v1"}
-
-# SHA-256 over the compact JSON array of presentation fields below from the
-# released v2 predecessor (674828c3ed). A later compatible revision can add
-# a reviewed predecessor digest. Unrecognized and partially customized text
-# stays intact, including metadata from a newer release.
-_PREDECESSOR_PRESENTATION_DIGESTS = frozenset({
-    "0bac6bf8871db47cabac9a27ffbd4cebef3c4231ad920d36d3cbe03e5d909bcb",
-})
 _DATABASE_POLICY: dict | None = None
 _DATABASE_POLICY_LOCK = threading.RLock()
-
-
-def _configured_policy_path() -> Path | None:
-    config_value = os.environ.get("SPLINED_CONFIG", "").strip()
-    if not config_value:
-        return None
-    config_file = Path(config_value)
-    try:
-        config = tomllib.loads(config_file.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
-        return None
-    configured = str(config.get("credentials", {}).get("credential_dir", "")).strip()
-    if not configured:
-        return None
-    directory = Path(configured)
-    if not directory.is_absolute():
-        directory = config_file.parent / directory
-    return directory / POLICY_FILENAME
-
-
-def _candidate_paths() -> tuple[Path, ...]:
-    configured = os.environ.get(POLICY_ENV, "").strip()
-    values = []
-    if configured:
-        values.append(Path(configured))
-    configured_path = _configured_policy_path()
-    if configured_path is not None:
-        values.append(configured_path)
-    values.append(DEFAULT_POLICY)
-    return tuple(dict.fromkeys(values))
-
-
-def _upgrade_media_state_policy(value: dict) -> dict:
-    """Read the previous presentation format without changing saved palettes or settings."""
-    legacy_id = str(value.get("policy_id", "")) in LEGACY_POLICY_IDS
-    album = value.get("album")
-    old_presentation = (
-        isinstance(album, dict) and "card_frames" not in album
-        and "override_presentation" in value and value.get("policy_id") == CURRENT_POLICY_ID
-    )
-    if not legacy_id and not old_presentation:
-        return value
-    current = json.loads(DEFAULT_POLICY.read_text(encoding="utf-8"))
-    upgraded = json.loads(json.dumps(value))
-    upgraded["policy_id"] = CURRENT_POLICY_ID
-    upgraded["artist"] = current["artist"]
-    upgraded["album"] = current["album"]
-    upgraded.pop("override_presentation", None)
-    statuses = upgraded.get("ui_status_colors")
-    if isinstance(statuses, dict):
-        statuses.pop("unprocessed", None)
-    return upgraded
 
 
 def validate_media_state_policy(value: object) -> dict:
     if not isinstance(value, dict):
         raise ValueError("Media-state policy must be a JSON object")
-    value = _upgrade_media_state_policy(value)
+    if set(value) != set(MEDIA_RULES):
+        raise ValueError("Unknown or missing media settings")
     if int(value.get("schema_version", 0)) != 1:
         raise ValueError("unsupported schema_version")
     if value.get("policy_id") != CURRENT_POLICY_ID:
@@ -116,10 +49,9 @@ def validate_media_state_policy(value: object) -> dict:
             "albums_remaining",
             "missing_artist_art",
             "embedding_issues",
-            "all_albums_complete_or_overridden",
+            "all_albums_complete",
         },
         "album": {
-            "opposing_override",
             "incomplete_tracks",
             "missing_art",
             "embedding_issues",
@@ -149,7 +81,7 @@ def validate_media_state_policy(value: object) -> dict:
     states = monitor.get("states") if isinstance(monitor, dict) else None
     if not isinstance(backends, dict) or not all(
         isinstance(backends.get(name), str) and backends[name].strip()
-        for name in ("current", "sqlite", "postgres")
+        for name in ("current", "postgres")
     ):
         raise ValueError("database_monitor backends are required")
     poll_seconds = monitor.get("poll_seconds")
@@ -173,7 +105,6 @@ def validate_media_state_policy(value: object) -> dict:
         if not isinstance(dot, dict) or not dot.get("condition") or not dot.get("label") or dot.get("color") not in colors:
             raise ValueError("album contains an invalid status dot")
     required_dot_conditions = {
-        "opposing_override",
         "incomplete_tracks",
         "missing_art",
         "embedding_issues",
@@ -184,13 +115,11 @@ def validate_media_state_policy(value: object) -> dict:
     dot_conditions = [dot["condition"] for dot in dots]
     if len(dot_conditions) != len(set(dot_conditions)) or set(dot_conditions) != required_dot_conditions:
         raise ValueError("Album status-dot functional condition inventory is invalid")
-    # The blue dot is auxiliary. Accept absent legacy metadata so an older
-    # PostgreSQL/local mirror does not fail startup solely on that omission.
     animated_dot = next(dot for dot in dots if dot["condition"] == "animated_webp")
     if animated_dot.get("auxiliary", True) is not True:
         raise ValueError("animated cover.webp must be an auxiliary Album dot")
     frames = value["album"].get("card_frames")
-    if "override_presentation" in value or not isinstance(frames, list) or not frames:
+    if not isinstance(frames, list) or not frames:
         raise ValueError("functional Album card-frame rules are required")
     frame_conditions: set[str] = set()
     for frame in frames:
@@ -212,10 +141,8 @@ def validate_media_state_policy(value: object) -> dict:
 
 def media_state_policy_editor_text(value: dict) -> str:
     """Show the packaged source verbatim when the active definition is the default."""
-    source = DEFAULT_POLICY.read_text(encoding="utf-8")
+    source = json.dumps(MEDIA_RULES, indent=2)
     canonical = json.loads(source)
-    # Windows serializes the default false flag for ordinary (non-auxiliary)
-    # dots. Keep significance and array order for all other fields.
     comparable = deepcopy(value)
     for dot, default in zip(comparable["album"]["status_dots"], canonical["album"]["status_dots"]):
         if "auxiliary" not in default and dot.get("auxiliary") is False:
@@ -223,69 +150,6 @@ def media_state_policy_editor_text(value: dict) -> str:
     if comparable == canonical:
         return source
     return json.dumps(value, indent=2, ensure_ascii=False) + "\n"
-
-
-def editable_policy_path() -> Path:
-    configured = os.environ.get(POLICY_ENV, "").strip()
-    if configured:
-        return Path(configured)
-    configured_path = _configured_policy_path()
-    if configured_path is None:
-        raise RuntimeError("Provider Credential Directory is unavailable for the media-state policy")
-    return configured_path
-
-
-def _artist_completion_rule(policy: dict) -> dict:
-    return next(
-        rule for rule in policy["artist"]["ranked_states"]
-        if rule["condition"] == "all_albums_complete_or_overridden"
-    )
-
-
-def _reconcile_persisted_media_state_policy(value: object) -> dict:
-    """Validate, then reconcile recognized same-schema presentation metadata."""
-    policy = validate_media_state_policy(value)
-    presentation = (
-        policy["artist"].get("description"),
-        policy["album"].get("description"),
-        _artist_completion_rule(policy)["label"],
-    )
-    if not all(isinstance(text, str) for text in presentation):
-        return policy
-    encoded = json.dumps(presentation, separators=(",", ":")).encode("utf-8")
-    digest = sha256(encoded).hexdigest()
-    if digest not in _PREDECESSOR_PRESENTATION_DIGESTS:
-        return policy
-
-    canonical = validate_media_state_policy(
-        json.loads(DEFAULT_POLICY.read_text(encoding="utf-8"))
-    )
-    reconciled = deepcopy(policy)
-    for scope in ("artist", "album"):
-        reconciled[scope]["description"] = canonical[scope]["description"]
-    _artist_completion_rule(reconciled)["label"] = _artist_completion_rule(canonical)["label"]
-    return validate_media_state_policy(reconciled)
-
-
-def save_media_state_policy(value: object) -> dict:
-    policy = validate_media_state_policy(value)
-    target = editable_policy_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(
-        prefix=".media-state-classification-", suffix=".json", dir=target.parent
-    )
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as output:
-            json.dump(policy, output, indent=2)
-            output.write("\n")
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(temporary, target)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-    media_state_policy.cache_clear()
-    return media_state_policy()
 
 
 def activate_media_state_policy(value: object) -> dict:
@@ -302,8 +166,6 @@ def database_media_state_policy(database, *, seed_if_missing: bool = True) -> di
     """Load the PostgreSQL authority and persist any recognized normalization."""
     with closing(database.connect()) as db, db:
         db.raw.execute("SELECT pg_advisory_xact_lock(741520214)")
-        # Windows writes this row without the WebGUI advisory lock. Keep the
-        # row locked between reading the predecessor and persisting its update.
         row = db.raw.execute(
             "SELECT policy,revision,updated_at,updated_by "
             "FROM media_state_classification_policy WHERE singleton=TRUE FOR UPDATE"
@@ -318,16 +180,6 @@ def database_media_state_policy(database, *, seed_if_missing: bool = True) -> di
                 "RETURNING policy,revision,updated_at,updated_by",
                 (json.dumps(seed),),
             ).fetchone()
-        else:
-            upgraded = _reconcile_persisted_media_state_policy(row["policy"])
-            if upgraded != row["policy"]:
-                row = db.raw.execute(
-                    "UPDATE media_state_classification_policy SET "
-                    "policy=%s::jsonb,revision=revision+1,updated_at=now(),"
-                    "updated_by='webgui-policy-v2' WHERE singleton=TRUE "
-                    "RETURNING policy,revision,updated_at,updated_by",
-                    (json.dumps(upgraded),),
-                ).fetchone()
     policy = activate_media_state_policy(row["policy"])
     return {
         "policy": policy,
@@ -392,14 +244,8 @@ def media_state_policy() -> dict:
 
 
 def _file_media_state_policy() -> dict:
-    errors = []
-    for path in _candidate_paths():
-        try:
-            value = json.loads(path.read_text(encoding="utf-8"))
-            return validate_media_state_policy(value)
-        except (OSError, ValueError, TypeError) as error:
-            errors.append(f"{path}: {error}")
-    raise RuntimeError("Unable to load media-state classification policy: " + "; ".join(errors))
+    return validate_media_state_policy(MEDIA_RULES)
+
 
 
 def classify_media_state(scope: str, conditions: Iterable[str]) -> dict[str, str]:

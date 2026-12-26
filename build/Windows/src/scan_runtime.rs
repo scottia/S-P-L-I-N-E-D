@@ -2940,13 +2940,18 @@ async fn run_compilation_album(
 
         let (recording_mbid, artist_mbids) = resolved_track_authority(config, track);
         let search_artist = focused_track_artist(&track.artist);
-        let local_albums = review_local_compilation_artworks(
-            config, recording_mbid.as_deref().unwrap_or(""), &artist_mbids,
-            &album.path, &search_artist, &track.title, local_album_tracks,
-        ).unwrap_or_else(|error| {
+        let recording = recording_mbid.as_deref().unwrap_or("");
+        let (local_albums, matched_by_song) = match crate::navidrome_library::connected(config) {
+            Ok(Some(_)) => crate::navidrome_library::review_covers(config, &track.path, recording, Some(track)),
+            Ok(None) => review_local_compilation_artworks(
+                config, recording, &artist_mbids, &album.path, &search_artist,
+                &track.title, local_album_tracks,
+            ).map(|rows| (rows, false)),
+            Err(error) => Err(error.to_string()),
+        }.unwrap_or_else(|error| {
             gui_events::emit(json!({"event": "compilation_lookup_warning",
                 "track_path": track.path, "message": format!("Artist Album lookup unavailable: {error}")}));
-            Vec::new()
+            (Vec::new(), false)
         });
         let mut existing_sources = local_albums.into_iter().filter_map(|source| {
             if source.curated_compilation {
@@ -2965,14 +2970,21 @@ async fn run_compilation_album(
             };
             Some((source.track_path, image, kind))
         }).collect::<Vec<CompilationExistingSource>>();
-        existing_sources.sort_by_key(|(_, _, kind)| *kind == "embedded-track");
-        let local_album_found = existing_sources.first().is_some_and(|(_, _, kind)| kind.starts_with("artist-album-cover"));
+        // Connected sources already rank exact albums and verified fronts
+        // before alternate versions. Keep that order when rendering choices.
+        if !matched_by_song {
+            existing_sources.sort_by_key(|(_, _, kind)| *kind == "embedded-track");
+        }
+        let local_match_found = !existing_sources.is_empty();
+        let related_only = only_related_covers(matched_by_song, &existing_sources);
         if let Some(path) = &embedded_artwork_path
             && distinct_compilation_artwork(path, album_cover_path.as_deref())
         {
             existing_sources.push((track.path.clone(), path.clone(), "embedded-track"));
         }
-        let embedded_existing = match recording_mbid.as_deref() {
+        // A complete Navidrome lookup already checked verified COMP fronts.
+        // Do not add a second set of matches using a less specific recording lookup.
+        let embedded_existing = match recording_mbid.as_deref().filter(|_| !matched_by_song) {
             Some(recording) => match find_existing_compilation_artworks(
                 config,
                 recording,
@@ -3035,7 +3047,7 @@ async fn run_compilation_album(
         let mut lookup_pending = !pause_for_existing_artwork(
             &comp_policy,
             &existing_sources,
-            !local_album_found && (targeted_edit || gui_events::musicbrainz_requested()),
+            gui_events::musicbrainz_requested() || related_only || (!local_match_found && targeted_edit),
         );
         let mut authority = MusicBrainzSessionAuthority::from_track(track);
         authority.recording_mbid = recording_mbid.clone();
@@ -3604,13 +3616,7 @@ async fn run_compilation_album(
                 let has_authoritative_identity =
                     crate::compilation::extract_mbids(&track_recording).len() == 1
                         && !crate::compilation::extract_mbids(&track_artists).is_empty();
-                let authoritative_identity = !(comp_policy
-                    .coordination
-                    .completion_requires_authoritative_ids
-                    || comp_policy
-                        .existing_artwork
-                        .completion_requires_authoritative_ids)
-                    || has_authoritative_identity;
+                let authoritative_identity = has_authoritative_identity;
                 if authoritative_identity {
                     completed += 1;
                 } else {
@@ -3637,11 +3643,6 @@ async fn run_compilation_album(
                         },
                         total_tracks: tracks.len(),
                         completed_tracks: completed,
-                        publish_coordination: comp_policy
-                            .coordination
-                            .publish_verified_artwork_write
-                            && (authoritative_identity
-                                || comp_policy.coordination.publish_unresolved_identity_write),
                     },
                 )?;
                 result.installed += 1;
@@ -3905,6 +3906,11 @@ fn emit_musicbrainz_matches(
         },
         "items": items }),
     );
+}
+
+fn only_related_covers(matched_by_song: bool, sources: &[CompilationExistingSource]) -> bool {
+    matched_by_song && !sources.is_empty()
+        && sources.iter().all(|(_, _, kind)| *kind == "artist-album-cover-title")
 }
 
 fn pause_for_existing_artwork(
@@ -4929,6 +4935,17 @@ fn projected_range_class(short_side: u32, range: &Range) -> &'static str {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn related_covers_allow_remote_discovery_until_an_exact_source_exists() {
+        let mut covers = vec![(PathBuf::new(), PathBuf::new(), "artist-album-cover-title")];
+        assert!(only_related_covers(true, &covers));
+        assert!(!only_related_covers(false, &covers));
+        covers.push((PathBuf::new(), PathBuf::new(), "artist-album-cover"));
+        assert!(!only_related_covers(true, &covers));
+        covers[1].2 = "embedded-track";
+        assert!(!only_related_covers(true, &covers));
+    }
 
     #[test]
     fn explicit_comp_report_search_continues_after_existing_artwork_is_published() {

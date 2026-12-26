@@ -18,25 +18,22 @@ use splined_core::application::{
     ArtistClassificationIndex, ArtistNameEvidence, ArtistOverviewCacheEntry, CandidateState,
     LastKnownClassification, SavedArtistName,
     LaunchMode, LibraryRow, LibraryState, LibraryView,
-    MusicBrainzResult, PostgresCompCompletion, RunPhase, ScanScope, SelectionResult, StatusFilter,
+    MusicBrainzResult, RunPhase, ScanScope, SelectionResult, StatusFilter,
     musicbrainz_artist_album_preferred, musicbrainz_match_section, order_musicbrainz_review_results,
 };
 use splined_core::artist_overview::{self, Overview as SharedOverview, Similar as SharedSimilar, Store as OverviewStore};
 use splined_core::backup::{
     BackupSelection, export_backup, export_database_backup_with_artist_art,
-    export_diagnostic_summary, export_reconciliation_snapshot,
-    read_backup_settings, read_setup_settings, restore_backup, restore_database_backup_with_artist_art,
-    validate_reconciliation_snapshot,
+    export_diagnostic_summary,
+    read_backup_settings, read_setup_settings, restore_backup,
 };
 use splined_core::candidate::{Candidate, StaticFormat};
 use splined_core::comp_report_policy::{
-    PostgresPolicySnapshot as CompReportPostgresPolicySnapshot,
-    activate_policy as activate_comp_report_policy,
     active_revision as active_comp_report_policy_revision,
-    fetch_postgres_policy as fetch_postgres_comp_report_policy, policy as comp_report_policy,
-    policy_path as comp_report_policy_path, resolve_track_state,
+    policy as comp_report_policy,
+    policy_path as comp_report_policy_path,
     save_policy as save_comp_report_policy,
-    save_postgres_policy as save_postgres_comp_report_policy, track_state_for_condition,
+    track_state_for_condition,
     validate_policy as validate_comp_report_policy,
 };
 use splined_core::config::{
@@ -44,9 +41,9 @@ use splined_core::config::{
     Verbosity, configured_samples_dir, configured_shared_artist_art_dir,
 };
 use splined_core::credential_store::{
-    ALBUM_COORDINATION_PROVIDER, CoordinatedPolicySnapshot, CredentialEditor, credential_path,
-    load_album_coordination_database_url, load_editor, resolve_masked_editor, save_editor,
-    test_album_coordination_policy, test_editor,
+    CredentialEditor,
+    load_editor, resolve_masked_editor, save_editor,
+    test_editor,
 };
 use splined_core::download::{DownloadCache, DownloadedCandidate};
 use splined_core::embed_queue;
@@ -63,36 +60,27 @@ use splined_core::inspect::inspect_image;
 use splined_core::local_artwork::{
     embedded_candidate, embedded_front_candidate, install_prepared_canonical_artwork,
 };
-use splined_core::media_classification_settings::exchange_with_postgres as exchange_media_classification;
 use splined_core::media_database::{
     MediaAlbumSnapshot, MediaIndexChanges, MediaSnapshot, MediaTrackSnapshot,
-    RuntimeArtworkMaterial, SharedArtistBiographies, apply_compilation_thumbnail_repair,
-    artist_projection_identity, backfill_windows_comp_track_coordination,
+    RuntimeArtworkMaterial, apply_compilation_thumbnail_repair,
+    artist_projection_identity,
     clear_album_bypass_from_runtime, database_path, detect_media_index_changes,
     embed_compilation_report_artwork, fallback_tracks_from_folder, load_artist_art_profile, load_unknown_artist_biography,
-    media_snapshot, media_snapshot_for_setup_with_progress, pending_database_schema_upgrade,
-    persist_opposing_album_artwork, record_album_outcome, record_album_outcome_from_runtime,
-    record_existing_compilation_artwork, restore_unknown_artist_biography,
-    save_album_category_override, save_artist_art_identity, saved_existing_comp_artwork_matches,
-    save_unknown_artist_biography, upgrade_database_schema, verified_comp_recording_artists,
+    media_snapshot, media_snapshot_for_setup_with_progress,
+    record_album_outcome, record_album_outcome_from_runtime,
+    restore_unknown_artist_biography,
+    save_album_category_override, save_artist_art_identity,
+    save_unknown_artist_biography, verified_comp_recording_artists,
 };
 use splined_core::media_state_policy::{
-    PostgresPolicySnapshot as MediaStatePostgresPolicySnapshot,
-    activate_policy_revision as activate_media_state_policy_revision,
-    active_revision as active_media_state_policy_revision, database_monitor_poll_seconds,
-    database_monitor_presentation, fetch_postgres_policy, named_color,
+    database_monitor_poll_seconds,
+    database_monitor_presentation, named_color,
     policy as media_state_policy, policy_generation as media_state_policy_generation,
     policy_json as media_state_policy_json, policy_path as media_state_policy_path,
-    postgres_authority_configured as media_state_postgres_configured,
-    save_policy as save_media_state_policy, save_postgres_policy,
+    save_policy as save_media_state_policy,
     validate_policy as validate_media_state_policy,
 };
 use splined_core::musicbrainz::{ArtistLookup, ArtistSearchHit, MusicBrainzClient};
-use splined_core::override_coordination::{
-    AlbumWriteState, SharedAlbumCategory, TrackWriteState, connect_pool, coordination_database_url,
-    effective_track_write_states, effective_write_states_for_catalog, read_shared_album_categories,
-    save_comp_report_swaps, save_shared_album_category, synchronize, synchronize_tracks,
-};
 use splined_core::range::Range;
 use splined_core::safe_write::{
     cleanup_stale_audio_stages, is_remote_path, replace_binary_file,
@@ -183,16 +171,6 @@ impl ArtistBiographyActions {
     }
 }
 
-#[derive(Clone)]
-struct ValidatedSetupPostgres {
-    editor: CredentialEditor,
-    snapshot: CoordinatedPolicySnapshot,
-}
-
-struct SharedPolicySnapshots {
-    media_state: MediaStatePostgresPolicySnapshot,
-    comp_report: CompReportPostgresPolicySnapshot,
-}
 
 fn mark_artist_album_evidence(path: &Path) {
     if let Ok(mut paths) = ARTIST_ALBUM_EVIDENCE_CHANGES.lock() {
@@ -1902,14 +1880,10 @@ fn capture_ui_preferences(
         settings_backup_directory: ui.get_settings_backup_directory().to_string(),
         database_backup_directory: ui.get_database_backup_directory().to_string(),
         diagnostics_backup_directory: ui.get_diagnostics_backup_directory().to_string(),
-        snapshot_backup_directory: ui.get_snapshot_backup_directory().to_string(),
         settings_restore_path: ui.get_settings_restore_path().to_string(),
-        database_restore_path: ui.get_database_restore_path().to_string(),
-        snapshot_restore_path: ui.get_snapshot_restore_path().to_string(),
         max_settings_backup_files: ui.get_max_settings_backup_files().to_string(),
         max_database_backup_files: ui.get_max_database_backup_files().to_string(),
         max_diagnostic_backup_files: ui.get_max_diagnostic_backup_files().to_string(),
-        max_snapshot_backup_files: ui.get_max_snapshot_backup_files().to_string(),
         backup_prompt_dismissed: ui.get_backup_prompt_dismissed(),
         backup_schedule: normalize_backup_schedule(ui.get_backup_schedule().as_str()).to_string(),
         database_backup_schedule: normalize_backup_schedule(
@@ -1918,10 +1892,6 @@ fn capture_ui_preferences(
         .to_string(),
         diagnostics_backup_schedule: normalize_backup_schedule(
             ui.get_diagnostics_backup_schedule().as_str(),
-        )
-        .to_string(),
-        snapshot_backup_schedule: normalize_backup_schedule(
-            ui.get_snapshot_backup_schedule().as_str(),
         )
         .to_string(),
         backup_mode: if ui.get_backup_mode() == "Restore" {
@@ -1947,7 +1917,6 @@ fn capture_ui_preferences(
             hints.sort_by_key(|hint| hint.artist.to_lowercase());
             hints
         },
-        compilation_report_swaps: state.saved_compilation_report_swaps.clone(),
         // Unlocked filters keep their fresh-run behavior. A locked filter is
         // an explicit user preference and must survive backup and restart.
         candidate_included_sources: locked_filter_values(&state.candidate_included_sources),
@@ -2000,18 +1969,13 @@ fn retain_saved_backup_preferences(current: &mut UiPreferences, saved: &UiPrefer
     current.settings_backup_directory = saved.settings_backup_directory.clone();
     current.database_backup_directory = saved.database_backup_directory.clone();
     current.diagnostics_backup_directory = saved.diagnostics_backup_directory.clone();
-    current.snapshot_backup_directory = saved.snapshot_backup_directory.clone();
     current.settings_restore_path = saved.settings_restore_path.clone();
-    current.database_restore_path = saved.database_restore_path.clone();
-    current.snapshot_restore_path = saved.snapshot_restore_path.clone();
     current.max_settings_backup_files = saved.max_settings_backup_files.clone();
     current.max_database_backup_files = saved.max_database_backup_files.clone();
     current.max_diagnostic_backup_files = saved.max_diagnostic_backup_files.clone();
-    current.max_snapshot_backup_files = saved.max_snapshot_backup_files.clone();
     current.backup_schedule = saved.backup_schedule.clone();
     current.database_backup_schedule = saved.database_backup_schedule.clone();
     current.diagnostics_backup_schedule = saved.diagnostics_backup_schedule.clone();
-    current.snapshot_backup_schedule = saved.snapshot_backup_schedule.clone();
     current.backup_mode = saved.backup_mode.clone();
     current.backup_settings = saved.backup_settings;
     current.backup_credentials = saved.backup_credentials;
@@ -2106,7 +2070,7 @@ fn refresh_navidrome_thumbnails(
     hydrate_navidrome_thumbnails(state, weak, focused_artist, false);
 }
 
-fn retry_shared_artist_overview(
+fn retry_artist_overview(
     state: &Arc<Mutex<ApplicationState>>,
     weak: &slint::Weak<AppWindow>,
     artist: Option<&str>,
@@ -2165,7 +2129,7 @@ fn hydrate_navidrome_thumbnails(
         needs_refresh,
         lookup_override,
         indexed_artist_mbid,
-        biography_artist_mbid,
+        _biography_artist_mbid,
         indexed_appearances,
         overview_album_keys,
         album_card_inputs,
@@ -2306,8 +2270,8 @@ fn hydrate_navidrome_thumbnails(
         let overview_provider_key = overview_credential.as_ref()
             .map(|credential| artist_overview::provider_key(&credential.server_url))
             .unwrap_or_default();
-        let shared_document = overview_store.as_ref().and_then(OverviewStore::read);
-        let prior_card = shared_document.as_ref().and_then(|profile| profile.card.as_ref());
+        let local_document = overview_store.as_ref().and_then(OverviewStore::read);
+        let prior_card = local_document.as_ref().and_then(|profile| profile.card.as_ref());
         let coalesce_local_presentation = prior_card.is_some();
         let storage = config.storage();
         let mut card_albums = BTreeMap::new();
@@ -2549,7 +2513,7 @@ fn hydrate_navidrome_thumbnails(
         });
         let saved_banner = saved_package.banner.clone();
         let (cached_portrait, cached_banner, cached_similar, cached_genres, cached_top_songs, cached_biography) =
-            if let (Some(store), Some(document)) = (overview_store.as_ref(), shared_document.as_ref()) {
+            if let (Some(store), Some(document)) = (overview_store.as_ref(), local_document.as_ref()) {
                 let provider = document.provider_for(&overview_provider_key);
                 let portrait = store.artwork(&document.local.portrait).or_else(|| {
                     (saved_package.presence == Some(false)).then(|| store.artwork(&provider.portrait)).flatten()
@@ -2579,7 +2543,7 @@ fn hydrate_navidrome_thumbnails(
         let cached_roles = prior_card.map_or_else(Vec::new, |card| card.roles.clone());
         let mut card_to_publish = None;
         if let Some(store) = overview_store.as_ref() {
-            let mut local = shared_document.as_ref().map(|doc| doc.local.clone()).unwrap_or_default();
+            let mut local = local_document.as_ref().map(|doc| doc.local.clone()).unwrap_or_default();
             local.portrait = saved_portrait.as_deref().map(|path| store.reference(path)).unwrap_or_default();
             local.banner = saved_banner.as_deref().map(|path| store.reference(path)).unwrap_or_default();
             if let Some(profile) = stored_profile.as_ref().filter(|profile| !profile.biography.is_empty()) {
@@ -2728,64 +2692,7 @@ fn hydrate_navidrome_thumbnails(
             });
         }
         if let (Some(store), Some(card)) = (&overview_store, card_to_publish) {
-            store.save_card(shared_document.as_ref().map_or(0, |profile| profile.card_revision), card_seen, card);
-        }
-        // Local artwork, candidates and indexed Albums have been published.
-        // A fresh shared profile can skip provider work, but never this native
-        // Artist presentation or the authoritative biography lookup below.
-        let mut biography_store = None;
-        let mut shared_biography = None;
-        if let Some(artist) = requested_artist.as_deref() {
-            match SharedArtistBiographies::connect(&config).and_then(|store| {
-                let selected = store
-                    .as_ref()
-                    .map(|store| store.load(artist, &biography_artist_mbid))
-                    .transpose()?
-                    .flatten();
-                Ok((store, selected))
-            }) {
-                Ok((store, Some(snapshot))) => {
-                    biography_store = store;
-                    let profile = snapshot.profile.clone();
-                    shared_biography = Some(snapshot);
-                    unknown_profile = Some(profile.clone());
-                    let key = artist_projection_identity(artist);
-                    let artist_cache_key = artist.trim().to_lowercase();
-                    let state = Arc::clone(&state);
-                    let weak = weak.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst)
-                            != request_revision
-                            || ARTIST_BIOGRAPHY_ACTIONS.revision() != biography_revision
-                        {
-                            return;
-                        }
-                        if let Ok(mut app) = state.lock() {
-                            if app.operation_busy {
-                                return;
-                            }
-                            if profile.active {
-                                app.artist_overview_biography = profile.generated.clone();
-                            } else {
-                                app.artist_overview_biography = profile.original.clone();
-                                if let Some(cached) = app.artist_overview_cache.get_mut(&artist_cache_key) {
-                                    cached.biography = profile.original.clone();
-                                }
-                            }
-                            app.unknown_artist_biographies.insert(key, profile);
-                        }
-                        refresh_weak(&weak, &state);
-                    });
-                }
-                Ok((store, None)) => biography_store = store,
-                Err(error) => {
-                    if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
-                        log.record(format!(
-                            "shared-artist-biography-read-failed artist={artist} error={error}"
-                        ));
-                    }
-                }
-            }
+            store.save_card(local_document.as_ref().map_or(0, |profile| profile.card_revision), card_seen, card);
         }
         let refresh_slot = (!overview_provider_key.is_empty()).then(artist_overview::RefreshSlot::acquire).flatten();
         let overview_revision = refresh_slot.as_ref().and(overview_store.as_ref())
@@ -2794,7 +2701,7 @@ fn hydrate_navidrome_thumbnails(
             if !overview_provider_key.is_empty() {
                 let wait = overview_store.as_ref().and_then(OverviewStore::read)
                     .map_or(10, |profile| profile.delay(&overview_provider_key));
-                retry_shared_artist_overview(&state, &weak, focused_artist.as_deref(), request_revision, wait);
+                retry_artist_overview(&state, &weak, focused_artist.as_deref(), request_revision, wait);
             }
             let _ = slint::invoke_from_event_loop(move || {
                 if FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst) == request_revision
@@ -2845,7 +2752,6 @@ fn hydrate_navidrome_thumbnails(
             .collect::<HashSet<_>>();
         let requested_for_local = requested_artist.clone();
         let has_unknown_profile = unknown_profile.is_some();
-        let shares_biography = biography_store.is_some();
         let biography_refresh_config = refresh_artist_info.then(|| config.clone());
         let local_banner = saved_banner.clone();
         let mut result = (|| -> Result<ThumbnailRefreshResult, String> {
@@ -2943,7 +2849,6 @@ fn hydrate_navidrome_thumbnails(
                             .map(|hint| hint.musicbrainz_id.clone())
                             .unwrap_or_default()
                     };
-                    if !shares_biography {
                         schedule_artist_overview_biography(
                             &biography_state,
                             &biography_weak,
@@ -2955,7 +2860,6 @@ fn hydrate_navidrome_thumbnails(
                             info.external_url.clone(),
                             musicbrainz_id,
                         );
-                    }
                     Some(info)
                 } else {
                     None
@@ -3391,7 +3295,7 @@ fn hydrate_navidrome_thumbnails(
         if !overview_provider_key.is_empty() {
             let wait = overview_store.as_ref().and_then(OverviewStore::read)
                 .map_or(10, |profile| profile.delay(&overview_provider_key));
-            retry_shared_artist_overview(&state, &weak, focused_artist.as_deref(), request_revision, wait);
+            retry_artist_overview(&state, &weak, focused_artist.as_deref(), request_revision, wait);
         }
         if let Some(store) = overview_store.as_ref()
             && let Some(document) = store.read()
@@ -3467,22 +3371,12 @@ fn hydrate_navidrome_thumbnails(
                                         })
                                 })
                         },
-                        || match (biography_store.as_ref(), shared_biography.as_ref()) {
-                            (Some(store), Some(snapshot)) => {
-                                store.restore(artist, snapshot, provider_biography)
-                            }
-                            (Some(store), None)
-                                if store.load(artist, &biography_artist_mbid)?.is_some() =>
-                            {
-                                Ok(None)
-                            }
-                            _ => restore_unknown_artist_biography(
+                    || restore_unknown_artist_biography(
                                 config,
                                 artist,
                                 profile,
                                 provider_biography,
                             ),
-                        },
                     );
                     match restored {
                         Ok(restored) => {
@@ -3501,24 +3395,7 @@ fn hydrate_navidrome_thumbnails(
         } else {
             None
         };
-        let latest_shared_biography = biography_store.as_ref().and_then(|store| {
-            let artist = requested_for_local.as_deref()?;
-            match store.load(artist, &biography_artist_mbid) {
-                Ok(snapshot) => snapshot,
-                Err(error) => {
-                    if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
-                        log.record(format!(
-                            "shared-artist-biography-read-failed artist={artist} error={error}"
-                        ));
-                    }
-                    shared_biography
-                }
-            }
-        });
-        let projected = latest_shared_biography
-            .zip(requested_for_local.as_deref())
-            .map(|(snapshot, artist)| (artist_projection_identity(artist), snapshot.profile))
-            .or(restored);
+                let projected = restored;
         if full_refresh {
             FULL_THUMBNAIL_REFRESH_ACTIVE.store(false, Ordering::SeqCst);
         }
@@ -4357,6 +4234,10 @@ fn local_album_art_file(album: &ThumbnailAlbumTarget, configured_stem: &str) -> 
 }
 
 fn representative_album_year(album: &ThumbnailAlbumTarget) -> Option<String> {
+    // A missing year in the Navidrome inventory is not a reason to open audio.
+    if album.album_key.starts_with("nd:") {
+        return None;
+    }
     let track = Path::new(&album.representative_file);
     if !track.starts_with(&album.path) || track == Path::new(&album.path) {
         return None;
@@ -5324,10 +5205,10 @@ fn directory_storage_bytes(root: &Path, excluded: &[PathBuf]) -> Result<u64, Str
 fn storage_usage_text(config: &Config) -> (String, String) {
     let database_dir = Path::new(&config.scan.cache_dir);
     let database_files = [
-        "splined.db",
-        "splined.db-wal",
-        "splined.db-shm",
-        "splined.db-journal",
+        "workspace-v4.sqlite",
+        "workspace-v4.sqlite-wal",
+        "workspace-v4.sqlite-shm",
+        "workspace-v4.sqlite-journal",
     ]
     .map(|name| database_dir.join(name));
     let database = if !database_files[0].is_file() {
@@ -5356,814 +5237,6 @@ fn storage_usage_text(config: &Config) -> (String, String) {
     (cache, database)
 }
 
-fn coordination_writers(states: &HashMap<String, AlbumWriteState>) -> HashMap<String, String> {
-    states
-        .iter()
-        .map(|(album_key, state)| (album_key.clone(), state.writer.clone()))
-        .collect()
-}
-
-struct CoordinatedAlbumArtworkTarget {
-    key: String,
-    path: PathBuf,
-    indexed_cover: String,
-    retry: bool,
-}
-
-#[derive(Default)]
-struct ObservedAlbumCoordination {
-    states: HashMap<String, AlbumWriteState>,
-    thumbnail_retry_at: HashMap<String, Instant>,
-}
-
-fn read_coordinated_album_artwork(
-    config: &Config,
-    path: &Path,
-) -> Result<Option<RuntimeArtworkMaterial>, String> {
-    let Some(path) = current_local_album_artwork_file(path, &["cover", config.output.file_name.trim()]) else {
-        return Ok(None);
-    };
-    let info = inspect_image(&path)?;
-    Ok(Some(RuntimeArtworkMaterial {
-        path,
-        format: format!("{:?}", info.format).to_ascii_uppercase(),
-        width: info.width,
-        height: info.height,
-    }))
-}
-
-fn coordinated_album_artwork_index(
-    app: &ApplicationState,
-    target: &CoordinatedAlbumArtworkTarget,
-    inventory_revision: u64,
-) -> Option<usize> {
-    if app.library.artist_inventory_revision != inventory_revision {
-        return None;
-    }
-    app.library.albums.iter().position(|album| {
-        album.opposing_override
-            && album.snapshot.album_key.eq_ignore_ascii_case(&target.key)
-            && Path::new(&album.snapshot.path) == target.path
-            && album.snapshot.cover_path == target.indexed_cover
-    })
-}
-
-fn apply_album_coordination_states(
-    state: &Mutex<ApplicationState>,
-    states: &HashMap<String, AlbumWriteState>,
-    observed: &mut ObservedAlbumCoordination,
-    read_artwork: impl Fn(&Config, &Path) -> Result<Option<RuntimeArtworkMaterial>, String>,
-) -> (bool, Vec<String>) {
-    let writers = coordination_writers(states);
-    let now = Instant::now();
-    observed.thumbnail_retry_at.retain(|key, _| {
-        states.get(key).is_some_and(|event| {
-            event.writer.eq_ignore_ascii_case("webgui") && Some(event) == observed.states.get(key)
-        })
-    });
-    let (mut changed, targets, config, inventory_revision) = {
-        let Ok(mut app) = state.lock() else { return (false, Vec::new()) };
-        let mut targets = Vec::new();
-        let mut dirty = Vec::new();
-        for album in &mut app.library.albums {
-            let key = album.snapshot.album_key.to_ascii_lowercase();
-            let opposing_override = writers.get(&key).is_some_and(|writer| writer.eq_ignore_ascii_case("webgui"));
-            if album.opposing_override != opposing_override {
-                album.opposing_override = opposing_override;
-                dirty.push(album.snapshot.path.to_lowercase());
-            }
-            let retry = observed.thumbnail_retry_at.get(&key).is_some_and(|deadline| now >= *deadline);
-            if opposing_override && (states.get(&key) != observed.states.get(&key) || retry) {
-                targets.push(CoordinatedAlbumArtworkTarget {
-                    key,
-                    path: PathBuf::from(&album.snapshot.path),
-                    indexed_cover: album.snapshot.cover_path.clone(),
-                    retry,
-                });
-            }
-        }
-        app.library.artist_classification_index.dirty_album_paths.extend(dirty);
-        let changed = app.album_override_writers != writers;
-        app.album_override_writers = writers;
-        if changed {
-            app.library.note_catalog_evidence_changed();
-        }
-        (changed, targets, app.config.clone(), app.library.artist_inventory_revision)
-    };
-    observed.states.clone_from(states);
-
-    let mut invalidated = Vec::new();
-    for target in targets {
-        // NAS reads and SQLite inventory writes can take minutes on startup.
-        // The Slint event loop must be able to acquire state during both.
-        observed.thumbnail_retry_at.remove(&target.key);
-        let Ok(Some(material)) = read_artwork(&config, &target.path) else {
-            // A write notification can arrive before the NAS exposes the
-            // new cover. Keep the last readable image and try once more
-            // on the existing coordination worker after the share settles.
-            if !target.retry {
-                observed.thumbnail_retry_at.insert(target.key, now + Duration::from_secs(3));
-            }
-            continue;
-        };
-        if !state.lock().is_ok_and(|app| coordinated_album_artwork_index(&app, &target, inventory_revision).is_some()) {
-            continue;
-        }
-        let persisted = persist_opposing_album_artwork(&config, &target.key, &target.path, Some(&material));
-        let Ok(mut app) = state.lock() else { break };
-        let Some(index) = coordinated_album_artwork_index(&app, &target, inventory_revision) else {
-            continue;
-        };
-        match persisted {
-            Ok(false) => continue,
-            Ok(true) => {}
-            Err(error) => app.push_log(format!(
-                "Unable to persist refreshed opposing Album artwork for {}: {error}", target.key
-            )),
-        }
-        if let Some(path) = app.library.album_artwork_paths.remove(&target.key) {
-            invalidated.push(path);
-        }
-        if !target.indexed_cover.is_empty() {
-            invalidated.push(target.indexed_cover.clone());
-        }
-        let snapshot = &mut app.library.albums[index].snapshot;
-        snapshot.has_local_artwork = true;
-        let cover = material.path.to_string_lossy().into_owned();
-        snapshot.cover_path.clone_from(&cover);
-        snapshot.cover_name = material.path.file_name().and_then(|name| name.to_str()).unwrap_or_default().into();
-        snapshot.cover_format = material.format;
-        snapshot.cover_width = i64::from(material.width);
-        snapshot.cover_height = i64::from(material.height);
-        invalidated.push(cover.clone());
-        app.library.album_artwork_paths.insert(target.key.clone(), cover.clone());
-        if app.library.focused_album_key.as_deref().is_some_and(|key| key.eq_ignore_ascii_case(&target.key)) {
-            app.current_cover_path = cover;
-        }
-        app.library.mark_album_classification_evidence(index);
-        app.library.note_catalog_evidence_changed();
-        changed = true;
-        drop(app);
-        invalidate_album_embedded_check(&target.path);
-        invalidate_selected_artwork_album(&target.path);
-    }
-    invalidated.sort();
-    invalidated.dedup();
-    (changed, invalidated)
-}
-fn normalized_track_coordination_path(root: &str, path: &str) -> Option<String> {
-    let normalize = |value: &str| {
-        value
-            .replace('\\', "/")
-            .chars()
-            .filter(|character| {
-                !matches!(
-                    *character,
-                    '\u{feff}' | '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}'
-                )
-            })
-            .collect::<String>()
-            .trim_matches('/')
-            .to_lowercase()
-    };
-    let root = normalize(root);
-    let path = normalize(path);
-    (if root.is_empty() {
-        Some(path.as_str())
-    } else {
-        path.strip_prefix(&root)?.strip_prefix('/')
-    })
-    .map(str::to_owned)
-    .filter(|relative| {
-        !relative.is_empty()
-            && relative
-                .split('/')
-                .all(|part| !part.is_empty() && !matches!(part, "." | ".."))
-    })
-}
-
-struct CoordinatedCatalogAlbum {
-    key: String,
-    path: String,
-    track_count: i32,
-    embedded_tracks: i32,
-    validation: String,
-    writer: Option<String>,
-}
-
-async fn read_coordinated_catalog_albums(
-    pool: &sqlx::PgPool,
-    keys: &[String],
-    relative_paths: &[String],
-) -> Result<Vec<CoordinatedCatalogAlbum>, String> {
-    // Different indexers can assign different keys to the same physical
-    // folder. Match the full relative folder, never just its title or basename.
-    let rows = sqlx::query_as::<_, (String, String, i32, i32, String, Option<String>)>(
-        "SELECT album_key,path,track_count,embedded_tracks,embedded_validation_status, \
-                (SELECT writer FROM album_artwork_write_coordination AS event \
-                 WHERE event.album_key=lower(albums.album_key) ORDER BY revision DESC LIMIT 1) \
-         FROM albums WHERE lower(album_key)=ANY($1) OR EXISTS ( \
-             SELECT 1 FROM unnest($2::text[]) AS local(relative) \
-             WHERE right('/' || lower(replace(albums.path,chr(92),'/')), \
-                         length(local.relative)+1) = '/' || local.relative \
-         )",
-    )
-    .bind(keys)
-    .bind(relative_paths)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| error.to_string())?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(key, path, track_count, embedded_tracks, validation, writer)| {
-                CoordinatedCatalogAlbum {
-                    key,
-                    path,
-                    track_count,
-                    embedded_tracks,
-                    validation,
-                    writer,
-                }
-            },
-        )
-        .collect())
-}
-
-fn coordinated_catalog_album<'a>(
-    albums: &'a [CoordinatedCatalogAlbum],
-    local_key: &str,
-    relative: Option<&str>,
-) -> Option<&'a CoordinatedCatalogAlbum> {
-    if let Some(relative) = relative {
-        let suffix = format!("/{relative}");
-        let mut matches = albums.iter().filter(|album| {
-            normalized_track_coordination_path("", &album.path)
-                .is_some_and(|path| path == relative || path.ends_with(&suffix))
-        });
-        if let Some(album) = matches.next() {
-            return matches.next().is_none().then_some(album);
-        }
-    }
-    let mut matches = albums
-        .iter()
-        .filter(|album| album.key.eq_ignore_ascii_case(local_key));
-    let album = matches.next()?;
-    matches.next().is_none().then_some(album)
-}
-
-fn refresh_comp_report_authority(
-    state: &Arc<Mutex<ApplicationState>>,
-    tracks: &[ArtistCompReportTrack],
-    selection_epoch: u64,
-) {
-    let Ok(app) = state.lock() else {
-        return;
-    };
-    let Ok(Some(url)) = coordination_database_url(&app.config) else {
-        return;
-    };
-    drop(app);
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-        return;
-    };
-    runtime.block_on(async {
-        if let Ok(Ok(pool)) = tokio::time::timeout(Duration::from_secs(4), connect_pool(&url)).await {
-            refresh_comp_report_authority_with_pool(state, tracks, Some(selection_epoch), &pool).await;
-        }
-    });
-}
-
-async fn refresh_comp_report_authority_with_pool(
-    state: &Arc<Mutex<ApplicationState>>,
-    tracks: &[ArtistCompReportTrack],
-    selection_epoch: Option<u64>,
-    pool: &sqlx::PgPool,
-) -> bool {
-    let Ok(app) = state.lock() else {
-        return false;
-    };
-    let root = if app.library.local_root.is_empty() {
-        app.config.library.music_library.clone()
-    } else {
-        app.library.local_root.clone()
-    };
-    let inventory_revision = app.library.artist_inventory_revision;
-    let database_path = app.library.database_path.clone();
-    let thumbnail_size = app.config.output.embedded_thumbnail_size;
-    let config = app.config.clone();
-    drop(app);
-    let current_inventory = |app: &ApplicationState| {
-        app.library.artist_inventory_revision == inventory_revision
-            && app.library.database_path == database_path
-            && app.config.output.embedded_thumbnail_size == thumbnail_size
-            && selection_epoch.is_none_or(|epoch| app.library.selection_epoch == epoch)
-    };
-    let album_keys = tracks
-        .iter()
-        .map(|track| track.album_key.to_lowercase())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    if album_keys.is_empty() {
-        return false;
-    }
-    let paths = tracks
-        .iter()
-        .filter_map(|track| {
-            normalized_track_coordination_path(&root, &track.album_path.to_string_lossy())
-        })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    let authority = tokio::time::timeout(Duration::from_secs(4), async {
-        let albums = read_coordinated_catalog_albums(pool, &album_keys, &paths).await?;
-        let remote_keys = albums.iter().map(|album| album.key.clone()).collect::<Vec<_>>();
-        let mut snapshot = pool.begin().await.map_err(|error| error.to_string())?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *snapshot).await.map_err(|error| error.to_string())?;
-        let ledger = sqlx::query_as::<_, (String, String, String, Option<String>)>(
-            "SELECT albums.album_key, albums.path, tracks.path, art.artwork_sha256 \
-             FROM albums JOIN tracks ON tracks.album_key=albums.album_key \
-             LEFT JOIN compilation_track_artwork art ON tracks.path=art.track_path \
-                 AND art.outcome IN ('embedded-existing','embedded-replaced') \
-             WHERE albums.album_key=ANY($1)",
-        ).bind(&remote_keys).fetch_all(&mut *snapshot).await.map_err(|error| error.to_string())?;
-        let events = sqlx::query_as::<_, (String, String, String, String, String, i64, bool)>(
-            "SELECT lower(album_key), relative_track_path, writer, event_id, artwork_sha256, revision, \
-                    coalesce(to_jsonb(coord)->>'report_swap_event_id'=event_id,false) \
-             FROM comp_track_write_coordination coord WHERE lower(album_key)=ANY($1) \
-             ORDER BY revision",
-        ).bind(remote_keys.iter().map(|key| key.to_lowercase()).collect::<Vec<_>>())
-            .fetch_all(&mut *snapshot).await.map_err(|error| error.to_string())?;
-        Ok::<_, String>((albums, ledger, events))
-    }).await;
-    let Ok(Ok((albums, ledger, events))) = authority else {
-        if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
-            log.record(format!(
-                "comp-postgres-status unavailable tracks={}",
-                tracks.len()
-            ));
-        }
-        return false;
-    };
-    let mut digests = HashMap::<_, Vec<_>>::new();
-    for (album, folder, path, digest) in ledger {
-        if let Some(relative) = normalized_track_coordination_path(&folder, &path) {
-            digests.entry((album, relative)).or_default().push(digest);
-        }
-    }
-    let events = events
-        .into_iter()
-        .map(
-            |(
-                album_key,
-                relative_track_path,
-                writer,
-                event_id,
-                artwork_sha256,
-                revision,
-                report_swapped,
-            )| {
-                let key = (album_key.clone(), relative_track_path.clone());
-                (
-                    key,
-                    TrackWriteState {
-                        album_key,
-                        relative_track_path,
-                        writer,
-                        event_id,
-                        artwork_sha256,
-                        revision,
-                        report_swapped,
-                    },
-                )
-            },
-        )
-        .collect::<HashMap<_, _>>();
-    let mut matched = 0;
-    let mut recorded = 0;
-    let mut pending = 0;
-    let mut overrides = 0;
-    for track in tracks {
-        if !state
-            .lock()
-            .is_ok_and(|app| current_inventory(&app))
-        {
-            return false;
-        }
-        let path = track.path.to_string_lossy();
-        let album_path = track.album_path.to_string_lossy();
-        let relative = normalized_track_coordination_path(&root, &album_path);
-        let Some(album) = coordinated_catalog_album(&albums, &track.album_key, relative.as_deref())
-        else {
-            continue;
-        };
-        matched += 1;
-        let Some(in_album) = normalized_track_coordination_path(&album_path, &path) else {
-            continue;
-        };
-        let Some([digest]) = digests
-            .get(&(album.key.clone(), in_album))
-            .map(Vec::as_slice)
-        else {
-            continue;
-        };
-        let key = path.to_ascii_lowercase();
-        let event = normalized_track_coordination_path(&root, &path)
-            .and_then(|relative| events.get(&(album.key.to_lowercase(), relative)));
-        let Some(digest) = digest else {
-            // Missing ledger evidence can be transient. Only an exact verified
-            // WebGUI write can supersede an earlier displayed completion.
-            let unresolved = event
-                .filter(|event| event.writer == "webgui" && !event.artwork_sha256.is_empty())
-                .filter(|event| {
-                    embedded_front_sha256s(&track.path).is_ok_and(|hashes| {
-                        hashes
-                            .iter()
-                            .any(|hash| hash.eq_ignore_ascii_case(&event.artwork_sha256))
-                    })
-                })
-                .filter(|event| {
-                    !saved_existing_comp_artwork_matches(
-                        &config, &track.path, &event.artwork_sha256,
-                    ).unwrap_or(false)
-                });
-            let Ok(mut app) = state.lock() else {
-                return false;
-            };
-            if !current_inventory(&app) {
-                return false;
-            }
-            if let Some(event) = unresolved.filter(|event| {
-                app.comp_track_report_events
-                    .get(&key)
-                    .is_none_or(|prior| prior.revision <= event.revision)
-            }) {
-                apply_unresolved_shared_comp_write(&mut app, &track.album_key, &key, event);
-            } else if let std::collections::hash_map::Entry::Vacant(entry) =
-                app.comp_track_postgres_completion.entry(key)
-            {
-                entry.insert(PostgresCompCompletion::Pending);
-                mark_artist_album_evidence(&track.album_path);
-            }
-            pending += 1;
-            continue;
-        };
-        recorded += 1;
-        // Catalog completion and current thumbnail dimensions are the same
-        // evidence WebGUI uses. The digest separately certifies who wrote it.
-        let _ = cached_embedded_front_metadata(&track.path);
-        let opposing = event
-            .filter(|event| !digest.is_empty() && event.artwork_sha256.eq_ignore_ascii_case(digest))
-            .filter(|_| {
-                embedded_front_sha256s(&track.path)
-                    .is_ok_and(|hashes| hashes.iter().any(|hash| hash.eq_ignore_ascii_case(digest)))
-            });
-        let Ok(mut app) = state.lock() else {
-            return false;
-        };
-        if !current_inventory(&app) {
-            return false;
-        }
-        if event.is_some_and(|event| {
-            app.comp_track_report_events
-                .get(&key)
-                .is_some_and(|prior| prior.revision > event.revision)
-        }) {
-            continue;
-        }
-        if let Some(snapshot) = app
-            .library
-            .albums
-            .iter_mut()
-            .map(|album| &mut album.snapshot)
-            .find(|album| album.album_key.eq_ignore_ascii_case(&track.album_key))
-            && let Some(current) = snapshot
-                .compilation_tracks
-                .iter_mut()
-                .find(|track| track.path.eq_ignore_ascii_case(&path))
-        {
-            let was_recorded = current.embedded_artwork_recorded;
-            current.embedded_artwork_recorded = true;
-            if !was_recorded {
-                snapshot.compilation_completed_tracks = snapshot
-                    .compilation_tracks
-                    .iter()
-                    .filter(|track| track.embedded_artwork_recorded)
-                    .count() as i64;
-            }
-            let completion = if was_recorded || opposing.is_some() {
-                PostgresCompCompletion::Recorded
-            } else {
-                PostgresCompCompletion::RecordedSharedOnly
-            };
-            app.comp_track_postgres_completion
-                .entry(key.clone())
-                .and_modify(|prior| {
-                    if matches!(
-                        prior,
-                        PostgresCompCompletion::Pending | PostgresCompCompletion::UnresolvedWrite
-                    ) || opposing.is_some()
-                    {
-                        *prior = completion;
-                    }
-                })
-                .or_insert(completion);
-            if let Some(event) = opposing.filter(|event| {
-                app.comp_track_report_events
-                    .get(&key)
-                    .is_none_or(|prior| prior.revision <= event.revision)
-            }) {
-                overrides += usize::from(event.presentation_writer() == "webgui");
-                if event.presentation_writer() == "webgui" {
-                    app.comp_track_override_events
-                        .insert(key.clone(), event.event_id.clone());
-                } else {
-                    app.comp_track_override_events.remove(&key);
-                }
-                app.comp_track_override_writers
-                    .insert(key.clone(), event.presentation_writer().into());
-                app.comp_track_report_events.insert(key, event.clone());
-            }
-            if !was_recorded {
-                mark_artist_album_evidence(&track.album_path);
-            }
-            if !was_recorded || opposing.is_some() {
-                app.library.note_catalog_evidence_changed();
-            }
-        }
-    }
-    if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
-        log.record(format!(
-            "comp-postgres-status tracks={} matched_albums_by_track={matched} recorded={recorded} pending={pending} overrides={overrides}",
-            tracks.len()
-        ));
-    }
-    true
-}
-
-fn apply_unresolved_shared_comp_write(
-    app: &mut ApplicationState,
-    album_key: &str,
-    path: &str,
-    event: &TrackWriteState,
-) {
-    let previous = app
-        .comp_track_postgres_completion
-        .insert(path.into(), PostgresCompCompletion::UnresolvedWrite);
-    let previous_event = app
-        .comp_track_report_events
-        .insert(path.into(), event.clone());
-    if previous != Some(PostgresCompCompletion::UnresolvedWrite)
-        || previous_event.as_ref() != Some(event)
-    {
-        app.library.note_catalog_evidence_changed();
-    }
-    app.comp_track_override_events.remove(path);
-    app.comp_track_override_writers.remove(path);
-    if let Some(album) = app
-        .library
-        .albums
-        .iter_mut()
-        .find(|album| album.snapshot.album_key.eq_ignore_ascii_case(album_key))
-        && let Some(track) = album
-            .snapshot
-            .compilation_tracks
-            .iter_mut()
-            .find(|track| track.path.eq_ignore_ascii_case(path))
-    {
-        track.embedded_artwork_recorded = false;
-        album.snapshot.compilation_completed_tracks = album
-            .snapshot
-            .compilation_tracks
-            .iter()
-            .filter(|track| track.embedded_artwork_recorded)
-            .count() as i64;
-        if previous != Some(PostgresCompCompletion::UnresolvedWrite) {
-            mark_artist_album_evidence(Path::new(&album.snapshot.path));
-        }
-    }
-}
-
-fn apply_track_coordination_states(
-    app: &mut ApplicationState,
-    states: &HashMap<String, TrackWriteState>,
-    previous: &mut HashMap<String, TrackWriteState>,
-) -> bool {
-    let root = if app.library.local_root.trim().is_empty() {
-        app.config.library.music_library.clone()
-    } else {
-        app.library.local_root.clone()
-    };
-    let mut resolved = HashMap::<String, Vec<(usize, usize, String)>>::new();
-    for (album_index, album) in app.library.albums.iter().enumerate() {
-        for (track_index, track) in album.snapshot.compilation_tracks.iter().enumerate() {
-            if let Some(relative) = normalized_track_coordination_path(&root, &track.path) {
-                resolved.entry(relative).or_default().push((
-                    album_index,
-                    track_index,
-                    track.path.clone(),
-                ));
-            }
-        }
-    }
-    let mut accepted = previous.clone();
-    accepted.retain(|relative, _| states.contains_key(relative));
-    let mut changed = false;
-    for (relative, state) in states {
-        let Some(matches) = resolved.get(relative) else {
-            continue;
-        };
-        if matches.len() != 1 {
-            app.push_log(format!(
-                "Rejected ambiguous COMP coordination path {relative}: {} indexed matches.",
-                matches.len()
-            ));
-            continue;
-        }
-        let (album_index, track_index, path) = &matches[0];
-        let path_key = path.to_ascii_lowercase();
-        if app
-            .comp_track_report_events
-            .get(&path_key)
-            .is_some_and(|event| event.revision > state.revision)
-        {
-            accepted.insert(
-                relative.clone(),
-                app.comp_track_report_events[&path_key].clone(),
-            );
-            continue;
-        }
-        let projection_is_current = (state.writer.eq_ignore_ascii_case("webgui")
-            || app.library.albums[*album_index].snapshot.compilation_tracks[*track_index]
-                .embedded_artwork_recorded)
-            && app
-                .comp_track_override_writers
-                .get(&path_key)
-                .is_some_and(|writer| writer.eq_ignore_ascii_case(state.presentation_writer()));
-        let unresolved = app.comp_track_postgres_completion.get(&path_key)
-            == Some(&PostgresCompCompletion::UnresolvedWrite);
-        if previous.get(relative) == Some(state) && (projection_is_current || unresolved) {
-            continue;
-        }
-        if previous
-            .get(relative)
-            .is_some_and(|prior| prior.event_id == state.event_id)
-            && app.library.albums[*album_index].snapshot.compilation_tracks[*track_index]
-                .embedded_artwork_recorded
-        {
-            accepted.insert(relative.clone(), state.clone());
-            changed = true;
-            continue;
-        }
-        if state.writer.eq_ignore_ascii_case("webgui") {
-            let digest = &state.artwork_sha256;
-            match embedded_front_sha256s(Path::new(path)) {
-                Ok(hashes)
-                    if !digest.is_empty()
-                        && hashes.iter().any(|hash| hash.eq_ignore_ascii_case(digest)) =>
-                {
-                    // An incoming event certifies provenance only. Scoped
-                    // PostgreSQL catalog reads supply recorded completion in memory.
-                    app.compilation_report_preload_ready = false;
-                    if app.comp_track_postgres_completion.get(&path_key)
-                        == Some(&PostgresCompCompletion::Pending)
-                    {
-                        app.comp_track_postgres_completion.remove(&path_key);
-                    }
-                    invalidate_embedded_track_metadata(Path::new(path));
-                    let _ = cached_embedded_front_metadata(Path::new(path));
-                    invalidate_compilation_report_thumb(path);
-                    if app
-                        .compilation_report_preview_track_path
-                        .eq_ignore_ascii_case(path)
-                        || app
-                            .current_compilation_track_path
-                            .eq_ignore_ascii_case(path)
-                    {
-                        app.clear_compilation_track_preview(path);
-                        if let Ok(Some(preview)) = cached_compilation_report_thumb(
-                            Path::new(path),
-                            &processing_directory(&app.config, "comp_report", ""),
-                        ) {
-                            app.set_compilation_track_preview(path, &preview);
-                        }
-                    }
-                    accepted.insert(relative.clone(), state.clone());
-                    app.library.mark_album_classification_evidence(*album_index);
-                    changed = true;
-                }
-                Ok(_) => app.push_log(format!(
-                    "Opposing COMP artwork digest is not confirmed yet: {path}"
-                )),
-                Err(error) => app.push_log(format!(
-                    "Unable to verify opposing COMP artwork for {path}: {error}"
-                )),
-            }
-        } else {
-            let state_changed = previous.get(relative) != Some(state);
-            if let Some(completion) = app.comp_track_postgres_completion.get_mut(&path_key) {
-                *completion = PostgresCompCompletion::Recorded;
-            }
-            let track =
-                &mut app.library.albums[*album_index].snapshot.compilation_tracks[*track_index];
-            let projection_changed = !track.embedded_artwork_recorded;
-            // A durable Windows event is this client's own successful write
-            // evidence.  It can repopulate an in-memory snapshot after an
-            // index refresh without manufacturing an opposing override or
-            // forcing a second NAS read.  The report's lazy thumbnail check
-            // still distinguishes preferred-size green from purple/blue.
-            track.embedded_artwork_recorded = true;
-            accepted.insert(relative.clone(), state.clone());
-            // A Windows-authored event is local completion evidence, not an
-            // opposing override that needs to be projected back into the
-            // same audio file.  Publish the UI only when the durable event
-            // actually changed; treating every three-minute poll as a new
-            // change made the file list continually refresh and prevented
-            // stable status/focus.
-            if state_changed || projection_changed {
-                app.library.mark_album_classification_evidence(*album_index);
-                changed = true;
-            }
-        }
-    }
-    let mut writers = HashMap::new();
-    let mut events = HashMap::new();
-    let mut report_events = HashMap::new();
-    for (relative, track) in &accepted {
-        if let Some([(_, _, path)]) = resolved.get(relative).map(Vec::as_slice) {
-            let path = path.to_ascii_lowercase();
-            if app.comp_track_postgres_completion.get(&path)
-                != Some(&PostgresCompCompletion::UnresolvedWrite)
-            {
-                writers.insert(path.clone(), track.presentation_writer().into());
-                if track.presentation_writer() == "webgui" {
-                    events.insert(path.clone(), track.event_id.clone());
-                }
-            }
-            report_events.insert(path, track.clone());
-        }
-    }
-    if app.comp_track_override_writers != writers {
-        changed = true;
-        app.comp_track_override_writers = writers;
-    }
-    if app.comp_track_override_events != events {
-        changed = true;
-        app.comp_track_override_events = events;
-    }
-    if app.comp_track_report_events != report_events {
-        app.library.note_catalog_evidence_changed();
-    }
-    app.comp_track_report_events = report_events;
-    *previous = accepted;
-    changed
-}
-
-fn reload_coordinated_album_thumbnails(state: &Mutex<ApplicationState>, paths: &[String]) {
-    if paths.is_empty() {
-        return;
-    }
-    let changed_paths = paths.iter().map(String::as_str).collect::<HashSet<_>>();
-    let visible = state.lock().ok().map(|app| {
-        let mut covers = BTreeSet::new();
-        if app.library.view == LibraryView::Artists
-            && !app.library.show_tracks
-            && app.library.focused_artist.is_some()
-        {
-            for index in app.library.artist_overview_album_indices(
-                &app.artist_overview_album_keys, app.artist_overview_show_all,
-            ) {
-                let path = app.library.album_thumbnail_path(&app.library.albums[index]);
-                if changed_paths.contains(path) {
-                    covers.insert(path.to_owned());
-                }
-            }
-        }
-        if let Some(album) = focused_album_entry(&app) {
-            let path = app.library.album_thumbnail_path(album);
-            if changed_paths.contains(path) {
-                covers.insert(path.to_owned());
-            }
-        }
-        covers
-    }).unwrap_or_default();
-    if let Ok(mut cache) = raw_image_cache().lock() {
-        cache.retain(|key, _| {
-            !paths
-                .iter()
-                .any(|path| key == path || key.starts_with(&format!("{path}\u{1f}")))
-        });
-    }
-    // Coordination already runs off the UI thread. Reopen just the affected
-    // gallery covers after invalidation so the cache-only Slint rows can
-    // render the updated artwork on the next repaint.
-    for path in visible {
-        preload_artist_album_artwork(&path);
-    }
-}
-
 fn invalidate_rendered_image_paths(paths: &[String]) {
     if paths.is_empty() {
         return;
@@ -6177,622 +5250,7 @@ fn invalidate_rendered_image_paths(paths: &[String]) {
     });
 }
 
-fn publish_album_coordination_change(
-    weak: &slint::Weak<AppWindow>,
-    state: &Arc<Mutex<ApplicationState>>,
-    invalidated: Vec<String>,
-) {
-    reload_coordinated_album_thumbnails(state, &invalidated);
-    let weak = weak.clone();
-    let state = Arc::clone(state);
-    let _ = slint::invoke_from_event_loop(move || {
-        invalidate_rendered_image_paths(&invalidated);
-        refresh_weak(&weak, &state);
-    });
-}
 
-fn coordination_retry_delay(consecutive_failures: u32) -> Duration {
-    if consecutive_failures == 0 {
-        return Duration::from_secs(1);
-    }
-    let seconds = 1_u64 << consecutive_failures.min(5);
-    Duration::from_secs(seconds.min(30))
-}
-
-fn queue_shared_comp_album_refreshes(
-    app: &ApplicationState,
-    states: &HashMap<String, TrackWriteState>,
-    observed: &HashMap<String, TrackWriteState>,
-    pending: &mut HashMap<String, i64>,
-    root: &str,
-) {
-    let mut changed = states.iter()
-        .filter(|(path, event)| event.writer == "webgui" && observed.get(*path) != Some(*event))
-        .peekable();
-    if changed.peek().is_none() {
-        return;
-    }
-    let mut albums = HashMap::<String, Option<&str>>::new();
-    for album in app.library.albums.iter().filter(|album| app.library.is_curated_fallback(album)) {
-        if let Some(folder) = normalized_track_coordination_path(root, &album.snapshot.path) {
-            albums.entry(folder)
-                .and_modify(|owner| *owner = None)
-                .or_insert(Some(album.snapshot.album_key.as_str()));
-        }
-    }
-    for (relative_path, event) in changed {
-        let mut path = relative_path.as_str();
-        while let Some((folder, _)) = path.rsplit_once('/') {
-            if let Some(owner) = albums.get(folder) {
-                if let Some(key) = owner {
-                    pending.entry((*key).to_owned())
-                        .and_modify(|revision| *revision = (*revision).max(event.revision))
-                        .or_insert(event.revision);
-                }
-                break;
-            }
-            path = folder;
-        }
-    }
-}
-
-fn shared_comp_album_scope(
-    state: &Arc<Mutex<ApplicationState>>,
-    album_key: &str,
-) -> Vec<ArtistCompReportTrack> {
-    let Some((snapshot, inventory_revision)) = state.lock().ok().and_then(|app| {
-        app.library.albums.iter().find(|album| {
-            album.snapshot.album_key == album_key && app.library.is_curated_fallback(album)
-        }).map(|album| (album.snapshot.clone(), app.library.artist_inventory_revision))
-    }) else {
-        return Vec::new();
-    };
-    let album_path = PathBuf::from(&snapshot.path);
-    let tracks = if snapshot.compilation_tracks.is_empty()
-        || snapshot.compilation_tracks.len() < snapshot.track_count.max(0) as usize
-    {
-        let Ok(tracks) = fallback_tracks_from_folder(&album_path, &snapshot.compilation_tracks)
-        else {
-            return Vec::new();
-        };
-        let Ok(mut app) = state.lock() else {
-            return Vec::new();
-        };
-        if app.library.artist_inventory_revision != inventory_revision {
-            return Vec::new();
-        }
-        if !app.library.albums.iter().any(|album| {
-            album.snapshot.album_key == album_key && album.snapshot.path == snapshot.path
-                && app.library.is_curated_fallback(album)
-        }) {
-            return Vec::new();
-        }
-        replace_fallback_tracks_and_invalidate(&mut app, album_key, tracks.clone());
-        tracks
-    } else {
-        snapshot.compilation_tracks
-    };
-    tracks.into_iter().map(|track| ArtistCompReportTrack {
-        album_key: album_key.to_string(),
-        album_title: snapshot.title.clone(),
-        album_path: album_path.clone(),
-        path: PathBuf::from(track.path),
-        completed: track.embedded_artwork_recorded,
-    }).collect()
-}
-
-static ALBUM_CATEGORY_SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-static ALBUM_CATEGORY_SAVE_PENDING: AtomicBool = AtomicBool::new(false);
-
-fn same_category_catalog(app: &ApplicationState, config: &Config) -> bool {
-    app.config.scan.postgres_coordination
-        && app.config.scan.cache_dir == config.scan.cache_dir
-        && app.config.library.music_library == config.library.music_library
-}
-
-async fn sync_shared_album_categories(
-    pool: &sqlx::PgPool,
-    state: &Arc<Mutex<ApplicationState>>,
-    config: &Config,
-    known: &mut Option<(u64, Vec<SharedAlbumCategory>)>,
-) -> Result<bool, String> {
-    let _sync = ALBUM_CATEGORY_SYNC.lock().await;
-    let revision = state.lock().ok().and_then(|app| {
-        let indexing = matches!(
-            app.media_refresh_phase.as_str(),
-            "starting" | "enumerating" | "staging" | "validating" | "publishing"
-        );
-        (same_category_catalog(&app, config) && !indexing)
-            .then_some(app.library.artist_inventory_revision)
-    });
-    let Some(revision) = revision else {
-        return Ok(false);
-    };
-    let remote = tokio::time::timeout(Duration::from_secs(5), read_shared_album_categories(pool))
-        .await
-        .map_err(|_| "Reading the shared Album categories timed out.".to_string())??;
-    if known
-        .as_ref()
-        .is_some_and(|(prior, rows)| *prior == revision && rows == &remote)
-    {
-        return Ok(false);
-    }
-    let applied = splined_core::media_database::sync_album_category_overrides(config, &remote)?;
-    let changed = state.lock().ok().is_some_and(|mut app| {
-        if !same_category_catalog(&app, config) || revision != app.library.artist_inventory_revision {
-            return false;
-        }
-        let changed = app.library.apply_shared_album_categories(applied);
-        *known = Some((app.library.artist_inventory_revision, remote));
-        changed
-    });
-    Ok(changed)
-}
-
-fn start_shared_album_category_save(
-    weak: slint::Weak<AppWindow>,
-    state: Arc<Mutex<ApplicationState>>,
-    config: Config,
-    root: String,
-    album: MediaAlbumSnapshot,
-    category: String,
-) -> Result<(), String> {
-    if ALBUM_CATEGORY_SAVE_PENDING.swap(true, Ordering::AcqRel) {
-        return Err("An Album category is already being saved.".into());
-    }
-    std::thread::spawn(move || {
-        let result = (|| {
-            let url = coordination_database_url(&config)?
-                .ok_or_else(|| "Set the PostgreSQL coordination connection to share Album categories.".to_string())?;
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|error| format!("Unable to start Album category sync: {error}"))?;
-            runtime.block_on(async {
-                let pool = connect_pool(&url).await?;
-                save_shared_album_category(&pool, &root, &album, &category).await?;
-                Ok(sync_shared_album_categories(&pool, &state, &config, &mut None).await)
-            })
-        })();
-        if slint::invoke_from_event_loop(move || {
-            ALBUM_CATEGORY_SAVE_PENDING.store(false, Ordering::Release);
-            match result {
-                Ok(local) => {
-                    if let Ok(mut app) = state.lock() {
-                        if !same_category_catalog(&app, &config) {
-                            return;
-                        }
-                        app.operation_status = if local.is_ok() {
-                            format!(
-                                "{} shared category saved · {}",
-                                album.title,
-                                album_category_label(&category),
-                            )
-                        } else {
-                            format!(
-                                "{} shared category saved. Windows will retry applying it.",
-                                album.title,
-                            )
-                        };
-                        app.operation_tone = "green".to_string();
-                        app.push_log(format!(
-                            "Album category override · {} · {}",
-                            album.title,
-                            album_category_label(&category),
-                        ));
-                        if let Err(error) = local {
-                            app.push_log(error);
-                        }
-                    }
-                }
-                Err(error) => record_action_result(&state, Err(error)),
-            }
-            refresh_weak(&weak, &state);
-        }).is_err() {
-            ALBUM_CATEGORY_SAVE_PENDING.store(false, Ordering::Release);
-        }
-    });
-    Ok(())
-}
-
-fn start_album_coordination_worker(
-    ui: &AppWindow,
-    state: Arc<Mutex<ApplicationState>>,
-) -> Arc<AtomicBool> {
-    let stop = Arc::new(AtomicBool::new(false));
-    let Some((database, coordination_root, config)) = state.lock().ok().map(|app| {
-        let database = splined_core::media_database::database_path(&app.config.scan.cache_dir);
-        let coordination_root = if app.library.local_root.trim().is_empty() {
-            app.config.library.music_library.clone()
-        } else {
-            app.library.local_root.clone()
-        };
-        (database, coordination_root, app.config.clone())
-    }) else {
-        return stop;
-    };
-    let weak = ui.as_weak();
-    let worker_state = Arc::clone(&state);
-    let worker_stop = Arc::clone(&stop);
-    std::thread::spawn(move || {
-        // All database, credential, and filesystem work belongs on this
-        // worker. The previous implementation completed the initial SQLite
-        // projection and historical COMP backfill before the Slint event loop
-        // started, freezing the window for minutes on network storage.
-        let database_url = match coordination_database_url(&config) {
-            Ok(Some(url)) => url,
-            Ok(None) => return,
-            Err(error) => {
-                if let Ok(mut app) = worker_state.lock() {
-                    app.push_log(error);
-                }
-                return;
-            }
-        };
-        match backfill_windows_comp_track_coordination(&config) {
-            Ok(count) if count > 0 => {
-                if let Ok(mut app) = worker_state.lock() {
-                    app.push_log(format!(
-                        "Queued {count} verified historical Windows COMP write{} for coordination.",
-                        if count == 1 { "" } else { "s" }
-                    ));
-                }
-            }
-            Ok(_) => {}
-            Err(error) => {
-                if let Ok(mut app) = worker_state.lock() {
-                    app.push_log(format!(
-                        "Unable to rebuild historical COMP coordination notifications: {error}"
-                    ));
-                }
-            }
-        }
-        let mut known_states = ObservedAlbumCoordination::default();
-        let mut known_track_states = HashMap::new();
-        let mut observed_track_states = HashMap::new();
-        let mut observed_inventory_revision = None;
-        let mut pending_comp_albums = HashMap::new();
-        let mut next_comp_refresh = Instant::now();
-        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        else {
-            return;
-        };
-        runtime.block_on(async move {
-            let mut pool = None;
-            let mut connection_warning = false;
-            let mut consecutive_failures = 0_u32;
-            let mut known_categories = None;
-            let mut next_category_sync = Instant::now();
-            while !worker_stop.load(Ordering::Relaxed) {
-                let mut remote_failed = false;
-                let mut remote_succeeded = false;
-                if let Ok(states) =
-                    effective_write_states_for_catalog(&database, &coordination_root)
-                {
-                    let (changed, invalidated) = apply_album_coordination_states(
-                        &worker_state, &states, &mut known_states, read_coordinated_album_artwork,
-                    );
-                    if changed {
-                        publish_album_coordination_change(&weak, &worker_state, invalidated);
-                    }
-                }
-                if let Ok(states) = effective_track_write_states(&database) {
-                    let changed = worker_state
-                        .lock()
-                        .map(|mut app| {
-                            apply_track_coordination_states(
-                                &mut app,
-                                &states,
-                                &mut known_track_states,
-                            )
-                        })
-                        .unwrap_or_default();
-                    if changed {
-                        let target_weak = weak.clone();
-                        let refresh_state = Arc::clone(&worker_state);
-                        let _ = slint::invoke_from_event_loop(move || {
-                            refresh_weak(&target_weak, &refresh_state)
-                        });
-                    }
-                }
-                if pool.is_none() {
-                    match connect_pool(&database_url).await {
-                        Ok(connected) => {
-                            pool = Some(connected);
-                            connection_warning = false;
-                        }
-                        Err(_) if !connection_warning => {
-                            remote_failed = true;
-                            connection_warning = true;
-                            if let Ok(mut app) = worker_state.lock() {
-                                app.push_log("Album coordination is offline; successful Windows notifications remain queued locally.".to_string());
-                            }
-                        }
-                        Err(_) => remote_failed = true,
-                    }
-                }
-                if let Some(connected) = pool.as_ref() {
-                    if Instant::now() >= next_category_sync {
-                        next_category_sync = Instant::now() + Duration::from_secs(10);
-                        if sync_shared_album_categories(connected, &worker_state, &config, &mut known_categories)
-                            .await.unwrap_or(false)
-                        {
-                            let target_weak = weak.clone();
-                            let refresh_state = Arc::clone(&worker_state);
-                            let _ = slint::invoke_from_event_loop(move || {
-                                refresh_weak(&target_weak, &refresh_state)
-                            });
-                        }
-                    }
-                    // Album and COMP-track coordination are separate
-                    // contracts. Always run both lanes so an unrelated Album
-                    // row cannot suppress a verified track-scoped override.
-                    let album_synchronization = synchronize(connected, &database).await;
-                    let track_synchronization = synchronize_tracks(connected, &database).await;
-                    if album_synchronization.is_ok() {
-                        let (changed, invalidated) = effective_write_states_for_catalog(
-                            &database,
-                            &coordination_root,
-                        )
-                            .ok()
-                            .map(|states| {
-                                apply_album_coordination_states(
-                                    &worker_state, &states, &mut known_states, read_coordinated_album_artwork,
-                                )
-                            })
-                            .unwrap_or_default();
-                        if changed {
-                            publish_album_coordination_change(&weak, &worker_state, invalidated);
-                        }
-                    }
-                    if track_synchronization.is_ok() {
-                        let track_changed = effective_track_write_states(&database)
-                            .ok()
-                            .and_then(|states| {
-                                worker_state.lock().ok().map(|mut app| {
-                                    let revision = app.library.artist_inventory_revision;
-                                    if observed_inventory_revision != Some(revision) {
-                                        observed_track_states.clear();
-                                        pending_comp_albums.clear();
-                                        observed_inventory_revision = Some(revision);
-                                    }
-                                    queue_shared_comp_album_refreshes(
-                                        &app, &states, &observed_track_states,
-                                        &mut pending_comp_albums, &coordination_root,
-                                    );
-                                    let changed = apply_track_coordination_states(
-                                        &mut app,
-                                        &states,
-                                        &mut known_track_states,
-                                    );
-                                    observed_track_states = states;
-                                    changed
-                                })
-                            })
-                            .unwrap_or_default();
-                        if track_changed {
-                            let target_weak = weak.clone();
-                            let refresh_state = Arc::clone(&worker_state);
-                            let _ = slint::invoke_from_event_loop(move || {
-                                refresh_weak(&target_weak, &refresh_state)
-                            });
-                        }
-                    }
-                    if track_synchronization.is_ok() && Instant::now() >= next_comp_refresh
-                        && let Some((album_key, _)) = pending_comp_albums.iter()
-                            .max_by_key(|(_, revision)| *revision)
-                    {
-                        let album_key = album_key.clone();
-                        let tracks = shared_comp_album_scope(&worker_state, &album_key);
-                        if tracks.is_empty() {
-                            // No usable indexed album or readable folder yet.
-                            // A subsequent event or explicit refresh can retry.
-                            pending_comp_albums.remove(&album_key);
-                            next_comp_refresh = Instant::now() + Duration::from_secs(1);
-                        } else if refresh_comp_report_authority_with_pool(
-                            &worker_state, &tracks, None, connected,
-                        ).await {
-                            pending_comp_albums.remove(&album_key);
-                            next_comp_refresh = Instant::now() + Duration::from_secs(2);
-                            let target_weak = weak.clone();
-                            let refresh_state = Arc::clone(&worker_state);
-                            let _ = slint::invoke_from_event_loop(move || {
-                                refresh_weak(&target_weak, &refresh_state)
-                            });
-                        } else {
-                            next_comp_refresh = Instant::now() + Duration::from_secs(30);
-                        }
-                    }
-                    if album_synchronization.is_ok() && track_synchronization.is_ok() {
-                        remote_succeeded = true;
-                        connection_warning = false;
-                    } else {
-                        remote_failed = true;
-                        let album_error = album_synchronization
-                            .err()
-                            .unwrap_or_else(|| "connected".to_string());
-                        let track_error = track_synchronization
-                            .err()
-                            .unwrap_or_else(|| "connected".to_string());
-                        pool = None;
-                        if !connection_warning {
-                            connection_warning = true;
-                            if let Ok(mut app) = worker_state.lock() {
-                                app.push_log(format!(
-                                    "Coordination disconnected; successful Windows notifications remain queued locally. Album: {album_error}; COMP track: {track_error}"
-                                ));
-                            }
-                        }
-                    }
-                }
-                if remote_succeeded {
-                    consecutive_failures = 0;
-                } else if remote_failed {
-                    consecutive_failures = consecutive_failures.saturating_add(1);
-                }
-                let retry_delay = coordination_retry_delay(consecutive_failures);
-                let wait_steps = (retry_delay.as_millis() / 100).max(1) as usize;
-                for _ in 0..wait_steps {
-                    if worker_stop.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-            }
-        });
-    });
-    stop
-}
-
-fn run_database_upgrade_preparedness() -> Result<bool, slint::PlatformError> {
-    // Config/setup errors still belong to the normal Setup screen. This
-    // preflight handles only the supported one-way SQLite transition and never
-    // opens the PostgreSQL coordination credential.
-    if splined_core::portable::initialize_process_roots().is_err()
-        || splined_core::config_migration::migrate_config_if_needed().is_err()
-    {
-        return Ok(true);
-    }
-    let Ok(config) = splined_core::config::load_config() else {
-        return Ok(true);
-    };
-    if splined_core::settings::validate_operational_config(&config).is_err() {
-        return Ok(true);
-    }
-    let plan = match pending_database_schema_upgrade(&config) {
-        Ok(Some(plan)) => plan,
-        Ok(None) | Err(_) => return Ok(true),
-    };
-
-    let window = DatabaseUpgradeWindow::new()?;
-    window.set_source_schema(plan.from_version as i32);
-    window.set_target_schema(plan.to_version as i32);
-    window.set_database_path(plan.database_path.to_string_lossy().into_owned().into());
-    window.set_backup_directory(plan.backup_directory.to_string_lossy().into_owned().into());
-    window.set_catalog_summary(
-        format!(
-            "{:.2} MiB · {} Artists · {} Albums · {} Tracks · {} history records",
-            plan.database_size_bytes as f64 / 1_048_576.0,
-            plan.preserved.artists,
-            plan.preserved.albums,
-            plan.preserved.tracks,
-            plan.preserved.history,
-        )
-        .into(),
-    );
-    window.set_upgrade_message(
-        "Review the backup location and one-way downgrade warning. Choose Back Up & Upgrade when you are ready. SPLINED will not open the workspace until validation succeeds."
-            .into(),
-    );
-
-    let completed = Arc::new(AtomicBool::new(false));
-    let running = Arc::new(AtomicBool::new(false));
-    {
-        let weak = window.as_weak();
-        let config = config.clone();
-        let completed = Arc::clone(&completed);
-        let running = Arc::clone(&running);
-        window.on_start_upgrade(move || {
-            if running.swap(true, Ordering::SeqCst) {
-                return;
-            }
-            let Some(window) = weak.upgrade() else {
-                running.store(false, Ordering::SeqCst);
-                return;
-            };
-            window.set_upgrade_failed(false);
-            window.set_upgrade_running(true);
-            window.set_upgrade_message(
-                "Database conversion has begun. SPLINED is locked while it creates and verifies the backup, applies the additive schema, and validates preserved records. Do not close the application or disconnect this storage."
-                    .into(),
-            );
-            let weak = weak.clone();
-            let completed = Arc::clone(&completed);
-            let running = Arc::clone(&running);
-            let config = config.clone();
-            std::thread::spawn(move || {
-                let result = upgrade_database_schema(&config);
-                let _ = slint::invoke_from_event_loop(move || {
-                    running.store(false, Ordering::SeqCst);
-                    let Some(window) = weak.upgrade() else {
-                        return;
-                    };
-                    window.set_upgrade_running(false);
-                    match result {
-                        Ok(report) => {
-                            completed.store(true, Ordering::SeqCst);
-                            window.set_upgrade_complete(true);
-                            window.set_upgrade_failed(false);
-                            window.set_upgrade_message(
-                                format!(
-                                    "SQLite v{} → v{} validated. Preserved {} Albums and {} Tracks. Verified downgrade backup: {}. PostgreSQL was not accessed. Choose Open SPLINED to continue.",
-                                    report.from_version,
-                                    report.to_version,
-                                    report.preserved.albums,
-                                    report.preserved.tracks,
-                                    report.backup_path.display(),
-                                )
-                                .into(),
-                            );
-                        }
-                        Err(error) => {
-                            window.set_upgrade_complete(false);
-                            window.set_upgrade_failed(true);
-                            window.set_upgrade_message(
-                                format!(
-                                    "The conversion did not complete: {error} No catalog reset or PostgreSQL operation was requested. Review storage access, then retry or exit safely."
-                                )
-                                .into(),
-                            );
-                        }
-                    }
-                });
-            });
-        });
-    }
-    {
-        let weak = window.as_weak();
-        window.on_exit_upgrade(move || {
-            if let Some(window) = weak.upgrade()
-                && !window.get_upgrade_running()
-            {
-                let _ = window.hide();
-                let _ = slint::quit_event_loop();
-            }
-        });
-    }
-    {
-        let weak = window.as_weak();
-        let completed = Arc::clone(&completed);
-        window.on_open_splined(move || {
-            if completed.load(Ordering::SeqCst)
-                && let Some(window) = weak.upgrade()
-            {
-                let _ = window.hide();
-                let _ = slint::quit_event_loop();
-            }
-        });
-    }
-    {
-        let weak = window.as_weak();
-        window.window().on_close_requested(move || {
-            if weak
-                .upgrade()
-                .is_some_and(|window| window.get_upgrade_running())
-            {
-                slint::CloseRequestResponse::KeepWindowShown
-            } else {
-                slint::CloseRequestResponse::HideWindow
-            }
-        });
-    }
-    window.run()?;
-    Ok(completed.load(Ordering::SeqCst))
-}
-
-#[cfg(windows)]
 fn startup_display() -> Option<(windows::Win32::Foundation::RECT, u32)> {
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
@@ -6865,7 +5323,6 @@ struct WorkspaceStartup {
     restore_request: Option<PathBuf>,
     automatic_settings_import: Option<Result<Config, String>>,
     staged_archive_config: Option<Config>,
-    prompt_for_import_client_lock: bool,
     association_warning: Option<String>,
 }
 
@@ -6873,10 +5330,7 @@ fn open_startup_window() -> Result<
     (StartupWindow, Timer, tokio::sync::oneshot::Receiver<LoadedApplicationState>),
     slint::PlatformError,
 > {
-    // The shared SQLite snapshot can legitimately take several seconds over a
-    // network path.  Put a rendered, branded window on screen before that I/O
-    // begins so Windows never presents an unresponsive white application
-    // frame while the catalog is loading.
+    // Render the startup window before loading the local catalog.
     let window = StartupWindow::new()?;
     #[cfg(windows)]
     if let Some((work, dpi)) = startup_display() {
@@ -6984,7 +5438,12 @@ fn dismiss_splash_after_workspace_redraw(
 mod artist_overview_render_tests;
 mod artist_banner_display;
 
+mod local_review;
 fn main() -> Result<(), slint::PlatformError> {
+    if std::env::args().nth(1).as_deref() == Some("--local-matches") {
+        local_review::open();
+        return Ok(());
+    }
     if let Some(result) = splined_core::storage_maintenance::command() {
         if let Err(error) = result {
             eprintln!("{error}");
@@ -6995,7 +5454,6 @@ fn main() -> Result<(), slint::PlatformError> {
     record_startup_timing("startup-process begin".to_string());
     // Local and bounded: fail before any database, provider, or catalog work
     // when the embedded shared lifecycle contract is invalid.
-    let _lifecycle_policy = splined_core::lifecycle_policy::policy();
     // The software renderer is deliberately selected on Windows. It avoids
     // multi-window OpenGL context loss that previously produced white frames
     // and crashed while opening or maximizing Custom Upscale.
@@ -7033,16 +5491,6 @@ fn main() -> Result<(), slint::PlatformError> {
         None
     };
     let archive_setup_staged = staged_archive_config.is_some();
-    let prompt_for_import_client_lock = automatic_settings_import
-        .as_ref()
-        .and_then(|result| result.as_ref().ok())
-        .or(staged_archive_config.as_ref())
-        .is_some_and(|config| config.scan.sqlite_shared && !config.scan.windows_client_lock);
-    record_startup_timing("startup-upgrade-preparedness begin".to_string());
-    if !archive_setup_staged && !run_database_upgrade_preparedness()? {
-        return Ok(());
-    }
-    record_startup_timing("startup-upgrade-preparedness end".to_string());
     let association_warning =
         splined_core::file_association::register_portable_backup_association().err();
     let state_load_started = Instant::now();
@@ -7054,7 +5502,6 @@ fn main() -> Result<(), slint::PlatformError> {
         restore_request,
         automatic_settings_import,
         staged_archive_config,
-        prompt_for_import_client_lock,
         association_warning,
     };
     let startup_result = Rc::new(RefCell::new(None));
@@ -7093,7 +5540,6 @@ fn open_workspace(
         restore_request,
         automatic_settings_import,
         staged_archive_config,
-        prompt_for_import_client_lock,
         association_warning,
     } = startup;
     let archive_setup_staged = staged_archive_config.is_some();
@@ -7248,7 +5694,6 @@ fn open_workspace(
     ui.window().set_position(startup_window.window().position());
     ui.window().set_maximized(true);
     ui.set_setup_required(setup_required);
-    ui.set_import_client_lock_prompt_visible(prompt_for_import_client_lock);
     if let Some(path) = restore_request.as_deref() {
         ui.set_restore_path(SharedString::from(path.to_string_lossy().into_owned()));
         if archive_setup_staged
@@ -7281,23 +5726,16 @@ fn open_workspace(
         &preferences.diagnostics_backup_directory,
         &defaults.diagnostics,
     );
-    let snapshot_backup_directory =
-        configured_or_default(&preferences.snapshot_backup_directory, &defaults.snapshots);
     // Legacy UI/setup consumers retain the Settings Archive directory.
     ui.set_backup_directory(settings_backup_directory.clone().into());
     ui.set_settings_backup_directory(settings_backup_directory.clone().into());
     ui.set_database_backup_directory(database_backup_directory.into());
     ui.set_diagnostics_backup_directory(diagnostics_backup_directory.into());
-    ui.set_snapshot_backup_directory(snapshot_backup_directory.into());
     ui.set_backup_selected_type(SharedString::from(preferences.backup_selected_type.clone()));
     ui.set_restore_selected_type(match preferences.restore_selected_type.as_str() {
-        RESTORE_TYPE_DATABASE => RESTORE_TYPE_DATABASE.into(),
-        RESTORE_TYPE_SNAPSHOT => RESTORE_TYPE_SNAPSHOT.into(),
         _ => RESTORE_TYPE_SETTINGS.into(),
     });
     ui.set_settings_restore_path(preferences.settings_restore_path.clone().into());
-    ui.set_database_restore_path(preferences.database_restore_path.clone().into());
-    ui.set_snapshot_restore_path(preferences.snapshot_restore_path.clone().into());
     if let Some(path) = restore_request.as_deref() {
         ui.set_settings_restore_path(path.to_string_lossy().into_owned().into());
         ui.set_restore_selected_type(RESTORE_TYPE_SETTINGS.into());
@@ -7310,9 +5748,6 @@ fn open_workspace(
     ));
     ui.set_max_diagnostic_backup_files(SharedString::from(
         preferences.max_diagnostic_backup_files.clone(),
-    ));
-    ui.set_max_snapshot_backup_files(SharedString::from(
-        preferences.max_snapshot_backup_files.clone(),
     ));
     refresh_archived_backups_ui(&ui, true);
     let settings_archived = archived_backup_files_for_type(
@@ -7331,9 +5766,6 @@ fn open_workspace(
     )));
     ui.set_diagnostics_backup_schedule(SharedString::from(normalize_backup_schedule(
         &preferences.diagnostics_backup_schedule,
-    )));
-    ui.set_snapshot_backup_schedule(SharedString::from(normalize_backup_schedule(
-        &preferences.snapshot_backup_schedule,
     )));
     refresh_startup_backup_status_ui(&ui, ui_debug_log.clone());
     ui.set_backup_mode(SharedString::from(
@@ -7432,7 +5864,6 @@ fn open_workspace(
             }
         }
     };
-    let album_coordination_stop = start_album_coordination_worker(&ui, Arc::clone(&state));
     if !setup_required {
         let check_config = state.lock().ok().map(|app| app.config.clone());
         if let Some(check_config) = check_config {
@@ -7952,17 +6383,6 @@ fn open_workspace(
         },
     );
 
-    let media_classification_timer = Timer::default();
-    let classification_window = ui.as_weak();
-    let classification_state = Arc::clone(&state);
-    let classification_busy = Arc::new(AtomicBool::new(false));
-    media_classification_timer.start(TimerMode::Repeated, Duration::from_secs(5), move || {
-        refresh_shared_media_classification(
-            classification_window.clone(),
-            Arc::clone(&classification_state),
-            Arc::clone(&classification_busy),
-        );
-    });
 
     let storage_timer = Timer::default();
     let storage_weak = ui.as_weak();
@@ -8008,6 +6428,62 @@ fn open_workspace(
         });
     });
 
+    // Poll the client-specific atomic export off the UI thread. Keep the
+    // current artist and selection in place until a complete update is ready.
+    let navidrome_timer = Timer::default();
+    let navidrome_window = ui.as_weak();
+    let navidrome_state = Arc::clone(&state);
+    let importing = Arc::new(AtomicBool::new(false));
+    let restore_pending = Arc::clone(&interface_restore_pending_restart);
+    navidrome_timer.start(TimerMode::Repeated, Duration::from_secs(60), move || {
+        if restore_pending.load(Ordering::SeqCst)
+            || navidrome_window.upgrade().is_none_or(|window| window.get_setup_required())
+        {
+            return;
+        }
+        let (config, active) = {
+            let Ok(app) = navidrome_state.try_lock() else { return };
+            let Some(active) = app.library.navidrome_directory.clone() else { return };
+            if app.operation_busy || app.phase != RunPhase::Idle || importing.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            (app.config.clone(), active)
+        };
+        let state = Arc::clone(&navidrome_state);
+        let weak = navidrome_window.clone();
+        let running = Arc::clone(&importing);
+        std::thread::spawn(move || {
+            let result = splined_core::navidrome_library::changed(&config, Some(&active))
+                .map_err(|e| e.to_string())
+                .and_then(|changed| if changed {
+                    media_snapshot(&config, false).map(Some)
+                } else {
+                    Ok(None)
+                });
+            running.store(false, Ordering::SeqCst);
+            if matches!(result, Ok(None)) {
+                return;
+            }
+            let _ = slint::invoke_from_event_loop(move || {
+                {
+                    let Ok(mut app) = state.lock() else { return };
+                    if app.operation_busy || app.phase != RunPhase::Idle
+                        || app.config.library.music_library != config.library.music_library
+                        || app.config.scan.cache_dir != config.scan.cache_dir
+                        || !app.library.navidrome_directory.as_ref().is_some_and(|dir| Arc::ptr_eq(dir, &active))
+                    {
+                        return;
+                    }
+                    if let Err(error) = result.and_then(|snapshot| app.library.replace_snapshot(snapshot.unwrap())) {
+                        app.push_log(format!("Navidrome import deferred · {error}"));
+                        return;
+                    }
+                }
+                refresh_weak(&weak, &state);
+            });
+        });
+    });
+
     let scheduled_backup_timer = Timer::default();
     let scheduled_backup_weak = ui.as_weak();
     let scheduled_backup_state = Arc::clone(&state);
@@ -8042,16 +6518,11 @@ fn open_workspace(
             &preferences.diagnostics_backup_directory,
             &defaults.diagnostics,
         ));
-        let snapshot_directory = PathBuf::from(configured_or_default(
-            &preferences.snapshot_backup_directory,
-            &defaults.snapshots,
-        ));
         let settings_schedule = normalize_backup_schedule(&preferences.backup_schedule);
         let database_schedule = normalize_backup_schedule(&preferences.database_backup_schedule);
         let backup_artist_images = preferences.backup_artist_images;
         let diagnostics_schedule =
             normalize_backup_schedule(&preferences.diagnostics_backup_schedule);
-        let snapshot_schedule = normalize_backup_schedule(&preferences.snapshot_backup_schedule);
         let mut settings_due = scheduled_backup_state
             .lock()
             .is_ok_and(|app| !app.enhancement_settings_dirty && !unsaved_adjustment_defaults(&app))
@@ -8072,12 +6543,6 @@ fn open_workspace(
             diagnostics_schedule,
             "splined-diagnostics-auto",
             "json",
-        );
-        let snapshot_due = automatic_backup_is_due(
-            &snapshot_directory,
-            snapshot_schedule,
-            "splined-snapshot-auto",
-            "sqlite",
         );
         if settings_due {
             let snapshot = capture_ui_preferences(
@@ -8100,7 +6565,7 @@ fn open_workspace(
                 }
             }
         }
-        if (!settings_due && !database_due && !diagnostics_due && !snapshot_due)
+        if (!settings_due && !database_due && !diagnostics_due)
             || scheduled_backup_guard.swap(true, Ordering::SeqCst)
         {
             return;
@@ -8157,18 +6622,6 @@ fn open_workspace(
                 {
                     Ok(path) => created.push(path),
                     Err(error) => failed.push(format!("diagnostics: {error}")),
-                }
-            }
-            if snapshot_due {
-                match backup_file_in_directory(
-                    &snapshot_directory,
-                    "splined-snapshot-auto",
-                    "sqlite",
-                )
-                .and_then(|path| export_reconciliation_snapshot(&path, &config))
-                {
-                    Ok(snapshot) => created.push(snapshot.path),
-                    Err(error) => failed.push(format!("SQLite snapshot: {error}")),
                 }
             }
             if let Ok(mut app) = state.lock() {
@@ -8234,7 +6687,6 @@ fn open_workspace(
                 }
             });
         }
-        schedule_shared_policy_refresh(ui.as_weak(), Arc::clone(&state));
     }
 
     let pending_storage_root = Arc::new(Mutex::new(None));
@@ -8254,14 +6706,12 @@ fn open_workspace(
         preference_timer,
         webp_timer,
         database_monitor_timer,
-        media_classification_timer,
         storage_timer,
         scheduled_backup_timer,
     );
     let shutdown: WorkspaceShutdown = Box::new(move || {
         drop(timers);
         let _ = ui.hide();
-        album_coordination_stop.store(true, Ordering::Relaxed);
         if let Some(stop) = embed_queue_stop {
             stop.store(true, Ordering::Relaxed);
         }
@@ -8368,39 +6818,6 @@ fn preserve_filter_state(replacement: &mut ApplicationState, previous: &Applicat
     } else if previous.last_known_classification.file.is_some() {
         restore_windows_classification(replacement);
     }
-    replacement.album_override_writers = previous.album_override_writers.clone();
-    replacement.comp_track_override_writers = previous.comp_track_override_writers.clone();
-    replacement.comp_track_override_events = previous.comp_track_override_events.clone();
-    replacement.comp_track_report_events = previous.comp_track_report_events.clone();
-    if replacement.config.scan.postgres_coordination {
-        replacement.comp_track_postgres_completion =
-            previous.comp_track_postgres_completion.clone();
-        for album in &mut replacement.library.albums {
-            let mut recorded = 0;
-            for track in &mut album.snapshot.compilation_tracks {
-                if let Some(completion) = replacement
-                    .comp_track_postgres_completion
-                    .get_mut(&track.path.to_ascii_lowercase())
-                {
-                    if *completion == PostgresCompCompletion::UnresolvedWrite {
-                        track.embedded_artwork_recorded = false;
-                    } else if track.embedded_artwork_recorded
-                        && *completion == PostgresCompCompletion::Pending
-                    {
-                        *completion = PostgresCompCompletion::Recorded;
-                    } else {
-                        track.embedded_artwork_recorded =
-                            *completion != PostgresCompCompletion::Pending;
-                    }
-                }
-                recorded += i64::from(track.embedded_artwork_recorded);
-            }
-            if !album.snapshot.compilation_tracks.is_empty() {
-                album.snapshot.compilation_completed_tracks = recorded;
-            }
-        }
-    }
-    replacement.saved_compilation_report_swaps = previous.saved_compilation_report_swaps.clone();
     replacement.media_filter_locked = previous.media_filter_locked;
     replacement.media_indicator_exclusions = previous.media_indicator_exclusions.clone();
     replacement.candidate_filter_locked = previous.candidate_filter_locked;
@@ -8464,7 +6881,6 @@ fn migrate_legacy_media_presentation(config: &mut Config, preferences: &UiPrefer
 }
 
 fn apply_ui_preferences(state: &mut ApplicationState, preferences: &UiPreferences) {
-    state.saved_compilation_report_swaps = preferences.compilation_report_swaps.clone();
     state.artist_lookup_overrides = preferences
         .artist_lookup_overrides
         .iter()
@@ -8614,7 +7030,6 @@ fn parse_status_filter(value: &str) -> StatusFilter {
             StatusFilter::PartialTimeout
         }
         "albums complete" | "album complete" | "artist complete" => StatusFilter::ArtistComplete,
-        "overridden" => StatusFilter::Overridden,
         "artist contains bypass" | "artist bypass" => StatusFilter::Bypassed,
         _ => StatusFilter::All,
     }
@@ -9008,8 +7423,6 @@ fn embed_compilation_report_preview(
                 app.operation_busy = false;
                 if let Ok(completed) = result.as_ref() {
                     let path = track.to_ascii_lowercase();
-                    app.comp_track_postgres_completion.remove(&path);
-                    app.comp_track_override_writers.remove(&path);
                     if let Some(entry) = app.library.albums.iter().find(|item| item.snapshot.album_key == album) {
                         let mut tracks = entry.snapshot.compilation_tracks.clone();
                         if let Some(item) = tracks.iter_mut().find(|item| item.path.eq_ignore_ascii_case(&track)) {
@@ -9163,7 +7576,6 @@ fn hydrate_fallback_album(
             refresh_weak(&weak, &state);
             if let Some(tracks) = authority_scope {
                 std::thread::spawn(move || {
-                    refresh_comp_report_authority(&state, &tracks, selection_epoch);
                     for track in &tracks {
                         if !track.completed {
                             cached_embedded_front_metadata(&track.path);
@@ -10186,28 +8598,7 @@ fn unknown_artist_action(
                 .storage
                 .lock()
                 .map_err(|_| "Artist biography storage is unavailable.".to_string())?;
-            let (store, shared) = SharedArtistBiographies::connect(&config)
-                .and_then(|store| {
-                    let shared = store
-                        .as_ref()
-                        .map(|store| store.load(&artist, &artist_mbid))
-                        .transpose()?
-                        .flatten();
-                    Ok((store, shared))
-                })
-                .unwrap_or_else(|error| {
-                    if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
-                        log.record(format!(
-                            "shared-artist-biography-read-failed artist={artist} error={error}"
-                        ));
-                    }
-                    (None, None)
-                });
-            let existing = match shared.as_ref() {
-                Some(saved) => Some(saved.profile.clone()),
-                None => load_unknown_artist_biography(&config, &artist)?
-                    .or_else(|| displayed.filter(|_| store.is_none())),
-            };
+            let existing = load_unknown_artist_biography(&config, &artist)?.or(displayed);
             let generated_is_active = existing.as_ref().is_some_and(|saved| saved.active);
             let current = existing.clone();
             if let Some(saved) = existing.as_ref().filter(|saved| saved.active) {
@@ -10226,14 +8617,7 @@ fn unknown_artist_action(
                 Some(prepare_unknown_artist_art(&config)?)
             };
             if !review {
-                if let Some(store) = store {
-                    store.save(&artist, shared.as_ref(), &profile, &related_mbid)?;
-                    let current = store.load(&artist, &artist_mbid)?
-                        .map(|saved| saved.profile);
-                    return Ok((review, paths, current));
-                } else {
                     save_unknown_artist_biography(&config, &artist, &profile)?;
-                }
             }
             Ok::<_, String>((review, paths, if review { current } else { Some(profile) }))
         })();
@@ -10544,7 +8928,6 @@ fn activate_library_row(
         if app.library.show_tracks {
             let result = app.library.select_album_exclusive(key, include_bypassed);
             if result == SelectionResult::Changed {
-                app.compilation_report_swap = None;
                 app.compilation_report_collapsed_albums.clear();
                 synchronize_fallback_album(&mut app);
                 app.operation_status =
@@ -11235,15 +9618,12 @@ fn is_sqlite_backup_path(path: &Path) -> bool {
 }
 
 const RESTORE_TYPE_SETTINGS: &str = "Restore Saved Settings";
-const RESTORE_TYPE_DATABASE: &str = "Restore SQLite Database";
-const RESTORE_TYPE_SNAPSHOT: &str = "Restore SQLite Database Snapshot";
 
 #[derive(Debug, Clone)]
 struct BackupDefaultDirectories {
     settings: PathBuf,
     database: PathBuf,
     diagnostics: PathBuf,
-    snapshots: PathBuf,
 }
 
 fn backup_default_directories() -> BackupDefaultDirectories {
@@ -11252,7 +9632,6 @@ fn backup_default_directories() -> BackupDefaultDirectories {
         settings: storage.path("backup_config_windows"),
         database: storage.path("backup_sqlite"),
         diagnostics: storage.path("diagnostics"),
-        snapshots: storage.path("snapshots"),
     }
 }
 
@@ -11266,8 +9645,6 @@ fn configured_or_default(value: &str, default: &Path) -> String {
 
 fn selected_restore_path(ui: &AppWindow) -> String {
     match ui.get_restore_selected_type().as_str() {
-        RESTORE_TYPE_DATABASE => ui.get_database_restore_path().to_string(),
-        RESTORE_TYPE_SNAPSHOT => ui.get_snapshot_restore_path().to_string(),
         _ => ui.get_settings_restore_path().to_string(),
     }
 }
@@ -11366,16 +9743,12 @@ fn bind_backup_password_reset(ui: &AppWindow) {
 
 fn selected_restore_directory(ui: &AppWindow) -> PathBuf {
     match ui.get_restore_selected_type().as_str() {
-        RESTORE_TYPE_DATABASE => PathBuf::from(ui.get_database_backup_directory().as_str()),
-        RESTORE_TYPE_SNAPSHOT => PathBuf::from(ui.get_snapshot_backup_directory().as_str()),
         _ => PathBuf::from(ui.get_settings_backup_directory().as_str()),
     }
 }
 
 fn restore_artifact_spec(restore_type: &str) -> (&'static str, &'static str) {
     match restore_type {
-        RESTORE_TYPE_DATABASE => ("splined-database", "sqlite"),
-        RESTORE_TYPE_SNAPSHOT => ("splined-snapshot", "sqlite"),
         _ => ("splined-settings", "spl"),
     }
 }
@@ -11445,34 +9818,15 @@ fn resolved_setup_directory(value: &str) -> PathBuf {
     }
 }
 
-fn database_monitor_for_config(
-    config: &Config,
-) -> splined_core::media_state_policy::DatabaseMonitorPresentation {
-    match database_monitor_backend(config) {
-        "current" => database_monitor_presentation("current", "current"),
-        "postgres" => {
-            database_monitor_presentation("postgres", postgres_database_monitor_health(config))
-        }
-        _ => sqlite_database_monitor_for_config(config),
-    }
+fn database_monitor_for_config(config: &Config) -> splined_core::media_state_policy::DatabaseMonitorPresentation {
+    sqlite_database_monitor_for_config(config)
 }
 
-fn database_monitor_backend(config: &Config) -> &'static str {
-    if config.scan.postgres_coordination {
-        "postgres"
-    } else if config.scan.sqlite_shared {
-        "sqlite"
-    } else {
-        "current"
-    }
-}
+fn database_monitor_backend(_: &Config) -> &'static str { "sqlite" }
 
 fn sqlite_database_monitor_for_config(
     config: &Config,
 ) -> splined_core::media_state_policy::DatabaseMonitorPresentation {
-    if !config.scan.sqlite_shared {
-        return database_monitor_presentation("current", "current");
-    }
     let path = database_path(resolved_setup_directory(&config.scan.cache_dir));
     if !path.is_file() {
         return database_monitor_presentation("sqlite", "available");
@@ -11488,30 +9842,6 @@ fn sqlite_database_monitor_for_config(
     .map(|_| "good")
     .unwrap_or("broken");
     database_monitor_presentation("sqlite", health)
-}
-
-fn postgres_database_monitor_health(config: &Config) -> &'static str {
-    let url = match coordination_database_url(config) {
-        Ok(Some(url)) => url,
-        Ok(None) | Err(_) => return "available",
-    };
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
-        return "broken";
-    };
-    let result: Result<(), String> = runtime.block_on(async move {
-        let pool = connect_pool(&url).await?;
-        let query = sqlx::query_scalar::<_, i32>("SELECT 1")
-            .fetch_one(&pool)
-            .await
-            .map(|_| ())
-            .map_err(|error| format!("PostgreSQL monitor check failed: {error}"));
-        pool.close().await;
-        query
-    });
-    if result.is_ok() { "good" } else { "broken" }
 }
 
 fn apply_database_monitor_ui(
@@ -11553,360 +9883,6 @@ fn refresh_database_monitor_async(
     });
 }
 
-fn validate_setup_shared_policy_targets(
-    config: &Config,
-    validated: Option<&ValidatedSetupPostgres>,
-) -> Result<(), String> {
-    if !config.scan.postgres_coordination {
-        if !config.scan.sqlite_shared {
-            return Ok(());
-        }
-        let path = media_state_policy_path(config)?;
-        if path.is_file() {
-            let existing = fs::read_to_string(&path).map_err(|error| {
-                format!(
-                    "Unable to read existing media-state policy {}: {error}",
-                    path.display()
-                )
-            })?;
-            validate_media_state_policy(&existing)?;
-        }
-        let comp_path = comp_report_policy_path(config)?;
-        if comp_path.is_file() {
-            let existing = fs::read_to_string(&comp_path).map_err(|error| {
-                format!(
-                    "Unable to read existing COMP report policy {}: {error}",
-                    comp_path.display()
-                )
-            })?;
-            validate_comp_report_policy(&existing)?;
-        }
-        return Ok(());
-    }
-    let validated = validated.ok_or_else(|| {
-        "Test and validate the WebGUI PostgreSQL connection before saving Setup.".to_string()
-    })?;
-    validate_media_state_policy(&validated.snapshot.media_state.policy_json)?;
-    validate_comp_report_policy(&validated.snapshot.comp_report.policy_json)?;
-
-    let comp_path = comp_report_policy_path(config)?;
-    if comp_path.is_file() {
-        let existing = fs::read_to_string(&comp_path).map_err(|error| {
-            format!(
-                "Unable to read existing COMP report policy {}: {error}",
-                comp_path.display()
-            )
-        })?;
-        validate_comp_report_policy(&existing)?;
-        let existing_value = serde_json::from_str::<serde_json::Value>(&existing)
-            .map_err(|error| format!("Existing COMP report policy is invalid: {error}"))?;
-        let validated_value =
-            serde_json::from_str::<serde_json::Value>(&validated.snapshot.comp_report.policy_json)
-                .map_err(|error| format!("PostgreSQL COMP report policy is invalid: {error}"))?;
-        if existing_value != validated_value {
-            return Err(format!(
-                "Setup will not overwrite the different existing COMP report policy {}. Choose another Provider Credential Directory or reconcile it before saving Setup.",
-                comp_path.display()
-            ));
-        }
-    }
-
-    let coordination_path = credential_path(config, ALBUM_COORDINATION_PROVIDER)?;
-    if coordination_path.is_file() {
-        let existing = load_editor(config, ALBUM_COORDINATION_PROVIDER)?;
-        if existing.server_url.trim() != validated.editor.server_url.trim()
-            || existing.username.trim() != validated.editor.username.trim()
-            || existing.secret != validated.editor.secret
-        {
-            return Err(format!(
-                "Setup will not overwrite the different existing Album Coordination credential {}. Choose another Provider Credential Directory or test the saved connection in Settings.",
-                coordination_path.display()
-            ));
-        }
-    }
-
-    Ok(())
-}
-
-fn install_setup_shared_policy(
-    config: &Config,
-    validated: Option<&ValidatedSetupPostgres>,
-) -> Result<Option<i64>, String> {
-    validate_setup_shared_policy_targets(config, validated)?;
-    if !config.scan.postgres_coordination {
-        if config.scan.sqlite_shared {
-            splined_core::media_state_policy::ensure_policy(config)?;
-            splined_core::comp_report_policy::ensure_policy(config)?;
-        }
-        return Ok(None);
-    }
-    let validated = validated.expect("validated PostgreSQL setup checked by preflight");
-    let coordination_path = credential_path(config, ALBUM_COORDINATION_PROVIDER)?;
-    if !coordination_path.is_file() {
-        save_editor(config, &validated.editor)?;
-    }
-    activate_media_state_policy_revision(
-        &validated.snapshot.media_state.policy_json,
-        validated.snapshot.media_state.revision,
-    )?;
-    let comp_path = comp_report_policy_path(config)?;
-    if comp_path.is_file() {
-        activate_comp_report_policy(
-            &validated.snapshot.comp_report.policy_json,
-            validated.snapshot.comp_report.revision,
-        )?;
-    } else {
-        save_comp_report_policy(
-            &comp_path,
-            &validated.snapshot.comp_report.policy_json,
-            validated.snapshot.comp_report.revision,
-        )?;
-    }
-    Ok(Some(validated.snapshot.media_state.revision))
-}
-
-fn save_media_state_policy_with_authority(
-    config: &Config,
-    text: &str,
-) -> Result<Option<i64>, String> {
-    validate_media_state_policy(text)?;
-    if !media_state_postgres_configured(config) {
-        let policy_path = media_state_policy_path(config)?;
-        save_media_state_policy(&policy_path, text)?;
-        return Ok(None);
-    }
-    let database_url = load_album_coordination_database_url(config)?.ok_or_else(|| {
-        "PostgreSQL media-state authority is configured but its authorization is unavailable."
-            .to_string()
-    })?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("Unable to start PostgreSQL policy save: {error}"))?;
-    let snapshot = runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(15), async {
-            let pool = connect_pool(&database_url).await?;
-            let result = save_postgres_policy(&pool, text).await;
-            pool.close().await;
-            result
-        })
-        .await
-        .map_err(|_| "PostgreSQL policy save timed out after 15 seconds.".to_string())?
-    })?;
-    activate_media_state_policy_revision(&snapshot.policy_json, snapshot.revision)?;
-    Ok(Some(snapshot.revision))
-}
-
-fn save_comp_report_policy_with_authority(
-    config: &Config,
-    text: &str,
-) -> Result<Option<i64>, String> {
-    validate_comp_report_policy(text)?;
-    let policy_path = comp_report_policy_path(config)?;
-    let database_url = if config.scan.postgres_coordination {
-        load_album_coordination_database_url(config)?
-    } else {
-        None
-    };
-    let Some(database_url) = database_url else {
-        save_comp_report_policy(&policy_path, text, 0)?;
-        return Ok(None);
-    };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("Unable to start PostgreSQL COMP policy save: {error}"))?;
-    let snapshot = runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(15), async {
-            let pool = connect_pool(&database_url).await?;
-            let result = save_postgres_comp_report_policy(&pool, text).await;
-            pool.close().await;
-            result
-        })
-        .await
-        .map_err(|_| "PostgreSQL COMP report policy save timed out after 15 seconds.".to_string())?
-    })?;
-    save_comp_report_policy(&policy_path, &snapshot.policy_json, snapshot.revision)?;
-    Ok(Some(snapshot.revision))
-}
-
-fn fetch_shared_policy_snapshots(config: &Config) -> Result<Option<SharedPolicySnapshots>, String> {
-    if !media_state_postgres_configured(config) {
-        return Ok(None);
-    }
-    let Some(database_url) = load_album_coordination_database_url(config)? else {
-        return Ok(None);
-    };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("Unable to start PostgreSQL policy refresh: {error}"))?;
-    let snapshot = runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            let pool = connect_pool(&database_url).await?;
-            let result: Result<SharedPolicySnapshots, String> = async {
-                Ok(SharedPolicySnapshots {
-                    media_state: fetch_postgres_policy(&pool).await?,
-                    comp_report: fetch_postgres_comp_report_policy(&pool).await?,
-                })
-            }
-            .await;
-            pool.close().await;
-            result
-        })
-        .await
-        .map_err(|_| "PostgreSQL shared-policy check timed out after 5 seconds.".to_string())?
-    })?;
-    Ok(Some(snapshot))
-}
-
-fn schedule_shared_policy_refresh(
-    weak: slint::Weak<AppWindow>,
-    state: Arc<Mutex<ApplicationState>>,
-) {
-    let config = state
-        .lock()
-        .ok()
-        .and_then(|app| media_state_postgres_configured(&app.config).then(|| app.config.clone()));
-    let Some(config) = config else {
-        return;
-    };
-    std::thread::spawn(move || {
-        let snapshots = match fetch_shared_policy_snapshots(&config) {
-            Ok(Some(snapshots)) => snapshots,
-            Ok(None) => return,
-            Err(error) => {
-                if let Ok(mut app) = state.lock() {
-                    app.push_log(format!(
-                        "WARNING: PostgreSQL shared-policy authorization failed; the validated local media-state JSON remains active: {error}"
-                    ));
-                }
-                let _ = slint::invoke_from_event_loop(move || refresh_weak(&weak, &state));
-                return;
-            }
-        };
-
-        loop {
-            let ready = state
-                .lock()
-                .ok()
-                .is_some_and(|app| app.phase == RunPhase::Idle && !app.operation_busy);
-            if ready {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-
-        let result = (|| -> Result<String, String> {
-            let mut app = state
-                .lock()
-                .map_err(|_| "Windows application state is unavailable".to_string())?;
-            if app.phase != RunPhase::Idle || app.operation_busy {
-                return Err("processing resumed before shared policies could activate".to_string());
-            }
-            let mut activated = Vec::new();
-            let prior_media_state_revision = active_media_state_policy_revision();
-            activate_media_state_policy_revision(
-                &snapshots.media_state.policy_json,
-                snapshots.media_state.revision,
-            )?;
-            if snapshots.media_state.revision != prior_media_state_revision {
-                activated.push(format!("media-state r{}", snapshots.media_state.revision));
-            }
-            if snapshots.comp_report.revision > active_comp_report_policy_revision() {
-                let path = comp_report_policy_path(&app.config)?;
-                save_comp_report_policy(
-                    &path,
-                    &snapshots.comp_report.policy_json,
-                    snapshots.comp_report.revision,
-                )?;
-                activated.push(format!("COMP report r{}", snapshots.comp_report.revision));
-            }
-            let message = if activated.is_empty() {
-                format!(
-                    "PostgreSQL shared policies are current (media-state r{}, COMP report r{}).",
-                    snapshots.media_state.revision, snapshots.comp_report.revision
-                )
-            } else {
-                format!(
-                    "Activated PostgreSQL shared policy after processing became idle: {}.",
-                    activated.join(" · ")
-                )
-            };
-            app.push_log(message.clone());
-            Ok(message)
-        })();
-
-        if let Err(error) = result
-            && let Ok(mut app) = state.lock()
-        {
-            app.push_log(format!(
-                "WARNING: PostgreSQL shared policies were fetched but not activated; the validated local media-state JSON remains active: {error}"
-            ));
-        }
-        let _ = slint::invoke_from_event_loop(move || refresh_weak(&weak, &state));
-    });
-}
-
-fn activate_media_classification(
-    app: &mut ApplicationState,
-    snapshot: splined_core::media_classification_settings::SharedSnapshot,
-) {
-    app.banner_sync_frame_letters = snapshot.settings.banner_sync_frame_letters;
-    app.banner_random_harmony = snapshot.settings.banner_random_harmony;
-    app.config.media_classification = snapshot.settings.clone();
-    app.shared_media_classification = Some(snapshot);
-}
-
-fn refresh_shared_media_classification(
-    weak: slint::Weak<AppWindow>,
-    state: Arc<Mutex<ApplicationState>>,
-    busy: Arc<AtomicBool>,
-) {
-    let Some(config) = state.lock().ok().and_then(|app| {
-        (app.config.media_classification.sharing_enabled
-            && !app.media_classification_dirty
-            && !app.media_classification_saving
-            && app.phase == RunPhase::Idle)
-            .then(|| app.config.clone())
-    }) else {
-        return;
-    };
-    if busy.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    std::thread::spawn(move || {
-        if let Ok(snapshot) = exchange_media_classification(&config, None, false) {
-            let _ = slint::invoke_from_event_loop(move || {
-                let changed = state.lock().is_ok_and(|mut app| {
-                    if app.media_classification_dirty
-                        || app.media_classification_saving
-                        || app.phase != RunPhase::Idle
-                        || !app.config.media_classification.sharing_enabled
-                        || app.config.media_classification != config.media_classification
-                        || app.config.credentials.credential_dir
-                            != config.credentials.credential_dir
-                        || app.shared_media_classification.as_ref() == Some(&snapshot)
-                    {
-                        return false;
-                    }
-                    if app.config.media_classification_local.is_none() {
-                        let mut local = app.config.media_classification.clone();
-                        local.sharing_enabled = false;
-                        app.config.media_classification_local = Some(local);
-                    }
-                    activate_media_classification(&mut app, snapshot);
-                    true
-                });
-                if changed {
-                    refresh_weak(&weak, &state);
-                }
-            });
-        }
-        busy.store(false, Ordering::Release);
-    });
-}
-
 fn save_media_classification_async(
     weak: slint::Weak<AppWindow>,
     state: Arc<Mutex<ApplicationState>>,
@@ -11917,36 +9893,12 @@ fn save_media_classification_async(
     }
     app.media_classification_saving = true;
     let draft = app.config.media_classification.clone();
-    let local = app.config.media_classification_local.clone();
-    let known_snapshot = app.shared_media_classification.clone();
     let wheel = (app.wheel_hue_shift_degrees, app.wheel_brightness_percent);
     drop(app);
     std::thread::spawn(move || {
         let result = (|| {
             let mut config = splined_core::config::load_config()?;
-            let snapshot = if draft.sharing_enabled {
-                if !config.media_classification.sharing_enabled
-                    || config.media_classification_local.is_none()
-                {
-                    let mut retained = local.unwrap_or_else(|| config.media_classification.clone());
-                    retained.sharing_enabled = false;
-                    config.media_classification_local = Some(retained);
-                }
-                let previous = config
-                    .media_classification
-                    .sharing_enabled
-                    .then_some(known_snapshot.as_ref())
-                    .flatten();
-                let validated = draft.clone().normalized();
-                let snapshot =
-                    exchange_media_classification(&config, Some((&validated, previous)), false)?;
-                config.media_classification = snapshot.settings.clone();
-                Some(snapshot)
-            } else {
                 config.media_classification = draft.clone().normalized();
-                config.media_classification_local = None;
-                None
-            };
             let config = splined_core::settings::save_config(&config)?;
             let mut preferences = splined_core::settings::load_ui_preferences()?;
             (
@@ -11954,19 +9906,14 @@ fn save_media_classification_async(
                 preferences.wheel_brightness_percent,
             ) = wheel;
             splined_core::settings::save_ui_preferences(&preferences)?;
-            Ok::<_, String>((
-                config.media_classification,
-                config.media_classification_local,
-                snapshot,
-            ))
+            Ok::<_, String>(config.media_classification)
         })();
         let _ = slint::invoke_from_event_loop(move || {
             let status = match state.lock() {
                 Ok(mut app) => {
                     app.media_classification_saving = false;
                     match result {
-                        Ok((settings, local, snapshot)) => {
-                            app.config.media_classification_local = local;
+                    Ok(settings) => {
                             if app.config.media_classification == draft
                                 && (app.wheel_hue_shift_degrees, app.wheel_brightness_percent)
                                     == wheel
@@ -11976,7 +9923,6 @@ fn save_media_classification_async(
                                 app.banner_random_harmony = settings.banner_random_harmony;
                                 app.media_classification_dirty = false;
                             }
-                            app.shared_media_classification = snapshot;
                             Ok(())
                         }
                         Err(error) => Err(error),
@@ -11984,13 +9930,6 @@ fn save_media_classification_async(
                 }
                 Err(_) => return,
             };
-            if let Some(ui) = weak.upgrade() {
-                ui.set_media_classification_conflict(
-                    status.as_ref().is_err_and(|error| {
-                        error.starts_with("Shared Media Classification changed.")
-                    }),
-                );
-            }
             if status.is_ok()
                 && let Ok(mut app) = state.lock()
             {
@@ -12005,9 +9944,8 @@ fn save_media_classification_async(
 fn preview_setup_database_path_ui(ui: &AppWindow, value: &str) {
     let value = value.trim();
     if value.is_empty() {
-        ui.set_setup_database_network_path(false);
         ui.set_setup_database_summary(
-            "Choose the directory that owns splined.db; Setup will report whether it is new or existing."
+            "Choose the directory that owns workspace-v4.sqlite; Setup will report whether it is new or existing."
                 .into(),
         );
         return;
@@ -12016,7 +9954,6 @@ fn preview_setup_database_path_ui(ui: &AppWindow, value: &str) {
     let network = is_remote_path(&directory);
     let database = database_path(&directory);
     let database_display = splined_core::portable::display_path(&database);
-    ui.set_setup_database_network_path(network);
     ui.set_setup_database_summary(
         format!(
             "{} SQLite target · {} · Existing-file details are checked when Setup starts.",
@@ -12027,41 +9964,47 @@ fn preview_setup_database_path_ui(ui: &AppWindow, value: &str) {
     );
 }
 
+fn launch_database_directory() -> Result<PathBuf, String> {
+    let root = splined_core::portable::state_root()?.join("v4_common");
+    Ok(splined_core::storage::Storage::default_path_at(&root, "sqlite"))
+}
+
 fn update_setup_storage_fields(ui: &AppWindow, path: &str, config: Option<&Config>) {
-    let Ok(storage) = splined_core::storage::Storage::new(Path::new(path.trim())) else {
+    use splined_core::portable::display_path;
+    use splined_core::storage::Storage;
+
+    let Ok(storage) = Storage::new(Path::new(path.trim())) else {
+        // A partially typed root must not clear the user's other folder choices.
         ui.set_setup_storage_has_config(false);
-        ui.set_settings_database_dir(SharedString::default());
-        ui.set_settings_shared_artist_art_dir(SharedString::default());
-        ui.set_settings_temporary_cache_dir(SharedString::default());
-        ui.set_settings_log_dir(SharedString::default());
-        ui.set_settings_credential_dir(SharedString::default());
-        ui.set_settings_sample_dir(SharedString::default());
-        ui.set_setup_database_network_path(false);
-        ui.set_setup_database_summary("Choose an absolute Storage Root.".into());
         return;
     };
-    use splined_core::portable::display_path;
-    let display = |purpose| display_path(&storage.path(purpose));
-    let configured = |purpose, value: Option<&str>| {
-        value.filter(|path| !path.trim().is_empty())
-            .map_or_else(|| display(purpose), str::to_owned)
+    let previous = ui.get_setup_defaults_root();
+    let previous = Path::new(previous.as_str());
+    let effective = config.map(|config| storage.clone().with_directories(&config.windows_directories));
+    let selected = |purpose, current: SharedString| -> SharedString {
+        if let Some(effective) = &effective {
+            return display_path(&effective.path(purpose)).into();
+        }
+        // Move only defaults when the root changes. SQLite stays with the launcher.
+        if !current.trim().is_empty() && (purpose == "sqlite"
+            || Path::new(current.trim()) != Storage::default_path_at(previous, purpose))
+        {
+            return current;
+        }
+        if purpose == "sqlite" && let Ok(local) = launch_database_directory() {
+            return display_path(&local).into();
+        }
+        display_path(&storage.path(purpose)).into()
     };
-    let preferences = config.map(|config| &config.windows_directories);
-    let database = display("sqlite");
-    ui.set_settings_database_dir(database.clone().into());
-    ui.set_settings_shared_artist_art_dir(
-        configured("artist_art", preferences.map(|dirs| dirs.artist_art.as_str())).into(),
-    );
-    ui.set_settings_temporary_cache_dir(display("tmp").into());
-    ui.set_settings_log_dir(
-        configured("sqlite_logs", preferences.map(|dirs| dirs.logs.as_str())).into(),
-    );
-    ui.set_settings_credential_dir(display("credentials_windows").into());
-    ui.set_settings_sample_dir(
-        configured("samples", preferences.map(|dirs| dirs.samples.as_str())).into(),
-    );
-    ui.set_setup_storage_has_config(storage.path("config_windows").join("config.toml").is_file());
-    preview_setup_database_path_ui(ui, &database);
+    ui.set_settings_database_dir(selected("sqlite", ui.get_settings_database_dir()));
+    ui.set_settings_shared_artist_art_dir(selected("artist_art", ui.get_settings_shared_artist_art_dir()));
+    ui.set_settings_temporary_cache_dir(selected("tmp", ui.get_settings_temporary_cache_dir()));
+    ui.set_settings_log_dir(selected("sqlite_logs", ui.get_settings_log_dir()));
+    ui.set_settings_credential_dir(selected("credentials_windows", ui.get_settings_credential_dir()));
+    ui.set_settings_sample_dir(selected("samples", ui.get_settings_sample_dir()));
+    ui.set_setup_defaults_root(display_path(storage.root()).into());
+    ui.set_setup_storage_has_config(storage.path("config_windows").join("workspace.toml").is_file());
+    preview_setup_database_path_ui(ui, ui.get_settings_database_dir().as_str());
 }
 
 fn setup_storage_selection(path: &Path) -> Result<splined_core::storage::Storage, String> {
@@ -12071,7 +10014,7 @@ fn setup_storage_selection(path: &Path) -> Result<splined_core::storage::Storage
 
 fn read_existing_setup_configuration(storage: &splined_core::storage::Storage) -> Result<Config, String> {
     splined_core::config::load_config_at_path(
-        &storage.path("config_windows").join("config.toml"),
+        &storage.path("config_windows").join("workspace.toml"),
         &splined_core::portable::state_root()?,
     )
 }
@@ -12098,7 +10041,6 @@ fn bind_setup_storage_selection(ui: &AppWindow, settings_draft: Arc<Mutex<Config
             ui.set_setup_message("Choose the Storage Root and Music Library to continue.".into());
         }
         ui.set_settings_storage_checking(false);
-        ui.set_setup_postgres_validated(false);
         let candidate = setup_storage_selection(Path::new(path.trim()));
         let selected_path = match &candidate {
             Ok(storage) if selected => splined_core::portable::display_path(storage.root()),
@@ -12231,7 +10173,6 @@ fn inspect_setup_database_path_ui(ui: &AppWindow, value: &str) {
             database_display
         ),
     };
-    ui.set_setup_database_network_path(network);
     ui.set_setup_database_summary(summary.into());
 }
 
@@ -12264,7 +10205,6 @@ fn refresh_backup_summaries(ui: &AppWindow) -> Option<PathBuf> {
     let settings = PathBuf::from(ui.get_settings_backup_directory().as_str());
     let database = PathBuf::from(ui.get_database_backup_directory().as_str());
     let diagnostics = PathBuf::from(ui.get_diagnostics_backup_directory().as_str());
-    let snapshots = PathBuf::from(ui.get_snapshot_backup_directory().as_str());
     ui.set_backup_settings_summary(
         backup_summary_text(
             "Saved Settings Directory",
@@ -12298,89 +10238,16 @@ fn refresh_backup_summaries(ui: &AppWindow) -> Option<PathBuf> {
         )
         .into(),
     );
-    ui.set_backup_snapshot_summary(
-        backup_summary_text(
-            "SQLite Database Snapshots",
-            &snapshots,
-            ui.get_snapshot_backup_schedule().as_str(),
-            ui.get_max_snapshot_backup_files().as_str(),
-            "splined-snapshot",
-            "sqlite",
-        )
-        .into(),
-    );
-    let stats = backup_directory_stats(&snapshots, "splined-snapshot", "sqlite");
-    ui.set_snapshot_current_max(
-        format!(
-            "{} / {}",
-            stats.count,
-            max_files_display(ui.get_max_snapshot_backup_files().as_str())
-        )
-        .into(),
-    );
-    ui.set_snapshot_total_size(human_file_size(stats.total_bytes).into());
-    stats.latest
-}
-
-fn latest_snapshot_status(latest: Option<&Path>) -> String {
-    latest.map_or_else(
-        || "No authoritative snapshot has been created yet.".to_string(),
-        |path| match validate_reconciliation_snapshot(path) {
-            Ok(validation) => format!(
-                "{} · quick_check = ok · schema v{} · SHA-256 {}…",
-                path.file_name()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or("snapshot.sqlite"),
-                validation.schema_version,
-                &validation.sha256[..12.min(validation.sha256.len())]
-            ),
-            Err(error) => format!(
-                "{} · INVALID: {error}",
-                path.file_name()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or("snapshot.sqlite")
-            ),
-        },
-    )
+    None
 }
 
 fn refresh_backup_status_ui(ui: &AppWindow) {
-    let latest = refresh_backup_summaries(ui);
-    ui.set_snapshot_latest_status(latest_snapshot_status(latest.as_deref()).into());
+    refresh_backup_summaries(ui);
+}
+fn refresh_startup_backup_status_ui(ui: &AppWindow, _: Option<UiDebugLog>) {
+    refresh_backup_status_ui(ui);
 }
 
-fn refresh_startup_backup_status_ui(ui: &AppWindow, log: Option<UiDebugLog>) {
-    const CHECKING: &str = "Checking the latest SQLite snapshot…";
-    let Some(latest) = refresh_backup_summaries(ui) else {
-        ui.set_snapshot_latest_status(latest_snapshot_status(None).into());
-        return;
-    };
-
-    ui.set_snapshot_latest_status(CHECKING.into());
-    let directory = ui.get_snapshot_backup_directory().to_string();
-    let weak = ui.as_weak();
-    // An optional backup integrity check must not delay the first usable frame.
-    Timer::single_shot(Duration::ZERO, move || {
-        std::thread::spawn(move || {
-            let started = Instant::now();
-            let status = latest_snapshot_status(Some(&latest));
-            if let Some(log) = log {
-                log.record(format!(
-                    "startup-snapshot-check elapsed_ms={}",
-                    started.elapsed().as_millis()
-                ));
-            }
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = weak.upgrade()
-                    && ui.get_snapshot_backup_directory().as_str() == directory
-                    && ui.get_snapshot_latest_status().as_str() == CHECKING
-                {
-                    ui.set_snapshot_latest_status(status.into());
-                }
-            });
-        });
-    });
-}
 
 fn normalize_backup_schedule(value: &str) -> &'static str {
     match value.trim().to_ascii_lowercase().as_str() {
@@ -12590,8 +10457,6 @@ fn archived_backup_files_for_type(directory: &Path, restore_type: &str) -> Vec<P
 
 fn set_selected_restore_path(ui: &AppWindow, value: SharedString) {
     match ui.get_restore_selected_type().as_str() {
-        RESTORE_TYPE_DATABASE => ui.set_database_restore_path(value),
-        RESTORE_TYPE_SNAPSHOT => ui.set_snapshot_restore_path(value),
         _ => ui.set_settings_restore_path(value),
     }
 }
@@ -12711,10 +10576,6 @@ fn enforce_backup_file_limits(preferences: &UiPreferences) -> Result<usize, Stri
         &preferences.diagnostics_backup_directory,
         &defaults.diagnostics,
     ));
-    let snapshots = PathBuf::from(configured_or_default(
-        &preferences.snapshot_backup_directory,
-        &defaults.snapshots,
-    ));
     let mut removed = 0;
     for (directory, prefix, extension, requested) in [
         (
@@ -12734,12 +10595,6 @@ fn enforce_backup_file_limits(preferences: &UiPreferences) -> Result<usize, Stri
             "splined-diagnostics-",
             "json",
             preferences.max_diagnostic_backup_files.as_str(),
-        ),
-        (
-            snapshots.as_path(),
-            "splined-snapshot-",
-            "sqlite",
-            preferences.max_snapshot_backup_files.as_str(),
         ),
     ] {
         if let Some(limit) = backup_file_limit(requested) {
@@ -12854,6 +10709,9 @@ fn load_application_state(
             let mut setup = splined_core::config::parse_config(include_str!("../config.example.toml"))
                 .expect("windows/config.example.toml must remain a valid Config v5 draft");
             if let Ok(storage) = splined_core::portable::installation_storage() {
+                if let Ok(directory) = launch_database_directory() {
+                    setup.windows_directories.database = splined_core::portable::display_path(&directory);
+                }
                 setup.apply_storage(&storage);
             }
             setup.library.music_library.clear();
@@ -12889,12 +10747,6 @@ fn load_application_state(
         state.push_log(format!("SETUP REQUIRED: {error}"));
         return (state, true, first_error);
     }
-    record_startup_timing(if media_state_postgres_configured(&config) {
-        "startup-shared-policy local_media_state_json_active postgres_authorization_deferred"
-            .to_string()
-    } else {
-        "startup-shared-policy local_media_state_json_authority".to_string()
-    });
     record_startup_timing("startup-cache-cleanup begin".to_string());
     let _ = progress.send("Cleaning disposable local artwork caches…");
     let cache_cleanups: Vec<_> = runtime_temporary_cache_paths(&config)
@@ -12918,10 +10770,9 @@ fn load_application_state(
         }
     };
     record_startup_timing(format!(
-        "startup-database elapsed_ms={} albums={} shared={}",
+        "startup-database elapsed_ms={} albums={}",
         snapshot_started.elapsed().as_millis(),
         snapshot.albums.len(),
-        config.scan.sqlite_shared
     ));
     let diagnostics = startup_diagnostics(&config, &snapshot);
     let model_started = Instant::now();
@@ -14158,7 +12009,10 @@ fn bind_embed_queue(
     state: Arc<Mutex<ApplicationState>>,
     controller: Arc<ScanController>,
 ) -> Result<Arc<AtomicBool>, String> {
-    let database = embed_queue::local_queue_path()?;
+    let database = {
+        let app = state.lock().map_err(|_| "The Windows workspace is unavailable.")?;
+        embed_queue::local_queue_path(&app.config)?
+    };
     let worker_lock = embed_queue::lock_worker(&database)?;
     embed_queue::recover_interrupted(&database)?;
     sync_embed_queue_locks(&state, &database)?;
@@ -15297,14 +13151,14 @@ fn bind_callbacks(
                     )
                 })?;
                 let imported = splined_core::media_classification_settings::import_spl(&text)?;
-                let (current, shared_snapshot) = {
+                    let current = {
                     let app = state
                         .lock()
                         .map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
                     if app.media_classification_saving {
                         return Err("Wait for Media Classification to finish saving.".into());
                     }
-                    (app.config.clone(), app.shared_media_classification.clone())
+                        app.config.clone()
                 };
                 let mut merged =
                     splined_core::media_classification_settings::apply_import(&current, &imported)?;
@@ -15313,33 +13167,6 @@ fn bind_callbacks(
                     &mut preferences,
                     &imported.interface,
                 )?;
-                // Complete all portable-format and cross-client validation
-                // before either persisted Settings document is changed.
-                let imported_classification = imported.config.get("media_classification").is_some();
-                let snapshot =
-                    if imported_classification && merged.media_classification.sharing_enabled {
-                        if merged.media_classification_local.is_none() {
-                            let mut local = current.media_classification.clone();
-                            local.sharing_enabled = false;
-                            merged.media_classification_local = Some(local);
-                        }
-                        if load_album_coordination_database_url(&merged)?.is_some() {
-                            let snapshot = exchange_media_classification(
-                                &merged,
-                                Some((&merged.media_classification, shared_snapshot.as_ref())),
-                                true,
-                            )?;
-                            merged.media_classification = snapshot.settings.clone();
-                            Some(snapshot)
-                        } else {
-                            None
-                        }
-                    } else {
-                        if imported_classification {
-                            merged.media_classification_local = None;
-                        }
-                        None
-                    };
                 let saved_config = splined_core::settings::save_config(&merged)?;
                 splined_core::settings::save_ui_preferences(&preferences)?;
                 *saved_preferences.borrow_mut() = preferences.clone();
@@ -15350,10 +13177,6 @@ fn bind_callbacks(
                         .lock()
                         .map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
                     app.config = saved_config;
-                    if imported_classification {
-                        app.shared_media_classification = snapshot;
-                        app.media_classification_dirty = false;
-                    }
                     apply_ui_preferences(&mut app, &preferences);
                     app.appearance_mode = normalized_appearance.clone();
                     app.service_status = format!(
@@ -15425,7 +13248,6 @@ fn bind_callbacks(
                     ("Saved Settings Backup Directory", &preferences.settings_backup_directory),
                     ("SQLite Database Backup Directory", &preferences.database_backup_directory),
                     ("Diagnostic Summary Backup Directory", &preferences.diagnostics_backup_directory),
-                    ("Snapshot Directory", &preferences.snapshot_backup_directory),
                 ] {
                     splined_core::config::validate_local_directory(path, label)?;
                 }
@@ -15433,7 +13255,6 @@ fn bind_callbacks(
                     ("Saved Settings Max Files", preferences.max_settings_backup_files.as_str()),
                     ("SQLite Database Max Files", preferences.max_database_backup_files.as_str()),
                     ("Diagnostic Summary Max Files", preferences.max_diagnostic_backup_files.as_str()),
-                    ("SQLite Snapshot Max Files", preferences.max_snapshot_backup_files.as_str()),
                 ] {
                     value.trim().parse::<usize>().map_err(|_| {
                         format!("{label} must be zero or a positive whole number.")
@@ -15831,22 +13652,11 @@ fn bind_callbacks(
     {
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
-        ui.on_swap_compilation_report(move || {
-            if let Ok(mut app) = state.lock() {
-                toggle_compilation_report_swap(&mut app);
-            }
-            refresh_weak(&weak, &state);
-        });
-    }
-    {
-        let state = Arc::clone(&state);
-        let weak = ui.as_weak();
         ui.on_save_compilation_report(move || {
             let Ok(mut app) = state.lock() else { return };
             if app.operation_busy || app.phase != RunPhase::Idle {
                 return;
             }
-            if pending_compilation_report_swap(&app).is_none() {
                 let targets = existing_comp_report_targets(&app);
                 if targets.is_empty() {
                     return;
@@ -15857,77 +13667,6 @@ fn bind_callbacks(
                 drop(app);
                 refresh_weak(&weak, &state);
                 save_existing_comp_report_artwork(Arc::clone(&state), weak.clone(), config, targets);
-                return;
-            }
-            let (Some(scope), Some(desired)) = (compilation_report_swap_scope(&app), pending_compilation_report_swap(&app)) else { return };
-            let desired = desired.clone();
-            let changes = app.compilation_report_swap_changes.values()
-                .map(|(id, revision, _)| (id.clone(), *revision)).collect::<Vec<_>>();
-            let report = app.compilation_report_artist.clone();
-            if changes.is_empty() {
-                let result = save_compilation_report_swap(&mut app, write_compilation_report_swap_preferences);
-                if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
-                    log.record(format!(
-                        "comp-report-swap-save artist={report:?} shared=false saved={}",
-                        result.is_ok()
-                    ));
-                }
-                drop(app);
-                record_action_result(&state, result);
-                refresh_weak(&weak, &state);
-                return;
-            }
-            app.operation_busy = true;
-            app.operation_status = "Saving shared COMP status…".into();
-            let config = app.config.clone();
-            drop(app);
-            refresh_weak(&weak, &state);
-            let state = Arc::clone(&state);
-            let weak = weak.clone();
-            std::thread::spawn(move || {
-                let result: Result<Option<HashMap<String, TrackWriteState>>, String> = (|| {
-                    let url = coordination_database_url(&config)?.ok_or_else(|| "Enable PostgreSQL coordination before saving a shared COMP swap.".to_string())?;
-                    let database = database_path(&config.scan.cache_dir);
-                    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|error| error.to_string())?;
-                    runtime.block_on(async {
-                        let pool = connect_pool(&url).await?;
-                        save_comp_report_swaps(&pool, &changes).await?;
-                        Ok(synchronize_tracks(&pool, &database).await.ok())
-                    })
-                })();
-                if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
-                    log.record(format!(
-                        "comp-report-swap-save artist={report:?} shared=true tracks={} saved={} projected={}",
-                        changes.len(),
-                        result.is_ok(),
-                        matches!(&result, Ok(Some(_)))
-                    ));
-                }
-                if let Ok(mut app) = state.lock() {
-                    app.operation_busy = false;
-                    match result {
-                        Ok(states) => {
-                            if let Some(states) = states {
-                                let mut previous = app.comp_track_report_events.values()
-                                    .map(|event| (event.relative_track_path.clone(), event.clone())).collect();
-                                apply_track_coordination_states(&mut app, &states, &mut previous);
-                            }
-                            if let Err(error) = persist_compilation_report_swap(&mut app, scope, desired, write_compilation_report_swap_preferences) {
-                                app.compilation_report_swap = None;
-                                app.compilation_report_swap_changes.clear();
-                                app.operation_status = "Shared COMP status saved · unable to save local reversal preference".into();
-                                app.push_log(error);
-                            }
-                        }
-                        Err(error) => {
-                            app.last_error = Some(error.clone());
-                            app.operation_status = error;
-                            app.operation_tone = "red".into();
-                        }
-                    }
-                }
-                let _ = slint::invoke_from_event_loop(move || refresh_weak(&weak, &state));
-            });
         });
     }
     {
@@ -16358,7 +14097,6 @@ fn bind_callbacks(
                 "Albums Complete" | "Album Complete" | "Artist Complete" => {
                     StatusFilter::ArtistComplete
                 }
-                "Overridden" => StatusFilter::Overridden,
                 "Artist Contains Bypass" | "Artist Bypass" => StatusFilter::Bypassed,
                 _ => StatusFilter::All,
             };
@@ -16404,19 +14142,6 @@ fn bind_callbacks(
                     .album_category_dialog(key.as_str())
                     .map(|(title, _)| title)
                     .ok_or_else(|| "Album not found in the current library.".to_string())?;
-                if app.config.scan.postgres_coordination {
-                    let album = app.library.albums.iter()
-                        .find(|album| album.snapshot.album_key.eq_ignore_ascii_case(key.as_str()))
-                        .map(|album| album.snapshot.clone())
-                        .ok_or_else(|| "Album not found in the current library.".to_string())?;
-                    start_shared_album_category_save(
-                        weak.clone(), Arc::clone(&state), app.config.clone(),
-                        app.library.local_root.clone(), album, category.to_string(),
-                    )?;
-                    app.operation_status = format!("Saving the shared category for {title}…");
-                    app.operation_tone = "busy".to_string();
-                    return Ok(());
-                }
                 save_album_category_override(&app.config, key.as_str(), category)?;
                 let label = app
                     .library
@@ -17182,13 +14907,12 @@ fn bind_callbacks(
                 else {
                     return;
                 };
-                refresh_comp_report_authority(&state, &report, plan.selection_epoch);
                 let pending_paths = if let Ok(app) = state.lock() {
                     if !artist_compilation_report_request_is_current(&app, &artist, generation) {
                         return;
                     }
                     report = artist_compilation_report_tracks(&app);
-                    report.iter().filter(|track| !track.completed && comp_track_pending_artwork(&app, &track.path))
+                    report.iter().filter(|track| !track.completed)
                         .map(|track| track.path.clone()).collect::<HashSet<_>>()
                 } else {
                     return;
@@ -17397,7 +15121,6 @@ fn bind_callbacks(
             }
             if let Ok(mut app) = state_for_close.lock() {
                 close_artist_compilation_report(&mut app);
-                app.compilation_report_swap = None;
             }
             if let Some(ui) = weak_for_close.upgrade() {
                 ui.set_confirm_compilation_repair(false);
@@ -17490,14 +15213,9 @@ fn bind_callbacks(
                         aborted = true;
                         break;
                     }
-                    match repair_compilation_thumb_from_embedded(&config, track, &plan.cache_dir, plan.side, || {
-                        read_postgres_comp_repair_album(&config, track)
-                    }) {
+                        match repair_compilation_thumb_from_embedded(&config, track, &plan.cache_dir, plan.side) {
                         Ok(true) => {
                             repaired += 1;
-                            if let Ok(mut app) = state.lock() {
-                                app.comp_track_override_writers.insert(track.to_string_lossy().to_ascii_lowercase(), "windows".into());
-                            }
                         }
                         Ok(false) => {}
                         Err(error) => errors.push(error),
@@ -17932,8 +15650,7 @@ fn bind_callbacks(
                         let artist = (app.library.view == LibraryView::Artists && !app.library.show_tracks)
                             .then_some(app.library.focused_artist.as_deref()).flatten();
                         let artist_hidden = artist.is_some_and(|name| {
-                            let key = app.artist_indicator_keys.get(&artist_projection_identity(name))
-                                .map(String::as_str).unwrap_or("");
+                            let key = artist_display_indicator(&app, name);
                             media_indicator_hidden(&app, "ARTIST", key)
                         });
                         app.library.albums.iter().filter(|album| {
@@ -18003,7 +15720,7 @@ fn bind_callbacks(
                 app.push_log(if rebuild {
                     "Full Refresh DB started; music files will not be changed.".into()
                 } else {
-                    "Incremental library reconciliation started; music files will not be changed."
+                    "Incremental library refresh started; music files will not be changed."
                         .into()
                 });
             }
@@ -18037,7 +15754,7 @@ fn bind_callbacks(
                                 app.push_log(if rebuild {
                                     "Full Refresh DB completed.".into()
                                 } else {
-                                    "Incremental library reconciliation completed.".into()
+                                    "Incremental library refresh completed.".into()
                                 });
                             }
                             Err(error) if error.to_ascii_lowercase().contains("cancelled") => {
@@ -18055,7 +15772,7 @@ fn bind_callbacks(
                                 app.operation_status = if rebuild {
                                     format!("Full Refresh DB failed · {error}")
                                 } else {
-                                    format!("Library reconciliation failed · {error}")
+                                    format!("Library refresh failed · {error}")
                                 };
                                 app.operation_tone = "red".into();
                                 app.last_error = Some(error.clone());
@@ -20030,38 +17747,6 @@ fn bind_callbacks(
     {
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
-        ui.on_media_classification_sharing_changed(move |enabled| {
-            if let Ok(mut app) = state.lock() {
-                if !enabled && let Some(local) = app.config.media_classification_local.clone() {
-                    app.config.media_classification = local;
-                }
-                app.config.media_classification.sharing_enabled = enabled;
-                app.media_classification_dirty = true;
-            }
-            refresh_weak(&weak, &state);
-        });
-    }
-    {
-        let state = Arc::clone(&state);
-        let weak = ui.as_weak();
-        let busy = Arc::new(AtomicBool::new(false));
-        ui.on_reload_shared_media_classification(move || {
-            if let Ok(mut app) = state.lock() {
-                app.media_classification_dirty = false;
-            }
-            if let Some(ui) = weak.upgrade() {
-                ui.set_media_classification_conflict(false);
-            }
-            refresh_shared_media_classification(
-                weak.clone(),
-                Arc::clone(&state),
-                Arc::clone(&busy),
-            );
-        });
-    }
-    {
-        let state = Arc::clone(&state);
-        let weak = ui.as_weak();
         ui.on_media_classification_enabled_changed(move |key, enabled| {
             if let Ok(mut app) = state.lock() {
                 app.config
@@ -20260,7 +17945,17 @@ fn bind_callbacks(
         });
     }
     {
-        let weak = ui.as_weak();
+    let weak = ui.as_weak();
+    ui.on_use_launch_database(move || {
+        if let Some(ui) = weak.upgrade() && let Ok(directory) = launch_database_directory() {
+            let path = splined_core::portable::display_path(&directory);
+            ui.set_settings_database_dir(path.clone().into());
+            ui.set_settings_section_dirty(true);
+            inspect_setup_database_path_ui(&ui, &path);
+        }
+    });
+
+    let weak = ui.as_weak();
         ui.on_setup_database_path_edited(move |path| {
             if let Some(ui) = weak.upgrade() {
                 preview_setup_database_path_ui(&ui, path.as_str());
@@ -20313,6 +18008,9 @@ fn bind_callbacks(
                     let (Some(path), Some(ui)) = (selected, weak.upgrade()) else {
                         return;
                     };
+                    if matches!(target.as_str(), "database" | "credentials" | "temporary") {
+                        ui.set_settings_section_dirty(true);
+                    }
                     match target.as_str() {
                         "configuration" if ui.get_setup_required()
                             && !ui.get_setup_saving() && !ui.get_setup_storage_pinned() => {
@@ -20410,7 +18108,6 @@ fn bind_callbacks(
                 .map(|ui| match kind.as_str() {
                     "database" => ui.get_database_backup_directory().to_string(),
                     "diagnostics" => ui.get_diagnostics_backup_directory().to_string(),
-                    "snapshot" => ui.get_snapshot_backup_directory().to_string(),
                     _ => ui.get_settings_backup_directory().to_string(),
                 })
                 .unwrap_or_default();
@@ -20430,7 +18127,6 @@ fn bind_callbacks(
                         match kind.as_str() {
                             "database" => ui.set_database_backup_directory(path.into()),
                             "diagnostics" => ui.set_diagnostics_backup_directory(path.into()),
-                            "snapshot" => ui.set_snapshot_backup_directory(path.into()),
                             _ => ui.set_settings_backup_directory(path.into()),
                         }
                         refresh_backup_status_ui(&ui);
@@ -20575,7 +18271,6 @@ fn bind_service_callbacks(
             .map(|app| app.config.clone())
             .unwrap_or_default(),
     ));
-    let validated_setup_postgres = Arc::new(Mutex::new(None::<ValidatedSetupPostgres>));
     let setup_portable_interface = Arc::new(Mutex::new(None::<toml::Table>));
     bind_setup_storage_selection(ui, Arc::clone(&settings_draft));
     {
@@ -20746,15 +18441,13 @@ fn bind_service_callbacks(
                 }
                 let (mut config, pending_classification) = {
                     let app = state.lock().map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
-                    (app.config.clone(), app.media_classification_dirty.then(|| (
+                    (app.config.clone(), app.media_classification_dirty.then(||
                         app.config.media_classification.clone(),
-                        app.config.media_classification_local.clone(),
-                    )))
+                    ))
                 };
                 if pending_classification.is_some() {
                     let persisted = splined_core::config::load_config()?;
                     config.media_classification = persisted.media_classification;
-                    config.media_classification_local = persisted.media_classification_local;
                 }
                 if section == "Sources" {
                     config.source_policies = settings_draft
@@ -20763,13 +18456,33 @@ fn bind_service_callbacks(
                         .source_policies
                         .clone();
                 }
+                let prior_database = config.scan.cache_dir.clone();
+                let prior_credentials = config.credentials.credential_dir.clone();
                 apply_settings_section_ui(&ui, &mut config, &section)?;
-                if section == "Connections" {
+                // Queue workers and provider policy readers are bound for the session.
+                // On a folder switch never replay their old state into the new folder.
+                let switch_directories = (section == "Library"
+                    && Path::new(&config.scan.cache_dir) != Path::new(&prior_database))
+                    || (section == "Connections"
+                        && Path::new(&config.credentials.credential_dir) != Path::new(&prior_credentials));
+                if switch_directories {
+                    if pending_classification.is_some() {
+                        return Err("Save Media Classification before changing working folders.".into());
+                    }
+                    let app = state.lock().map_err(|_| "The Windows workspace is unavailable.")?;
+                    if ui.get_operation_busy() || ui.get_embed_panel_running()
+                        || ui.get_embed_panel_staging_count() > 0
+                        || app.embed_album_states.values().any(|status| matches!(status.as_str(), "queued" | "running"))
+                    {
+                        return Err("Wait for active tasks and embedding to finish before changing working folders.".into());
+                    }
+                }
+                if section == "Connections" && !switch_directories {
                     validate_media_state_policy(
                         ui.get_settings_media_state_policy_json().as_str(),
                     )?;
                     validate_comp_report_policy(
-                        ui.get_settings_comp_report_policy_json().as_str(),
+                            ui.get_settings_comp_report_policy_json().as_str(),
                     )?;
                 }
                 let config = if section == "Library" {
@@ -20782,46 +18495,44 @@ fn bind_service_callbacks(
                 } else {
                     splined_core::settings::save_config(&config)?
                 };
+                if switch_directories {
+                    if section == "Library" {
+                        let mut preferences = splined_core::settings::load_ui_preferences()?;
+                        apply_saved_message_preferences(
+                            &mut preferences, ui.get_settings_disable_intro_message(),
+                            ui.get_settings_disable_confirmation_messages(),
+                        );
+                        splined_core::settings::save_ui_preferences(&preferences)?;
+                    }
+                    return slint::quit_event_loop().map_err(|error| error.to_string());
+                }
                 if section != "Library" {
                     if section == "Connections" {
-                        let revision = save_media_state_policy_with_authority(
-                            &config,
+                        save_media_state_policy(
+                            &media_state_policy_path(&config)?,
                             ui.get_settings_media_state_policy_json().as_str(),
                         )?;
                         set_media_state_policy_palette(&ui);
                         ui.set_settings_media_state_policy_json(
                             media_state_policy_json().into(),
                         );
-                        ui.set_settings_media_state_policy_status(match revision {
-                            Some(revision) => format!(
-                                "Validated, saved to PostgreSQL revision {revision}, and active"
-                            )
-                            .into(),
-                            None => "Validated, saved locally, and active".into(),
-                        });
-                        let revision = save_comp_report_policy_with_authority(
-                            &config,
-                            ui.get_settings_comp_report_policy_json().as_str(),
+                        ui.set_settings_media_state_policy_status("Saved locally".into());
+                        save_comp_report_policy(
+                            &comp_report_policy_path(&config)?,
+                            ui.get_settings_comp_report_policy_json().as_str(), 0,
                         )?;
                         ui.set_settings_comp_report_policy_json(
                             splined_core::comp_report_policy::policy_json().into(),
                         );
-                        ui.set_settings_comp_report_policy_status(match revision {
-                            Some(revision) => format!(
-                                "Validated, saved to PostgreSQL revision {revision}, mirrored locally, and active"
-                            )
-                            .into(),
-                            None => "Validated, saved locally, and active".into(),
-                        });
+                        ui.set_settings_comp_report_policy_status("Saved locally".into());
                     }
                     {
                         let mut app = state.lock().map_err(|_| {
                             "The SPLINED application state is unavailable.".to_string()
                         })?;
                         apply_saved_non_library_settings(&ui, &mut app, config.clone(), &section)?;
-                        if let Some((draft, local)) = pending_classification {
+                        if let Some(draft) = pending_classification {
                             app.config.media_classification = draft;
-                            app.config.media_classification_local = local;
                         }
                     }
                     if section == "Sources" {
@@ -20851,15 +18562,9 @@ fn bind_service_callbacks(
                 let prior_preferences = state
                     .lock()
                     .map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
-                if prior_preferences.config.scan.postgres_coordination != config.scan.postgres_coordination {
-                    replacement.service_status =
-                        "PostgreSQL coordination setting saved. Restart SPLINED to apply it.".to_string();
-                }
-                replacement.shared_media_classification = prior_preferences.shared_media_classification.clone();
                 replacement.media_classification_dirty = prior_preferences.media_classification_dirty;
-                if let Some((draft, local)) = pending_classification {
+                if let Some(draft) = pending_classification {
                     replacement.config.media_classification = draft;
-                    replacement.config.media_classification_local = local;
                 }
                 replacement.disable_intro_message = if section == "Library" {
                     ui.get_settings_disable_intro_message()
@@ -21010,74 +18715,6 @@ fn bind_service_callbacks(
         let weak = ui.as_weak();
         let state = Arc::clone(&state);
         let settings_draft = Arc::clone(&settings_draft);
-        ui.on_choose_import_client_lock(move |enable| {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
-            ui.set_import_client_lock_prompt_visible(false);
-            if !enable {
-                if let Ok(mut app) = state.lock() {
-                    app.service_status = "Extra .client-lock remains off; SQLite locking is still active.".to_string();
-                }
-                refresh_weak(&weak, &state);
-                return;
-            }
-            if ui.get_setup_required() {
-                ui.set_settings_windows_client_lock(true);
-                if let Ok(mut draft) = settings_draft.lock() {
-                    draft.scan.windows_client_lock = true;
-                }
-                ui.set_setup_message("Extra .client-lock selected. Review the paths, then Save & Open Settings; you can turn it off here if this PC cannot acquire it.".into());
-                return;
-            }
-            let candidate = match state.lock() {
-                Ok(app) => {
-                    let mut config = app.config.clone();
-                    config.scan.windows_client_lock = true;
-                    config
-                }
-                Err(_) => return,
-            };
-            if let Ok(mut app) = state.lock() {
-                app.service_status = "Checking the extra shared-database lock…".to_string();
-            }
-            refresh_weak(&weak, &state);
-            let weak = weak.clone();
-            let state = Arc::clone(&state);
-            let settings_draft = Arc::clone(&settings_draft);
-            std::thread::spawn(move || {
-                let result = media_snapshot(&candidate, false)
-                    .and_then(|_| splined_core::settings::save_config(&candidate));
-                let _ = slint::invoke_from_event_loop(move || {
-                    match result {
-                        Ok(saved) => {
-                            if let Ok(mut app) = state.lock() {
-                                app.config = saved.clone();
-                                app.service_status = "Extra .client-lock enabled for this installation.".to_string();
-                            }
-                            if let Ok(mut draft) = settings_draft.lock() {
-                                *draft = saved.clone();
-                            }
-                            if let Some(ui) = weak.upgrade() {
-                                ui.set_settings_windows_client_lock(true);
-                            }
-                        }
-                        Err(error) => {
-                            record_action_result(
-                                &state,
-                                Err(format!("Could not enable extra .client-lock; SPLINED continues with it off: {error}")),
-                            );
-                        }
-                    }
-                    refresh_weak(&weak, &state);
-                });
-            });
-        });
-    }
-    {
-        let weak = ui.as_weak();
-        let state = Arc::clone(&state);
-        let settings_draft = Arc::clone(&settings_draft);
         let setup_portable_interface = Arc::clone(&setup_portable_interface);
         ui.on_load_setup_settings_file(move || {
             let Some(ui) = weak.upgrade() else {
@@ -21108,9 +18745,6 @@ fn bind_service_callbacks(
                 return;
             };
             read_setup_library_fields(&ui, &mut current);
-            current.scan.sqlite_shared = ui.get_settings_sqlite_shared();
-            current.scan.windows_client_lock = ui.get_settings_windows_client_lock();
-            current.scan.postgres_coordination = ui.get_setup_postgres_choice() == "yes";
             ui.set_setup_saving(true);
             ui.set_setup_progress_failed(false);
             ui.set_setup_progress_phase("Reading Settings Archive".into());
@@ -21147,7 +18781,7 @@ fn bind_service_callbacks(
                                 }
                                 ui.set_setup_progress_phase("Settings loaded".into());
                                 ui.set_setup_progress_detail(
-                                    "Review every path and shared-database choice before saving."
+                                    "Review the music and storage paths before saving."
                                         .into(),
                                 );
                                 if let Ok(mut draft) = settings_draft.lock() {
@@ -21192,110 +18826,6 @@ fn bind_service_callbacks(
         let weak = ui.as_weak();
         let state = Arc::clone(&state);
         let settings_draft = Arc::clone(&settings_draft);
-        let validated_setup_postgres = Arc::clone(&validated_setup_postgres);
-        ui.on_test_setup_postgres(move |server, username, password| {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
-            let editor = CredentialEditor {
-                provider: ALBUM_COORDINATION_PROVIDER.to_string(),
-                server_url: server.trim().to_string(),
-                auth_method: "password".to_string(),
-                username: username.trim().to_string(),
-                secret: password.to_string(),
-                status: "Testing".to_string(),
-                ..CredentialEditor::default()
-            };
-            let selected_root = ui.get_settings_configuration_dir().trim().to_owned();
-            let editor = settings_draft
-                .lock()
-                .map_err(|_| "The structured Settings draft is unavailable.".to_string())
-                .and_then(|config| {
-                    let storage = splined_core::storage::Storage::new(Path::new(&selected_root))?;
-                    let mut config = config.clone();
-                    config.apply_storage(&storage);
-                    resolve_masked_editor(&config, &editor)
-                });
-            let editor = match editor {
-                Ok(editor) => editor,
-                Err(error) => {
-                    ui.set_setup_postgres_validated(false);
-                    ui.set_setup_postgres_status(error.clone().into());
-                    record_action_result(&state, Err(error));
-                    return;
-                }
-            };
-            ui.set_setup_postgres_validated(false);
-            ui.set_setup_postgres_status(
-                "Testing PostgreSQL, coordination schema, media-state policy, and COMP report policy…"
-                    .into(),
-            );
-            if let Ok(mut staged) = validated_setup_postgres.lock() {
-                *staged = None;
-            }
-            let weak = weak.clone();
-            let state = Arc::clone(&state);
-            let validated_setup_postgres = Arc::clone(&validated_setup_postgres);
-            std::thread::spawn(move || {
-                let result = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|error| format!("Unable to start the PostgreSQL test: {error}"))
-                    .and_then(|runtime| {
-                        runtime.block_on(async {
-                            tokio::time::timeout(
-                                Duration::from_secs(15),
-                                test_album_coordination_policy(&editor),
-                            )
-                            .await
-                            .map_err(|_| {
-                                "PostgreSQL validation timed out after 15 seconds.".to_string()
-                            })?
-                        })
-                    });
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = weak.upgrade() {
-                        if ui.get_settings_configuration_dir().trim() != selected_root {
-                            return;
-                        }
-                        match result {
-                            Ok(snapshot) => {
-                                let media_revision = snapshot.media_state.revision;
-                                let comp_revision = snapshot.comp_report.revision;
-                                if let Ok(mut staged) = validated_setup_postgres.lock() {
-                                    *staged = Some(ValidatedSetupPostgres {
-                                        editor,
-                                        snapshot,
-                                    });
-                                }
-                                ui.set_setup_postgres_validated(true);
-                                ui.set_setup_postgres_status(
-                                    format!(
-                                        "Validated PostgreSQL · media-state revision {media_revision} · COMP report revision {comp_revision}. Files will be created only when Setup is saved."
-                                    )
-                                    .into(),
-                                );
-                                if let Ok(mut app) = state.lock() {
-                                    app.last_error = None;
-                                }
-                            }
-                            Err(error) => {
-                                ui.set_setup_postgres_validated(false);
-                                ui.set_setup_postgres_status(error.clone().into());
-                                record_action_result(&state, Err(error));
-                            }
-                        }
-                    }
-                    refresh_weak(&weak, &state);
-                });
-            });
-        });
-    }
-    {
-        let weak = ui.as_weak();
-        let state = Arc::clone(&state);
-        let settings_draft = Arc::clone(&settings_draft);
-        let validated_setup_postgres = Arc::clone(&validated_setup_postgres);
         let setup_portable_interface = Arc::clone(&setup_portable_interface);
         ui.on_save_setup(move || {
             let Some(ui) = weak.upgrade() else {
@@ -21317,57 +18847,12 @@ fn bind_service_callbacks(
                 if config.scan.scan_library_dir.trim().is_empty() {
                     config.scan.scan_library_dir = config.library.music_library.clone();
                 }
-                config.scan.postgres_coordination = ui.get_setup_postgres_choice() == "yes";
-                let validated_postgres = if config.scan.postgres_coordination {
-                    if !ui.get_setup_postgres_validated() {
-                        return Err(
-                            "Test and validate the PostgreSQL connection before saving Setup."
-                                .to_string(),
-                        );
-                    }
-                    let staged = validated_setup_postgres
-                        .lock()
-                        .map_err(|_| {
-                            "The validated PostgreSQL Setup connection is unavailable."
-                                .to_string()
-                        })?
-                        .clone()
-                        .ok_or_else(|| {
-                            "Test and validate the PostgreSQL connection before saving Setup."
-                                .to_string()
-                        })?;
-                    let current = resolve_masked_editor(
-                        &config,
-                        &CredentialEditor {
-                            provider: ALBUM_COORDINATION_PROVIDER.to_string(),
-                            server_url: ui.get_setup_postgres_server().trim().to_string(),
-                            auth_method: "password".to_string(),
-                            username: ui.get_setup_postgres_username().trim().to_string(),
-                            secret: ui.get_setup_postgres_password().to_string(),
-                            ..CredentialEditor::default()
-                        },
-                    )?;
-                    if staged.editor.server_url.trim() != current.server_url.trim()
-                        || staged.editor.username.trim() != current.username.trim()
-                        || staged.editor.secret != current.secret
-                    {
-                        return Err(
-                            "The PostgreSQL fields changed after validation. Test the connection again."
-                                .to_string(),
-                        );
-                    }
-                    Some(staged)
-                } else {
-                    None
-                };
-                validate_setup_shared_policy_targets(&config, validated_postgres.as_ref())?;
                 Ok::<_, String>((
                     config,
                     storage,
-                    validated_postgres,
                 ))
             })();
-            let (config, storage, validated_postgres) =
+            let (config, storage) =
                 match prepared {
                 Ok(prepared) => prepared,
                 Err(error) => {
@@ -21389,8 +18874,6 @@ fn bind_service_callbacks(
             ui.set_setup_progress_phase(
                 if database_path(resolved_setup_directory(&config.scan.cache_dir)).is_file() {
                     "Opening existing SQLite database"
-                } else if config.scan.sqlite_shared {
-                    "Preparing shared SQLite database"
                 } else {
                     "Preparing local SQLite database"
                 }
@@ -21419,7 +18902,6 @@ fn bind_service_callbacks(
             std::thread::spawn(move || {
                 let result = (|| {
                     let config = splined_core::settings::save_setup_config(&config, &storage)?;
-                    install_setup_shared_policy(&config, validated_postgres.as_ref())?;
                     let progress_weak = weak.clone();
                     let progress_batch =
                         i64::try_from(config.scan.index_batch_size.clamp(1, 64)).unwrap_or(16);
@@ -21554,7 +19036,6 @@ fn bind_service_callbacks(
                     identifier,
                     secret,
                 );
-                let album_coordination = editor.provider == ALBUM_COORDINATION_PROVIDER;
                 let result = state
                     .lock()
                     .map_err(|_| "The SPLINED application state is unavailable.".to_string())
@@ -21570,8 +19051,6 @@ fn bind_service_callbacks(
                     }
                     ui.set_credential_status(SharedString::from(if protection_warning {
                         "Saved, but user-specific filesystem protection is unavailable on this storage location.".to_string()
-                    } else if result.is_ok() && album_coordination {
-                        "Saved securely. Restart SPLINED once to enable Album Coordination.".to_string()
                     } else if result.is_ok() {
                         "Saved securely. Use Test to verify live access.".to_string()
                     } else {
@@ -21663,12 +19142,6 @@ fn bind_service_callbacks(
                   database,
                   interface,
                   diagnostics| {
-                let creating_snapshot = action == "create-snapshot";
-                if creating_snapshot
-                    && weak.upgrade().is_none_or(|ui| ui.get_snapshot_publishing())
-                {
-                    return;
-                }
                 if restore_pending.load(Ordering::SeqCst) {
                     if let Some(ui) = weak.upgrade() {
                         ui.set_service_status("Restart SPLINED to finish restoring Interface Settings before another backup or restore.".into());
@@ -21683,13 +19156,10 @@ fn bind_service_callbacks(
                     );
                     return;
                 }
-                if matches!(action.as_str(), "backup-settings" | "backup-database" | "backup-diagnostics" | "create-snapshot")
+                if matches!(action.as_str(), "backup-settings" | "backup-database" | "backup-diagnostics")
                     && let Err(error) = splined_core::config::validate_local_directory(path.as_str(), "Backup Directory")
                 {
                     if let Some(ui) = weak.upgrade() {
-                        if creating_snapshot {
-                            ui.set_snapshot_publish_message(error.clone().into());
-                        }
                         ui.set_service_status(error.into());
                     }
                     return;
@@ -21745,12 +19215,11 @@ fn bind_service_callbacks(
                 let path = std::path::PathBuf::from(path.as_str());
                 let password = password.to_string();
                 let backup_artist_images = weak.upgrade().is_some_and(|ui| ui.get_backup_artist_images());
-                let restore_artist_images = weak.upgrade().is_some_and(|ui| ui.get_restore_artist_images());
                 let config = state.lock().ok().map(|app| app.config.clone());
                 let setup_required = weak.upgrade().is_some_and(|ui| ui.get_setup_required());
                 // Arm the guard on the UI thread, before the worker starts. The
                 // preference timer also runs here and must not race the restore.
-                if matches!(action.as_str(), "restore" | "restore-snapshot")
+                if matches!(action.as_str(), "restore")
                     && selection.interface
                     && config.is_some()
                     && (!setup_required || selection.settings)
@@ -21767,10 +19236,6 @@ fn bind_service_callbacks(
                 let restore_pending = Arc::clone(&restore_pending);
                 let retention_preferences =
                     splined_core::settings::load_ui_preferences().unwrap_or_default();
-                if creating_snapshot && let Some(ui) = weak.upgrade() {
-                    ui.set_snapshot_publish_message(SharedString::default());
-                    ui.set_snapshot_publishing(true);
-                }
                 std::thread::spawn(move || {
                     let result: Result<(String, Option<(Config, ApplicationState)>), String> =
                         match (action.as_str(), config) {
@@ -21805,73 +19270,14 @@ fn bind_service_callbacks(
                                     )
                                 })
                         }
-                        ("create-snapshot", Some(config)) => {
-                            backup_file_in_directory(&path, "splined-snapshot", "sqlite")
-                                .and_then(|path| export_reconciliation_snapshot(&path, &config))
-                                .map(|snapshot| {
-                                    (
-                                        format!(
-                                            "Authoritative SQLite snapshot created and validated: {} · SHA-256 {}",
-                                            snapshot.path.display(), snapshot.validation.sha256
-                                        ),
-                                        None,
-                                    )
-                                })
-                        }
                         ("restore", _)
                             if setup_required
-                                && !is_sqlite_backup_path(&path)
                                 && !selection.settings =>
                         {
                             Err(
                             "Select Config v5 settings when restoring before Setup is complete."
                                 .to_string(),
                             )
-                        }
-                        ("restore", Some(config)) if is_sqlite_backup_path(&path) => {
-                            restore_database_backup_with_artist_art(&path, &config, restore_artist_images).and_then(|restored_path| {
-                                let snapshot = media_snapshot(&config, false)?;
-                                let diagnostics = startup_diagnostics(&config, &snapshot);
-                                let mut replacement =
-                                    ApplicationState::new(config.clone(), snapshot)?;
-                                replacement.push_log(format!(
-                                    "Standalone SQLite backup restored: {}",
-                                    restored_path.display()
-                                ));
-                                for diagnostic in diagnostics {
-                                    replacement.push_log(diagnostic);
-                                }
-                                Ok((
-                                    "SQLite backup restored and Media Library reloaded."
-                                        .to_string(),
-                                    Some((config, replacement)),
-                                ))
-                            })
-                        }
-                        ("restore-snapshot", Some(config)) if is_sqlite_backup_path(&path) => {
-                            validate_reconciliation_snapshot(&path).and_then(|validation| {
-                                restore_database_backup_with_artist_art(&path, &config, false)
-                                    .and_then(|restored_path| {
-                                        let snapshot = media_snapshot(&config, false)?;
-                                        let diagnostics = startup_diagnostics(&config, &snapshot);
-                                        let mut replacement =
-                                            ApplicationState::new(config.clone(), snapshot)?;
-                                        replacement.push_log(format!(
-                                            "Validated authoritative SQLite snapshot restored: {} · library_root {} · SHA-256 {}",
-                                            restored_path.display(),
-                                            validation.library_root,
-                                            validation.sha256
-                                        ));
-                                        for diagnostic in diagnostics {
-                                            replacement.push_log(diagnostic);
-                                        }
-                                        Ok((
-                                            "Validated SQLite snapshot restored and Media Library reloaded."
-                                                .to_string(),
-                                            Some((config, replacement)),
-                                        ))
-                                    })
-                            })
                         }
                         ("restore", Some(config)) => {
                             if path
@@ -21908,26 +19314,14 @@ fn bind_service_callbacks(
                                 )
                             } else {
                                 Err(
-                                    "Choose a .spl settings archive or .sqlite database backup."
+                                    "Choose a .spl settings archive."
                                         .to_string(),
                                 )
                             }
                         }
                         _ => Err("Unsupported backup action.".to_string()),
                     };
-                    let snapshot_message = if creating_snapshot {
-                        match &result {
-                            Ok(_) => Some("Snapshot created and verified. Select it in WebGUI to compare.".to_string()),
-                            Err(error) => Some(format!("Snapshot could not be created. {error}")),
-                        }
-                    } else {
-                        None
-                    };
                     let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(message) = snapshot_message && let Some(ui) = weak.upgrade() {
-                            ui.set_snapshot_publish_message(message.into());
-                            ui.set_snapshot_publishing(false);
-                        }
                         match result {
                             Ok((message, Some((config, mut replacement)))) => {
                                 replacement.service_status = message;
@@ -21955,7 +19349,6 @@ fn bind_service_callbacks(
                                     "backup-settings"
                                         | "backup-database"
                                         | "backup-diagnostics"
-                                        | "create-snapshot"
                                 ) {
                                     let _ = enforce_backup_file_limits(&retention_preferences);
                                 }
@@ -22125,9 +19518,6 @@ fn bind_service_callbacks(
                 "setup-samples" => Some(
                     "https://github.com/scottia/S-P-L-I-N-E-D/blob/main/docs/windows-guide.md#sample-images-directory",
                 ),
-                "shared-db" => Some(
-                    "https://github.com/scottia/S-P-L-I-N-E-D/blob/main/docs/splined-media-database.md",
-                ),
                 "settings-help" => Some(
                     "https://github.com/scottia/S-P-L-I-N-E-D/blob/main/docs/config-v5-reference.md",
                 ),
@@ -22276,7 +19666,6 @@ fn save_settings_preset(ui: &AppWindow, app: &mut ApplicationState) -> Result<()
     if app.media_classification_dirty {
         let persisted = splined_core::config::load_config()?;
         prior_config.media_classification = persisted.media_classification;
-        prior_config.media_classification_local = persisted.media_classification_local;
     }
     let mut config = prior_config.clone();
     let adjustments = settings_preset_adjustments(ui, &config);
@@ -22294,7 +19683,6 @@ fn save_settings_preset(ui: &AppWindow, app: &mut ApplicationState) -> Result<()
     }
     if app.media_classification_dirty {
         config.media_classification = app.config.media_classification.clone();
-        config.media_classification_local = app.config.media_classification_local.clone();
     }
     app.apply_saved_runtime_config(config)?;
     app.adjustment_presets[index] = preferences.adjustment_presets[index].clone();
@@ -22636,8 +20024,6 @@ fn apply_saved_non_library_settings(
     config: Config,
     section: &str,
 ) -> Result<(), String> {
-    let coordination_changed =
-        app.config.scan.postgres_coordination != config.scan.postgres_coordination;
     app.apply_saved_runtime_config(config)?;
     if section == "Embedding" {
         let mut preferences = splined_core::settings::load_ui_preferences()?;
@@ -22646,10 +20032,6 @@ fn apply_saved_non_library_settings(
         app.animate_webp_preview = preferences.animate_webp_preview;
     }
     app.push_log(format!("Validated and saved {section} settings."));
-    if coordination_changed {
-        app.service_status =
-            "PostgreSQL coordination setting saved. Restart SPLINED to apply it.".to_string();
-    }
     Ok(())
 }
 
@@ -22698,6 +20080,7 @@ fn set_settings_ui(ui: &AppWindow, config: &Config) {
     ui.set_settings_database_dir(
         splined_core::portable::display_path(Path::new(&config.scan.cache_dir)).into(),
     );
+    ui.set_active_database_dir(ui.get_settings_database_dir());
     inspect_setup_database_path_ui(ui, &config.scan.cache_dir);
     ui.set_settings_shared_artist_art_dir(
         splined_core::portable::display_path(&configured_shared_artist_art_dir(config)).into(),
@@ -22711,6 +20094,7 @@ fn set_settings_ui(ui: &AppWindow, config: &Config) {
     ui.set_settings_credential_dir(
         splined_core::portable::display_path(Path::new(&config.credentials.credential_dir)).into(),
     );
+    ui.set_active_credential_dir(ui.get_settings_credential_dir());
     ui.set_settings_ignored_subs(config.library.ignored_subs.join(", ").into());
     ui.set_settings_mode(
         match config.mode {
@@ -22732,30 +20116,6 @@ fn set_settings_ui(ui: &AppWindow, config: &Config) {
     }
     ui.set_settings_override_options(model(override_options));
     ui.set_settings_scan_timeout(override_label.into());
-    ui.set_settings_sqlite_shared(config.scan.sqlite_shared);
-    ui.set_settings_postgres_coordination(config.scan.postgres_coordination);
-    ui.set_settings_windows_client_lock(config.scan.windows_client_lock);
-    if ui.get_setup_required() {
-        if config.scan.postgres_coordination {
-            ui.set_setup_postgres_choice("yes".into());
-            ui.set_setup_postgres_validated(false);
-            ui.set_setup_postgres_status(
-                "Test the saved WebGUI PostgreSQL connection before Setup Save.".into(),
-            );
-            if let Ok(editor) = load_editor(config, ALBUM_COORDINATION_PROVIDER) {
-                let editor = editor.masked_for_display();
-                ui.set_setup_postgres_server(editor.server_url.into());
-                ui.set_setup_postgres_username(editor.username.into());
-                ui.set_setup_postgres_password(editor.secret.into());
-            }
-        } else {
-            ui.set_setup_postgres_choice("no".into());
-            ui.set_setup_postgres_validated(false);
-            ui.set_setup_postgres_status(
-                "PostgreSQL coordination is optional for both local and shared SQLite.".into(),
-            );
-        }
-    }
     ui.set_settings_sample_write(config.samples.sample_write);
     ui.set_settings_sample_dir(
         configured_samples_dir(config)
@@ -22909,12 +20269,10 @@ fn read_setup_library_fields(ui: &AppWindow, config: &mut Config) {
 }
 
 fn validate_setup_sqlite_storage(config: &Config) -> Result<(), String> {
-    if is_remote_path(Path::new(&config.scan.cache_dir)) && !config.scan.sqlite_shared {
-        return Err(
-            "The SQLite database is on network storage. Enable Shared/network SQLite before opening this Storage Root."
-                .to_string(),
-        );
-    }
+    let directory = Path::new(&config.scan.cache_dir);
+    splined_core::config::validate_local_directory(&config.scan.cache_dir, "Database Directory")?;
+    splined_core::review_storage::checked(&database_path(directory))?;
+    embed_queue::local_queue_path(config)?;
     Ok(())
 }
 
@@ -22925,15 +20283,24 @@ fn apply_settings_ui(
 ) -> Result<(), String> {
     read_setup_library_fields(ui, config);
     update_artist_separator_setting(ui, config)?;
+    config.windows_directories.database = selected_windows_directory(
+        storage.root(), "sqlite", ui.get_settings_database_dir().as_str(), "Database Directory",
+    )?;
+    config.windows_directories.temporary_cache = selected_windows_directory(
+        storage.root(), "tmp", ui.get_settings_temporary_cache_dir().as_str(), "Temporary Cache Directory",
+    )?;
+    config.windows_directories.credentials = selected_windows_directory(
+        storage.root(), "credentials_windows", ui.get_settings_credential_dir().as_str(), "Provider Credential Directory",
+    )?;
     config.windows_directories.artist_art = selected_windows_directory(
-        storage, "artist_art", ui.get_settings_shared_artist_art_dir().as_str(),
+        storage.root(), "artist_art", ui.get_settings_shared_artist_art_dir().as_str(),
         "V/A / OST Artist Images Directory",
     )?;
     config.windows_directories.logs = selected_windows_directory(
-        storage, "sqlite_logs", ui.get_settings_log_dir().as_str(), "Log Directory",
+        storage.root(), "sqlite_logs", ui.get_settings_log_dir().as_str(), "Log Directory",
     )?;
     config.windows_directories.samples = selected_windows_directory(
-        storage, "samples", ui.get_settings_sample_dir().as_str(), "Sample Images Directory",
+        storage.root(), "samples", ui.get_settings_sample_dir().as_str(), "Sample Images Directory",
     )?;
     config.apply_storage(storage);
     config.mode = match ui.get_settings_mode().as_str() {
@@ -22949,9 +20316,6 @@ fn apply_settings_ui(
     config.scan.library_scan = ui.get_settings_library_scan();
     config.scan.scan_mode_timeout.0 =
         override_delay_hours(ui.get_settings_scan_timeout().as_str())?;
-    config.scan.sqlite_shared = ui.get_settings_sqlite_shared();
-    config.scan.postgres_coordination = ui.get_settings_postgres_coordination();
-    config.scan.windows_client_lock = ui.get_settings_windows_client_lock();
     validate_setup_sqlite_storage(config)?;
     config.samples.sample_write = ui.get_settings_sample_write();
     config.output.file_formats = split_values(ui.get_settings_file_formats().as_str());
@@ -23039,16 +20403,13 @@ fn apply_settings_section_ui(
             config.scan.scan_library_dir = ui.get_settings_scan_library().trim().to_string();
             update_artist_separator_setting(ui, config)?;
             config.scan.scan_mode = ui.get_settings_scan_mode();
-            config.scan.cache_dir = ui.get_settings_database_dir().trim().to_string();
-            config.scan.temporary_cache_dir =
-                ui.get_settings_temporary_cache_dir().trim().to_string();
-            config.credentials.credential_dir = ui.get_settings_credential_dir().trim().to_string();
+            config.windows_directories.database = windows_directory_override(
+                config, "sqlite", ui.get_settings_database_dir().as_str(), "Database Directory",
+            )?;
+            config.windows_directories.temporary_cache = windows_directory_override(
+                config, "tmp", ui.get_settings_temporary_cache_dir().as_str(), "Temporary Cache Directory",
+            )?;
             config.library.ignored_subs = split_values(ui.get_settings_ignored_subs().as_str());
-            if ui.get_settings_advanced_visible() {
-                config.scan.sqlite_shared = ui.get_settings_sqlite_shared();
-                config.scan.postgres_coordination = ui.get_settings_postgres_coordination();
-                config.scan.windows_client_lock = ui.get_settings_windows_client_lock();
-            }
         }
         "Embedding" => {
             let artist_art = ui.get_settings_shared_artist_art_dir();
@@ -23120,6 +20481,9 @@ fn apply_settings_section_ui(
             config.scan.log_dir = logs.trim().to_owned();
         }
         "Connections" => {
+            config.windows_directories.credentials = windows_directory_override(
+                config, "credentials_windows", ui.get_settings_credential_dir().as_str(), "Provider Credential Directory",
+            )?;
             config.aisplined.enabled = ui.get_settings_ai_enabled();
             config.aisplined.endpoint = ui.get_settings_ai_endpoint().trim().to_string();
             config.aisplined.minimum_short_side = parse_setting(
@@ -23149,16 +20513,14 @@ fn apply_settings_section_ui(
 fn windows_directory_override(
     config: &Config, purpose: &str, value: &str, label: &str,
 ) -> Result<String, String> {
-    let Some(storage) = config.storage() else { return Ok(String::new()) };
-    selected_windows_directory(&storage, purpose, value, label)
+    if config.storage_root.is_empty() { return Ok(String::new()) }
+    selected_windows_directory(Path::new(&config.storage_root), purpose, value, label)
 }
 
-fn selected_windows_directory(
-    storage: &splined_core::storage::Storage, purpose: &str, value: &str, label: &str,
-) -> Result<String, String> {
+fn selected_windows_directory(root: &Path, purpose: &str, value: &str, label: &str) -> Result<String, String> {
     let value = value.trim();
     splined_core::config::validate_local_directory(value, label)?;
-    if storage.path(purpose) == Path::new(value) {
+    if splined_core::storage::Storage::default_path_at(root, purpose) == Path::new(value) {
         return Ok(String::new());
     }
     Ok(value.to_owned())
@@ -23177,9 +20539,6 @@ fn safe_reset_config(current: &Config) -> Config {
     reset.scan.cache_dir = current.scan.cache_dir.clone();
     reset.scan.temporary_cache_dir = current.scan.temporary_cache_dir.clone();
     reset.scan.log_dir = current.scan.log_dir.clone();
-    reset.scan.sqlite_shared = current.scan.sqlite_shared;
-    reset.scan.postgres_coordination = current.scan.postgres_coordination;
-    reset.scan.windows_client_lock = current.scan.windows_client_lock;
     reset.scan.artist_separator_regex = current.scan.artist_separator_regex.clone();
     reset.scan.artist_separator_profile = current.scan.artist_separator_profile.clone();
     reset.credentials = current.credentials.clone();
@@ -25336,7 +22695,6 @@ fn schedule_completed_compilation_report_close(
     let schedule = state.lock().ok().and_then(|mut app| {
         if !app.compilation_report_auto_close_armed
             || app.compilation_report_close_pending
-            || pending_compilation_report_swap(&app).is_some()
             || app.compilation_report_artist.is_empty()
             || app.library.focused_artist.as_deref() != Some(app.compilation_report_artist.as_str())
             || app.operation_busy
@@ -25379,7 +22737,6 @@ fn schedule_completed_compilation_report_close(
             } else if all_still_green
                 && !app.operation_busy
                 && app.phase == RunPhase::Idle
-                && pending_compilation_report_swap(&app).is_none()
             {
                 close_artist_compilation_report(&mut app);
                 app.completion_dialog_visible = false;
@@ -25662,11 +23019,12 @@ fn sync_media_filter_ui(
         state.library.rows()
     };
     apply_library_row_statuses(state, &mut library_rows);
+    let projection = artist_state_summary(state, &library_rows);
     let matched_inventory = !library_rows.is_empty();
     let mut artist_hidden = false;
     library_rows.retain(|row| {
         let hidden = match row.kind.as_str() {
-            "artist" => media_indicator_hidden(state, "ARTIST", &row.status),
+            "artist" => media_indicator_hidden(state, "ARTIST", artist_display_indicator(state, &row.primary)),
             "album" | "album-child" | "folder" | "fallback-album" => {
                 media_indicator_hidden(state, "ALBUM", &row.status)
             }
@@ -25722,7 +23080,6 @@ fn sync_media_filter_ui(
             });
         }
     }
-    let projection = artist_state_summary(state);
     ui.set_status_filter_rows(model(projection.rows));
     ui.set_artist_state_unprocessed_count(projection.unprocessed);
     ui.set_artist_state_album_count(projection.albums);
@@ -25836,13 +23193,6 @@ fn library_model_signature(state: &ApplicationState, rows: &[LibraryRow]) -> Str
             artist_album_fallback_key(state, row).hash(&mut signature);
         }
     }
-    let mut overrides = state
-        .album_override_writers
-        .iter()
-        .map(|(key, writer)| (key.as_str(), writer.as_str()))
-        .collect::<Vec<_>>();
-    overrides.sort_unstable();
-    overrides.hash(&mut signature);
     let mut locked_paths = state
         .embed_locked_album_paths
         .iter()
@@ -25987,10 +23337,6 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         return;
     };
     schedule_selected_artwork_tracks(ui, shared, &state);
-    if state.compilation_report_swap.is_some() && pending_compilation_report_swap(&state).is_none()
-    {
-        state.compilation_report_swap = None;
-    }
     sync_workspace_scroll_context(ui, &state);
 
     let artist_overview_active = !state.library.show_tracks
@@ -26332,29 +23678,13 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         }
         .into(),
     );
-    let needs_save = pending_compilation_report_swap(&state).is_some();
-    ui.set_compilation_report_needs_save(needs_save);
     ui.set_compilation_report_existing_can_save(report_tracks.iter().any(|row| {
         row.status == "Blue" && existing_comp_thumbnail_fingerprint(
             Path::new(row.path.as_str()), state.config.output.embedded_thumbnail_size,
         ).is_some()
     }));
-    let shared_changes = compilation_report_swap_scope(&state)
-        .map(|scope| shared_compilation_report_swap_changes(&state, &scope, &report_tracks));
-    ui.set_compilation_report_can_swap(
-        needs_save
-            || shared_changes.is_some_and(|changes| !changes.is_empty())
-            || report_tracks.iter().any(|row| {
-                !state
-                    .comp_track_report_events
-                    .contains_key(&row.path.to_ascii_lowercase())
-                    && verified_compilation_override(row, &state.comp_track_override_events)
-                        .is_some()
-            }),
-    );
     ui.set_compilation_report_launchable(report_tracks.iter().any(|row| {
-        !compilation_report_track_is_excluded(row, &state)
-            && (row.overridden || matches!(row.status.as_str(), "Green" | "Purple" | "Blue"))
+        matches!(row.status.as_str(), "Green" | "Purple" | "Blue")
     }));
     for row in ui.get_status_filter_rows().iter() {
         legend_counts.insert(row.key.to_string(), row.count);
@@ -26377,7 +23707,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             report_tracks.len(),
             report_tracks
                 .iter()
-                .filter(|row| row.status.as_str() == "Green" && !row.overridden)
+                .filter(|row| row.status.as_str() == "Green")
                 .count(),
             report_tracks
                 .iter()
@@ -26410,7 +23740,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_compilation_report_green_count(
         count_tracks
             .iter()
-            .filter(|row| row.status.as_str() == "Green" && !row.overridden)
+            .filter(|row| row.status.as_str() == "Green")
             .count() as i32,
     );
     ui.set_compilation_report_purple_count(
@@ -26424,9 +23754,6 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .iter()
             .filter(|row| row.status.as_str() == "Blue")
             .count() as i32,
-    );
-    ui.set_compilation_report_override_count(
-        count_tracks.iter().filter(|row| row.overridden).count() as i32,
     );
     ui.set_compilation_report_checking_count(
         count_tracks
@@ -26788,12 +24115,12 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_musicbrainz_existing_detail(SharedString::from(
         if state.musicbrainz_existing_artwork_kind == "artist-album-cover" {
             format!(
-                "{} · Artist Album cover · Recording + Artist IDs",
+                "{} · Matched artist album cover",
                 state.musicbrainz_existing_artwork_title
             )
         } else {
             format!(
-                "{} · Verified embedded cover · Recording + Artist IDs",
+                "{} · Embedded front artwork",
                 state.musicbrainz_existing_artwork_title
             )
         },
@@ -26806,9 +24133,9 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             index: index as i32,
             title: SharedString::from(item.title.clone()),
             detail: SharedString::from(if item.kind == "artist-album-cover-title" {
-                "Artist Album cover · Artist and title match"
+                "Artist album cover · Review song match"
             } else if item.kind == "artist-album-cover" {
-                "Artist Album cover · Recording + Artist IDs"
+                "Matched artist album cover"
             } else {
                 "Embedded front artwork"
             }),
@@ -27542,38 +24869,6 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             state.library.database_path.clone()
         },
     ));
-    let opposing_writer = state.library.focused_album_key.as_ref().is_some_and(|key| {
-        state.library.albums.iter().any(|album| {
-            album.snapshot.album_key.eq_ignore_ascii_case(key)
-                && !state.library.is_curated_fallback(album)
-        }) && state
-            .album_override_writers
-            .get(&key.to_ascii_lowercase())
-            .is_some_and(|writer| writer.eq_ignore_ascii_case("webgui"))
-    });
-    let selected_comp_track = if !state
-        .compilation_report_preview_track_path
-        .trim()
-        .is_empty()
-    {
-        state.compilation_report_preview_track_path.as_str()
-    } else {
-        state.current_compilation_track_path.as_str()
-    };
-    let opposing_track_writer = !selected_comp_track.trim().is_empty()
-        && state
-            .comp_track_override_writers
-            .get(&selected_comp_track.to_ascii_lowercase())
-            .is_some_and(|writer| writer.eq_ignore_ascii_case("webgui"));
-    ui.set_selected_artwork_override_notice(if artist_artwork_mode {
-        SharedString::default()
-    } else if opposing_track_writer {
-        "WebGUI override · COMP track".into()
-    } else if opposing_writer {
-        "WebGUI override".into()
-    } else {
-        SharedString::default()
-    });
     ui.set_current_artist(SharedString::from(state.current_artist.clone()));
     ui.set_current_album(SharedString::from(state.current_album.clone()));
     ui.set_current_path(SharedString::from(preview_path));
@@ -27734,9 +25029,6 @@ fn sync_media_classification_ui(ui: &AppWindow, state: &ApplicationState) {
         .find(|group| group.id == "banner").expect("banner presentation group")
         .rows
         .iter()
-        .filter(|definition| {
-            !definition.sharing_only || state.config.media_classification.sharing_enabled
-        })
         .filter_map(|definition| {
             state
                 .config
@@ -27776,7 +25068,6 @@ fn sync_media_classification_ui(ui: &AppWindow, state: &ApplicationState) {
     ));
     let media_settings = &state.config.media_classification;
     ui.set_media_classification_saving(state.media_classification_saving);
-    ui.set_media_classification_sharing(media_settings.sharing_enabled);
     ui.set_media_disable_album_frame(
         media_settings
             .disabled
@@ -27813,13 +25104,9 @@ fn sync_media_classification_ui(ui: &AppWindow, state: &ApplicationState) {
         let mut definitions = group
             .rows
             .iter()
-            .filter(|definition| !definition.sharing_only || media_settings.sharing_enabled)
             .collect::<Vec<_>>();
         if group.rankable {
-            definitions.sort_by_key(|definition| (
-                definition.kind != "override",
-                media_settings.ranks.get(&definition.key).copied().unwrap_or(u8::MAX),
-            ));
+            definitions.sort_by_key(|definition| media_settings.ranks.get(&definition.key).copied().unwrap_or(u8::MAX));
         }
         let mut media_rows = Vec::with_capacity(definitions.len());
         for (index, definition) in definitions.into_iter().enumerate() {
@@ -27963,13 +25250,7 @@ fn album_file_list_name_rules(
         && snapshot.compilation_tracks.iter().any(|track| {
             !track.embedded_artwork_recorded
                 && artist.is_none_or(|name| LibraryState::track_matches_artist_in_album(album, track, name))
-                && comp_track_pending_artwork(state, Path::new(&track.path))
                 && comp_track_artwork_present(Path::new(&track.path)) == Some(false)
-        });
-    let fallback_override = fallback && tracks_complete && settings.sharing_enabled
-        && snapshot.compilation_tracks.iter().any(|track| {
-            artist.is_none_or(|name| LibraryState::track_matches_artist_in_album(album, track, name))
-                && comp_track_is_presented_as_override(state, &track.path)
         });
     let fallback_error = fallback && !tracks_complete
         && (matches!(album.state, AlbumState::TimeoutActive)
@@ -27992,7 +25273,6 @@ fn album_file_list_name_rules(
             .then_some("album_name_cover_present"),
         conditions.contains(&"embedding_issues").then_some("album_name_mismatched"),
         tracks_complete.then_some("artist_complete"),
-        (conditions.contains(&"opposing_override") || fallback_override).then_some("album_name_override"),
         (conditions.contains(&"incomplete_tracks") || fallback_error).then_some("album_name_error"),
     ]
     .into_iter()
@@ -28007,23 +25287,34 @@ fn album_name_status_key(key: &str) -> &'static str {
         "album_name_cover_present" => "processed",
         "album_name_mismatched" => "partial",
         "artist_complete" => "albumsComplete",
-        "album_name_override" => "overridden",
         "album_name_error" => "incomplete",
         _ => "",
     }
+}
+
+fn artist_display_indicator<'a>(state: &'a ApplicationState, artist: &str) -> &'a str {
+    let identity = artist_projection_identity(artist);
+    state.artist_indicator_keys.get(&identity)
+        .filter(|key| !key.is_empty())
+        .map(String::as_str)
+        .or_else(|| artist_count_fallback(state, &identity))
+        .unwrap_or("")
 }
 
 fn artist_album_fallback_key<'a>(state: &'a ApplicationState, row: &LibraryRow) -> Option<&'a str> {
     if row.kind != "artist" || !row.status.is_empty() {
         return None;
     }
-    let identity = artist_projection_identity(&row.primary);
-    if state.library.artist_art_presence.get(&identity) != Some(&true)
-        || state.library.artist_classification_statuses.get(&identity).is_some_and(|status| status == "albumsComplete")
+    artist_count_fallback(state, &artist_projection_identity(&row.primary))
+}
+
+fn artist_count_fallback<'a>(state: &'a ApplicationState, identity: &str) -> Option<&'a str> {
+    if state.library.artist_art_presence.get(identity) != Some(&true)
+        || state.library.artist_classification_statuses.get(identity).is_some_and(|status| status == "albumsComplete")
     {
         return None;
     }
-    let key = state.artist_album_count_keys.get(&identity)?;
+    let key = state.artist_album_count_keys.get(identity)?;
     state.config.media_classification.types.get(key)
         .filter(|kind| *kind == "ALBUM").map(|_| key.as_str())
 }
@@ -28116,10 +25407,6 @@ fn album_policy_conditions(
     let comp_complete = fallback_progress.is_some_and(|(_, total)|
         embedded_check.is_some_and(|check| check.tracks == total))
         && comp_album_thumbnails_verified(state, &scoped_paths, embedded_check);
-    let comp_override = fallback && comp_complete
-        && scoped_paths.iter().any(|path| {
-            comp_track_is_presented_as_override(state, &path.to_string_lossy())
-        });
     let fallback_check = if fallback && !comp_complete {
         embedded_check.filter(|check| check.needs_attention())
     } else {
@@ -28130,13 +25417,9 @@ fn album_policy_conditions(
         album,
         artist,
         fallback,
-        false,
         fallback_progress,
         fallback_check,
     );
-    if album_has_opposing_override(state, album) || comp_override {
-        conditions.push("opposing_override");
-    }
     conditions
 }
 
@@ -28146,10 +25429,6 @@ fn comp_album_thumbnails_verified(
     embedded_check: Option<AlbumEmbeddedCheck>,
 ) -> bool {
     embedded_check.is_some_and(|check| check.tracks > 0 && !check.needs_attention())
-        && paths.iter().all(|path| {
-            state.comp_track_postgres_completion.get(&path.to_string_lossy().to_ascii_lowercase())
-                != Some(&PostgresCompCompletion::UnresolvedWrite)
-        })
 }
 
 fn album_policy_conditions_from_evidence(
@@ -28157,7 +25436,6 @@ fn album_policy_conditions_from_evidence(
     album: &AlbumEntry,
     artist: Option<&str>,
     fallback: bool,
-    overridden: bool,
     fallback_progress: Option<(usize, usize)>,
     embedded_check: Option<AlbumEmbeddedCheck>,
 ) -> Vec<&'static str> {
@@ -28167,17 +25445,7 @@ fn album_policy_conditions_from_evidence(
         fallback_progress.is_some_and(|(_, total)|
             embedded_check.is_some_and(|check| check.tracks == total));
     let completion_identity = artist.map(|artist| state.library.artist_completion_identity(artist));
-    let fallback_incomplete = !fallback_complete && fallback_progress.is_some_and(|(done, total)| done < total)
-        && (!state.config.scan.postgres_coordination
-            || album.snapshot.compilation_tracks.iter().any(|track| {
-                !track.embedded_artwork_recorded
-                    && comp_track_pending_artwork(state, Path::new(&track.path))
-                    && artist.is_none_or(|name| {
-                        LibraryState::track_matches_artist_in_album(album, track, name)
-                            || completion_identity.as_ref().is_some_and(|identity|
-                                state.library.fallback_track_completion_identities(album, track).contains(identity))
-                    })
-            }));
+    let fallback_incomplete = !fallback_complete && fallback_progress.is_some_and(|(done, total)| done < total);
     let fully_complete = artist_overview_is_fully_complete(
         fallback,
         fallback_complete,
@@ -28190,17 +25458,15 @@ fn album_policy_conditions_from_evidence(
     );
     let mut conditions = Vec::new();
     if !fallback
-        && !overridden
         && !static_cover
         && (album.state != AlbumState::New || embedded_check.is_some() || webp_without_still)
     {
         conditions.push("missing_art");
     }
-    if !overridden && embedded_check.is_some_and(AlbumEmbeddedCheck::needs_attention) {
+    if embedded_check.is_some_and(AlbumEmbeddedCheck::needs_attention) {
         conditions.push("embedding_issues");
     }
     if !fallback
-        && !overridden
         && !fully_complete
         && matches!(
             album.state,
@@ -28212,9 +25478,6 @@ fn album_policy_conditions_from_evidence(
     if fallback_incomplete {
         conditions.push("albums_remaining");
     }
-    if overridden {
-        conditions.push("opposing_override");
-    }
     if fully_complete {
         conditions.push("tracks_complete");
     }
@@ -28224,17 +25487,6 @@ fn album_policy_conditions_from_evidence(
     conditions
 }
 
-fn album_has_opposing_override(state: &ApplicationState, album: &AlbumEntry) -> bool {
-    // COMP/Curated cards are track-scoped and are never greyed as a whole.
-    // Ordinary Album cards must retain their durable SQLite override
-    // presentation even while PostgreSQL is temporarily unavailable.
-    !state.library.is_curated_fallback(album)
-        && (album.opposing_override
-            || state
-                .album_override_writers
-                .get(&album.snapshot.album_key.to_ascii_lowercase())
-                .is_some_and(|writer| writer.eq_ignore_ascii_case("webgui")))
-}
 
 fn projected_artist_album_keys(state: &ApplicationState, artist: &str) -> BTreeSet<String> {
     let identity = artist_projection_identity(artist);
@@ -28290,7 +25542,7 @@ fn artist_name_evidence(
         evidence.embedding_issues |= conditions.contains(&"embedding_issues");
         evidence.incomplete_tracks |= conditions.contains(&"incomplete_tracks");
         evidence.complete &=
-            conditions.contains(&"tracks_complete") || conditions.contains(&"opposing_override");
+            conditions.contains(&"tracks_complete");
     }
     evidence
 }
@@ -28411,11 +25663,6 @@ fn classification_static_cover(state: &ApplicationState, snapshot: &MediaAlbumSn
     state.last_known_classification.static_covers.contains(&snapshot.path.to_ascii_lowercase())
 }
 
-fn remembered_shared_comp_track(state: &ApplicationState, path: &str) -> bool {
-    state.config.scan.postgres_coordination
-        && state.comp_track_postgres_completion.get(&path.to_ascii_lowercase()).is_none()
-        && state.last_known_classification.shared_comp_thumbs.contains(path)
-}
 
 fn remember_windows_classification(state: &mut ApplicationState, index: &ArtistClassificationIndex) -> bool {
     let saved = &mut state.last_known_classification;
@@ -28462,19 +25709,11 @@ fn remember_windows_classification(state: &mut ApplicationState, index: &ArtistC
         for position in album_indices {
             let snapshot = &state.library.albums[position].snapshot;
             for track in &snapshot.compilation_tracks {
-                let completion = state.comp_track_postgres_completion.get(&track.path.to_ascii_lowercase());
-                if matches!(completion, Some(PostgresCompCompletion::Pending | PostgresCompCompletion::UnresolvedWrite)) {
-                    changed |= saved.shared_comp_thumbs.remove(&track.path);
-                    continue;
-                }
                 let Some(&(size, modified, dimensions)) = tracks.get(&track.path) else { continue };
                 if !track.embedded_artwork_recorded || (size == 0 && modified == 0 && dimensions.is_none()) {
                     continue;
                 }
                 let known = dimensions.map(|(width, height, _)| (width, height));
-                if matches!(completion, Some(PostgresCompCompletion::Recorded | PostgresCompCompletion::RecordedSharedOnly)) {
-                    changed |= saved.shared_comp_thumbs.insert(track.path.clone());
-                }
                 if saved.compilation_thumbs.get(&track.path) != Some(&known) {
                     saved.compilation_thumbs.insert(track.path.clone(), known);
                     changed = true;
@@ -28488,14 +25727,12 @@ fn remember_windows_classification(state: &mut ApplicationState, index: &ArtistC
 fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize {
     let revision = state.library.artist_inventory_revision;
     let side = state.config.output.embedded_thumbnail_size;
-    let coordinated = state.config.scan.postgres_coordination;
     let mut presentation = DefaultHasher::new();
     state.config.media_classification.types.hash(&mut presentation);
     state.config.media_classification.ranks.hash(&mut presentation);
     state.config.media_classification.enabled.hash(&mut presentation);
-    state.config.media_classification.sharing_enabled.hash(&mut presentation);
     state.config.media_classification.webp.hash(&mut presentation);
-    let context = (media_state_policy_generation(), side, coordinated, presentation.finish());
+    let context = (media_state_policy_generation(), side, presentation.finish());
     let mut index = std::mem::take(&mut state.library.artist_classification_index);
 
     if index.inventory_revision != Some(revision) {
@@ -28554,16 +25791,14 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
         let art_present = state.library.artist_art_presence.get(&identity).copied();
         let completion_identity = state.library.artist_completion_identity(artist);
         let mut verified = art_present.is_some() && !albums.is_empty();
-        let mut unresolved_write = false;
         let mut has_album_cover = false;
         let mut has_album_without_webp = false;
-        let mut has_album_override = false;
         let evidence = artist_name_evidence(
             art_present,
             albums,
             |album_index| {
                 let album = &state.library.albums[album_index];
-                let (fallback, overridden, ordinary_check, comp_checks, comp_progress) =
+                let (fallback, ordinary_check, comp_checks, comp_progress) =
                     album_evidence.entry(album_index).or_insert_with(|| {
                         let fallback = state.library.is_curated_fallback(album);
                         let (ordinary_check, comp_checks, comp_progress) = if fallback {
@@ -28593,7 +25828,6 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                         };
                         (
                             fallback,
-                            album_has_opposing_override(state, album),
                             ordinary_check,
                             comp_checks,
                             comp_progress,
@@ -28608,14 +25842,7 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                 } else {
                     *ordinary_check
                 };
-                unresolved_write |= *fallback && album.snapshot.compilation_tracks.iter().any(|track| {
-                    !track.embedded_artwork_recorded
-                        && state.comp_track_postgres_completion.get(&track.path.to_ascii_lowercase())
-                            == Some(&PostgresCompCompletion::UnresolvedWrite)
-                        && state.library.fallback_track_completion_identities(album, track)
-                            .contains(&completion_identity)
-                });
-                verified &= *overridden || embedded_check.is_some_and(|check|
+                verified &= embedded_check.is_some_and(|check|
                     if *fallback {
                         progress.is_some_and(|(_, total)| check.tracks == total)
                     } else {
@@ -28626,7 +25853,6 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                     album,
                     Some(artist),
                     *fallback,
-                    *overridden,
                     progress,
                     embedded_check,
                 );
@@ -28637,7 +25863,6 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                         || (webp && settings.webp.get("album_name_cover_present") == Some(&true));
                     has_album_without_webp |= !webp;
                 }
-                has_album_override |= conditions.contains(&"opposing_override");
                 conditions
             },
         );
@@ -28650,10 +25875,11 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
             .collect::<Vec<_>>();
         members.sort_unstable();
         let scope = splined_core::storage::sha256_hex(
-            format!("{side}:{coordinated}:{}", members.join("\n")).as_bytes());
+            format!("{side}:{}", members.join("\n")).as_bytes());
         let saved = &mut state.last_known_classification.artist_names;
         let published = if verified || evidence.missing_artist_art || evidence.complete
-            || evidence.embedding_issues || unresolved_write
+            || evidence.embedding_issues || evidence.incomplete_tracks
+            || (art_present == Some(true) && saved.get(&identity).is_some_and(|s| s.evidence.missing_artist_art))
         {
             let current = SavedArtistName { scope, evidence };
             if saved.get(&identity) != Some(&current) {
@@ -28672,11 +25898,10 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
             has_album_cover.then_some("album_name_cover_present"),
             (has_album_without_webp && settings.webp.get("album_name_missing_art") == Some(&true))
                 .then_some("album_name_missing_art"),
-            (has_album_override && settings.sharing_enabled).then_some("album_name_override"),
         ].into_iter().flatten()).filter(|key|
             settings.types.get(*key).is_some_and(|kind| matches!(kind.as_str(), "ARTIST" | "ALBUM"))
         );
-        if let Some(count_key) = settings.ranked_choice(count_keys, None) {
+        if let Some(count_key) = settings.ranked_choice(count_keys) {
             state.artist_album_count_keys.insert(identity.clone(), count_key);
         } else {
             state.artist_album_count_keys.remove(&identity);
@@ -28719,7 +25944,6 @@ fn media_ui_status_label(key: &str) -> &'static str {
         "processed" => "Processed",
         "bypassed" => "Bypassed",
         "partial" => "Embedding Review",
-        "overridden" | "override" => "Overridden",
         "albumsComplete" => "Albums Complete",
         _ => "",
     }
@@ -28777,12 +26001,11 @@ fn configured_media_color(state: &ApplicationState, key: &str, group: &str, inde
 fn configured_media_choice(
     state: &ApplicationState,
     applicable: &[&str],
-    override_key: Option<&str>,
 ) -> String {
     state
         .config
         .media_classification
-        .ranked_choice(applicable.iter().copied(), override_key)
+        .ranked_choice(applicable.iter().copied())
         .unwrap_or_default()
 }
 
@@ -28901,7 +26124,7 @@ fn theme_preview_album_row(
         .into_iter()
         .chain([previous.banner_key.as_str(), "compiled"])
         .find(|key| {
-            settings.banners.contains_key(*key) && (*key != "override" || settings.sharing_enabled)
+            settings.banners.contains_key(*key)
         })
         .unwrap_or("compiled");
     let banner = settings.banners.get(banner_key);
@@ -28921,7 +26144,7 @@ fn theme_preview_album_row(
         .into_iter()
         .chain([previous.frame_condition.as_str(), "frame_complete"])
         .find(|key| {
-            key.starts_with("frame_") && (*key != "frame_override" || settings.sharing_enabled)
+            key.starts_with("frame_")
         })
         .unwrap_or("frame_complete");
     let colors = settings.display_colors(
@@ -28980,7 +26203,6 @@ fn theme_preview_album_row(
         attention_frame: Color::default(),
         queue_locked: false,
         queue_state: SharedString::default(),
-        overridden: false,
     }
 }
 
@@ -29447,7 +26669,6 @@ fn artist_overview_ui_model_with_show_all(
                 .filter(|card| card.mbid == snapshot.album_mbid && card.title == snapshot.title);
             let title = card.map_or(snapshot.title.as_str(), |card| card.title.as_str());
             let fallback = state.library.is_curated_fallback(album);
-            let ordinary_override = !fallback && album_has_opposing_override(state, album);
             let has_cover = !fallback && classification_static_cover(state, snapshot);
             let group = artist_overview_sort_group(state, album);
             let separator_before = previous_group.is_some_and(|previous| previous != group);
@@ -29473,7 +26694,7 @@ fn artist_overview_ui_model_with_show_all(
             // A fallback album intentionally has no Release ID and does not
             // use its folder cover. Neither is an actionable red status for
             // the selected artist's track-scoped COMP workflow.
-            let missing_album_art = !fallback && !ordinary_override && !has_cover;
+            let missing_album_art = !fallback && !has_cover;
             let processed = album.state == splined_core::application::AlbumState::Processed;
             let (soundtrack, various_artists) = artist_overview_release_banners(snapshot);
             let side = state.config.output.embedded_thumbnail_size;
@@ -29517,13 +26738,6 @@ fn artist_overview_ui_model_with_show_all(
                     embedded_check,
                 )
             };
-            let comp_override = fallback
-                && fully_complete
-                && !scoped_paths.is_empty()
-                && scoped_paths.iter().any(|path| {
-                    comp_track_is_presented_as_override(state, &path.to_string_lossy())
-                });
-            let overridden = ordinary_override || comp_override;
             let mut pending_comp_completion = false;
             let mut pending_comp_artwork = false;
             if !fully_complete && fallback_progress.is_some_and(|(done, total)| done < total) {
@@ -29533,7 +26747,6 @@ fn artist_overview_ui_model_with_show_all(
                         || !scoped_paths.iter().any(|scoped| {
                             scoped.to_string_lossy().eq_ignore_ascii_case(&track.path)
                         })
-                        || !comp_track_pending_artwork(state, path)
                         || comp_report_thumbnail_error(path)
                     {
                         continue;
@@ -29546,7 +26759,7 @@ fn artist_overview_ui_model_with_show_all(
                     }
                 }
             }
-            let incomplete = !overridden && !fully_complete && if fallback {
+            let incomplete = !fully_complete && if fallback {
                 scoped_paths.iter().any(|path| comp_report_thumbnail_error(path))
             } else {
                 matches!(
@@ -29556,21 +26769,16 @@ fn artist_overview_ui_model_with_show_all(
             };
             let frame_applicable = [
                 missing_album_art.then_some("frame_default"),
-                (overridden && state.config.media_classification.sharing_enabled).then_some("frame_override"),
                 (pending_comp_completion && check_embedded).then_some("frame_comp_embedding"),
                 pending_comp_completion.then_some("frame_comp_pending"),
                 check_embedded.then_some("frame_mismatched"),
                 incomplete.then_some("frame_error"),
                 fully_complete.then_some("frame_complete"),
             ].into_iter().flatten().collect::<Vec<_>>();
-            let frame_key = configured_media_choice(state, &frame_applicable, None);
+            let frame_key = configured_media_choice(state, &frame_applicable);
             let default_banner_key =
                 ["artist", "featured_on", "soundtrack", "various", "compiled"][usize::from(group)];
-            let banner_key = if state.config.media_classification.sharing_enabled && overridden {
-                "override"
-            } else {
-                default_banner_key
-            };
+    let banner_key = default_banner_key;
             let banner_style = state.config.media_classification.banners.get(banner_key);
             let banner_text = banner_style
                 .map(|style| style.name.as_str())
@@ -29610,7 +26818,6 @@ fn artist_overview_ui_model_with_show_all(
             let settings = &state.config.media_classification;
             let dot_evidence = [
                 ("dot_default", missing_album_art),
-                ("dot_override", overridden),
                 ("dot_comp_pending", pending_comp_artwork),
                 ("dot_mismatched", check_embedded),
                 ("dot_cover_present", !fully_complete && (has_cover || !fallback
@@ -29622,8 +26829,7 @@ fn artist_overview_ui_model_with_show_all(
             ];
             let bullets = splined_core::media_classification_settings::contract().groups.iter()
                 .find(|group| group.id == "album_dot").into_iter().flat_map(|group| &group.rows)
-                .filter(|row| (!row.sharing_only || settings.sharing_enabled)
-                    && settings.enabled.get(&row.key) != Some(&false)
+            .filter(|row| settings.enabled.get(&row.key) != Some(&false)
                     && dot_evidence.iter().any(|(key, present)| *present && *key == row.key))
                 .map(|row| {
                     let colors = settings.display_colors(&row.key, "album_dot", state.appearance_mode.eq_ignore_ascii_case("Light"));
@@ -29657,10 +26863,10 @@ fn artist_overview_ui_model_with_show_all(
                 artwork
             } else if include_artwork && fallback {
                 let artwork_path = fallback_album_card_artwork_path(state, album);
-                load_album_card_image(&artwork_path, ALBUM_CARD_ARTWORK_SIZE, frame_key == "frame_override")
+                load_album_card_image(&artwork_path, ALBUM_CARD_ARTWORK_SIZE, false)
             } else if include_artwork {
                 let artwork_path = album_overview_static_artwork_path(state);
-                load_album_card_image(&artwork_path, ALBUM_CARD_ARTWORK_SIZE, frame_key == "frame_override")
+                load_album_card_image(&artwork_path, ALBUM_CARD_ARTWORK_SIZE, false)
             } else {
                 slint::Image::default()
             };
@@ -29676,7 +26882,7 @@ fn artist_overview_ui_model_with_show_all(
                 artwork,
                 status_color: configured_media_color(state, &album_name_key, "key_name", 0),
                 key_indicator: album_name_key.clone().into(),
-                unprocessed_inventory: !overridden && album.state == AlbumState::New,
+                unprocessed_inventory: album.state == AlbumState::New,
                 state_key: media_ui_status_label(album_name_status_key(&album_name_key)).into(),
                 selected: album.selected
                     && !state
@@ -29725,7 +26931,6 @@ fn artist_overview_ui_model_with_show_all(
                     .embed_locked_album_paths
                     .contains(&snapshot.path.to_lowercase()),
                 queue_state: queue_state.into(),
-                overridden: state.config.media_classification.sharing_enabled && overridden,
             }
         })
         .collect::<Vec<_>>();
@@ -29739,9 +26944,7 @@ fn artist_overview_classification(
     let mut counts = HashMap::new();
     for album in albums.iter() {
         overview.shown += 1;
-        if album.overridden {
-            overview.overridden += 1;
-        } else if album.fully_complete {
+        if album.fully_complete {
             overview.completed += 1;
         } else if album.validating {
             overview.validating += 1;
@@ -29752,7 +26955,7 @@ fn artist_overview_classification(
             increment_classification_count(&mut counts, dot.key.as_str());
         }
     }
-    overview.in_process = overview.shown - overview.completed - overview.overridden - overview.validating;
+    overview.in_process = overview.shown - overview.completed - overview.validating;
     (overview, counts)
 }
 
@@ -29770,7 +26973,7 @@ fn settings_legend_rows(
     let contract = splined_core::media_classification_settings::contract();
     let key = &contract.status_key;
     let mut visible = group.rows.iter().filter(|row| {
-        (!row.sharing_only || settings.sharing_enabled) && settings.enabled.get(&row.key) != Some(&false)
+        settings.enabled.get(&row.key) != Some(&false)
     }).collect::<Vec<_>>();
     if group.rankable {
         visible.sort_by_key(|row| settings.ranks.get(&row.key).copied().unwrap_or_default());
@@ -29922,7 +27125,6 @@ fn artist_overview_is_fully_complete(
 
 fn library_status_color(status: &str) -> Color {
     let status_key = match status.trim().to_ascii_lowercase().as_str() {
-        "overridden" | "override" => "overridden",
         "processed" => "processed",
         "bypassed"
         | "artist bypass"
@@ -29987,9 +27189,8 @@ fn compilation_track_ui_rows(state: &ApplicationState) -> Vec<UiCompilationTrack
             let status = comp_report_visual_status(state, path, track.embedded_artwork_recorded, status)
                 .to_ascii_lowercase();
             let error = comp_report_thumbnail_error(path);
-            let overridden = status == "green" && comp_track_is_presented_as_override(state, &track.path);
-            let classification = comp_track_presentation_key(state, &status, error, overridden);
-            let key_indicator = comp_key_indicator(state, path, &status, error, overridden);
+            let classification = comp_track_presentation_key(state, &status, error);
+            let key_indicator = comp_key_indicator(state, path, &status, error);
             UiCompilationTrackRow {
                 album_key: SharedString::from(track.album_key),
                 path: SharedString::from(track.path),
@@ -30022,7 +27223,6 @@ fn comp_key_indicator(
     path: &Path,
     status: &str,
     error: bool,
-    overridden: bool,
 ) -> String {
     let missing_art =
         status.eq_ignore_ascii_case("Blue") && comp_track_artwork_present(path) == Some(false);
@@ -30031,7 +27231,6 @@ fn comp_key_indicator(
         missing_art.then_some("album_name_missing_art"),
         status.eq_ignore_ascii_case("Purple").then_some("album_name_mismatched"),
         status.eq_ignore_ascii_case("Green").then_some("artist_complete"),
-        overridden.then_some("album_name_override"),
         error.then_some("album_name_error"),
     ].into_iter().flatten()).unwrap_or_default()
 }
@@ -30051,7 +27250,7 @@ fn media_key_indicator_rules(state: &ApplicationState)
         .find(|group| group.id == "key_name")
         .into_iter().flat_map(|group| &group.rows)
         .filter(move |rule| settings.enabled.get(&rule.key) != Some(&false)
-            && (!rule.sharing_only || settings.sharing_enabled))
+        )
 }
 
 fn set_media_indicator_selection(state: &mut ApplicationState, all: bool) -> bool {
@@ -30089,11 +27288,12 @@ fn select_filtered_comp_tracks(state: &mut ApplicationState) {
     state.library.select_none();
 }
 
-fn artist_state_summary(state: &ApplicationState) -> MediaFilterProjection {
+fn artist_state_summary(state: &ApplicationState, library_rows: &[LibraryRow]) -> MediaFilterProjection {
     let settings = &state.config.media_classification;
     let mut counts = HashMap::<String, i32>::new();
     let mut comp_report_counts = HashMap::new();
-    let cards = artist_state_overview_model(state);
+    let album_search = !state.library.album_filter.trim().is_empty();
+    let cards = if album_search { None } else { artist_state_overview_model(state) };
     let mut unprocessed = 0;
     let mut total = 0;
     if let Some(cards) = cards {
@@ -30103,23 +27303,30 @@ fn artist_state_summary(state: &ApplicationState) -> MediaFilterProjection {
             increment_classification_count(&mut counts, card.key_indicator.as_str());
         }
         if let Some(artist) = &state.library.focused_artist {
-            if let Some(key) = state.artist_indicator_keys.get(&artist_projection_identity(artist)) {
-                if settings.types.get(key).is_some_and(|value| value == "ARTIST")
-                    && settings.enabled.get(key) != Some(&false) {
-                    increment_classification_count(&mut counts, key);
-                }
-            }
+            increment_classification_count(&mut counts, artist_display_indicator(state, artist));
         }
         let side = state.config.output.embedded_thumbnail_size;
         for track in artist_compilation_report_tracks(state) {
             let status = presented_comp_track_status(state, &track.path, track.completed, true, side);
             let status = comp_report_visual_status(state, &track.path, track.completed, status);
-            let overridden = status == "Green" && comp_track_is_presented_as_override(state, &track.path.to_string_lossy());
             let error = comp_report_thumbnail_error(&track.path);
-            increment_classification_count(&mut counts, &comp_key_indicator(state, &track.path, status, error, overridden));
+            increment_classification_count(&mut counts, &comp_key_indicator(state, &track.path, status, error));
             increment_classification_count(&mut comp_report_counts,
-                &comp_track_presentation_key(state, status, error, overridden));
+                &comp_track_presentation_key(state, status, error));
 
+        }
+    } else {
+        for row in library_rows {
+            match row.kind.as_str() {
+                "artist" if !album_search => {
+                    increment_classification_count(&mut counts, artist_display_indicator(state, &row.primary));
+                }
+                "album" | "fallback-album" | "album-child" => {
+                    increment_classification_count(&mut counts, &row.status);
+                    total += 1;
+                }
+                _ => {}
+            }
         }
     }
     let mut rules = media_key_indicator_rules(state).collect::<Vec<_>>();
@@ -30137,7 +27344,7 @@ fn artist_state_summary(state: &ApplicationState) -> MediaFilterProjection {
 
 #[cfg(test)]
 fn status_filter_ui_rows(state: &ApplicationState) -> Vec<UiStatusFilterRow> {
-    artist_state_summary(state).rows
+    artist_state_summary(state, &[]).rows
 }
 
 fn artwork_preview_metric(
@@ -30487,7 +27694,7 @@ fn embedded_artwork_footer(
     } else {
         format!("{} × {}", dimensions[0].0, dimensions[0].1)
     };
-    let color = if at_least_preferred == 0 {
+    let color = if at_least_preferred < dimensions.len() || dimensions.is_empty() {
         Color::from_rgb_u8(255, 82, 104)
     } else if at_least_preferred < infos.len() || varying {
         Color::from_rgb_u8(239, 165, 78)
@@ -30612,12 +27819,6 @@ fn read_cached_embedded_front_metadata(
 fn cache_recent_runtime_compilation_track_completion(state: &Arc<Mutex<ApplicationState>>) {
     let completed = state.lock().ok().and_then(|mut app| {
         let completed = app.recent_completed_compilation_track.take()?;
-        if let Some(status) = app
-            .comp_track_postgres_completion
-            .get_mut(&completed.0.to_ascii_lowercase())
-        {
-            *status = PostgresCompCompletion::Recorded;
-        }
         Some(completed)
     });
     let Some((path, width, height)) = completed else {
@@ -30685,6 +27886,9 @@ fn schedule_visible_compilation_track_checks(
         .lock()
         .ok()
         .map(|app| {
+            if app.library.navidrome_directory.is_some() && !app.library.show_tracks {
+                return Vec::new();
+            }
             let mut paths = app
                 .library
                 .compilation_track_rows()
@@ -30850,7 +28054,6 @@ fn select_pending_artist_compilation_report_tracks(
     let rows = artist_compilation_report_track_ui_rows(app);
     let report_paths = rows
         .iter()
-        .filter(|row| !compilation_report_track_is_excluded(row, app))
         .map(|row| row.path.as_str().to_ascii_lowercase())
         .collect::<HashSet<_>>();
     let tracks = artist_compilation_report_tracks(app)
@@ -30990,7 +28193,6 @@ fn begin_artist_compilation_report(app: &mut ApplicationState) -> Result<(String
         .filter(|_| app.library.view == LibraryView::Artists && !app.library.show_tracks)
         .ok_or_else(|| "Select an Artist before compiling the COMP report.".to_string())?;
     if !app.compilation_report_artist.eq_ignore_ascii_case(&artist) {
-        app.compilation_report_swap = None;
         app.compilation_preferred_album = None;
     }
     app.operation_busy = true;
@@ -31064,7 +28266,9 @@ fn schedule_artist_compilation_report_preload(
     state: &Arc<Mutex<ApplicationState>>,
 ) {
     let prepared = state.lock().ok().and_then(|mut app| {
-        if app.library.view != LibraryView::Artists
+        // Opening the report has its own hydration and verification path.
+        if app.library.navidrome_directory.is_some()
+            || app.library.view != LibraryView::Artists
             || app.library.show_tracks
             || app.phase != RunPhase::Idle
             || app.operation_busy
@@ -31148,7 +28352,6 @@ fn schedule_artist_compilation_report_preload(
             })
             .map(|app| artist_compilation_report_tracks(&app))
             .unwrap_or_default();
-        refresh_comp_report_authority(&state, &report, selection_epoch);
         // Standalone Windows and tracks completed locally still use their
         // recorded evidence. Pending tracks never require an audio read.
         for track in report.iter().filter(|track| track.completed) {
@@ -31262,35 +28465,10 @@ fn hydrate_artist_compilation_report(
     Some((plan, report, inventory_errors))
 }
 
-fn comp_report_projected_state(app: &ApplicationState, path: &str, current: &str) -> String {
-    let path = path.to_ascii_lowercase();
-    let presentation_writer = app.comp_track_override_writers.get(&path);
-    if app.config.scan.postgres_coordination
-        && presentation_writer.is_none()
-        && current == "green"
-        && app.comp_track_postgres_completion.get(&path)
-            == Some(&PostgresCompCompletion::RecordedSharedOnly)
-    {
-        // The Windows inventory was pending. Its verified thumbnail and
-        // PostgreSQL completion establish the opposing Green state on load.
-        // There is no writer event to publish or transfer for this transition.
-        return resolve_track_state("blue", "green", false);
-    }
-    let opposing = match presentation_writer.map(String::as_str) {
-        Some("webgui") => "green",
-        Some("windows") => "dark_grey",
-        _ => "",
-    };
-    // Pending local evidence cannot certify a preferred thumbnail size.
-    // The verified coordination projection supplies that evidence separately.
-    resolve_track_state(current, opposing, presentation_writer.is_some())
-}
-
 fn comp_track_presentation_key(
     app: &ApplicationState,
     status: &str,
     error: bool,
-    overridden: bool,
 ) -> String {
     let default_rule = match status {
         "Green" | "green" => "comp_complete",
@@ -31301,46 +28479,21 @@ fn comp_track_presentation_key(
     };
     let applicable = [
         Some(default_rule).filter(|rule| !rule.is_empty()),
-        overridden.then_some("comp_override"),
         error.then_some("comp_error"),
     ]
     .into_iter()
     .flatten()
     .collect::<Vec<_>>();
-    configured_media_choice(app, &applicable, Some("comp_override"))
-}
-
-fn comp_track_is_presented_as_override(app: &ApplicationState, path: &str) -> bool {
-    if app
-        .comp_track_postgres_completion
-        .get(&path.to_ascii_lowercase())
-        == Some(&PostgresCompCompletion::UnresolvedWrite)
-    {
-        return false;
-    }
-    let row = UiCompilationReportRow {
-        path: path.into(),
-        status: "Green".into(),
-        overridden: comp_report_projected_state(app, path, "green") == "dark_grey",
-        ..Default::default()
-    };
-    if let Some(local) = shared_compilation_report_preview(app, &row) {
-        return !local;
-    }
-    row.overridden && !compilation_report_track_is_excluded(&row, app)
+    configured_media_choice(app, &applicable)
 }
 
 fn comp_track_presentation(
     app: &ApplicationState,
-    path: &Path,
     status: &str,
     error: bool,
-) -> (Color, bool) {
-    let overridden = status.eq_ignore_ascii_case("Green")
-        && app.config.media_classification.sharing_enabled
-        && comp_track_is_presented_as_override(app, &path.to_string_lossy());
-    let classification = comp_track_presentation_key(app, status, error, overridden);
-    (configured_media_color(app, &classification, "comp_track", 0), overridden)
+) -> Color {
+    let classification = comp_track_presentation_key(app, status, error);
+    configured_media_color(app, &classification, "comp_track", 0)
 }
 
 fn artist_compilation_report_track_ui_rows(app: &ApplicationState) -> Vec<UiCompilationReportRow> {
@@ -31365,8 +28518,7 @@ fn artist_compilation_report_track_ui_rows(app: &ApplicationState) -> Vec<UiComp
             );
             let error = comp_report_thumbnail_error(&track.path);
             let status = comp_report_visual_status(app, &track.path, track.completed, status);
-            let (name_color, overridden) =
-                comp_track_presentation(app, &track.path, status, error);
+            let name_color = comp_track_presentation(app, status, error);
             UiCompilationReportRow {
                 album_key: track.album_key.into(),
                 album_title: track.album_title.into(),
@@ -31383,7 +28535,6 @@ fn artist_compilation_report_track_ui_rows(app: &ApplicationState) -> Vec<UiComp
                 error_color: comp_report_error_color(app, if error { "Error" } else { status }),
                 album_header: false,
                 expanded: false,
-                overridden,
             }
         })
         .collect()
@@ -31425,8 +28576,7 @@ fn album_comp_report_track_ui_rows(
             let path = Path::new(&track.path);
             let error = comp_report_thumbnail_error(path);
             let status = comp_report_visual_status(app, path, track.embedded_artwork_recorded, status);
-            let (name_color, overridden) =
-                comp_track_presentation(app, path, status, error);
+            let name_color = comp_track_presentation(app, status, error);
             UiCompilationReportRow {
                 album_key: album.snapshot.album_key.clone().into(),
                 album_title: album.snapshot.title.clone().into(),
@@ -31442,242 +28592,10 @@ fn album_comp_report_track_ui_rows(
                 error_color: comp_report_error_color(app, if error { "Error" } else { status }),
                 album_header: false,
                 expanded: false,
-                overridden,
             }
         })
         .collect::<Vec<_>>()
 }
-fn compilation_report_swap_scope(app: &ApplicationState) -> Option<String> {
-    let library = app.library.canonical_root.to_ascii_lowercase();
-    if app.library.show_tracks {
-        return app
-            .library
-            .focused_album_key
-            .as_deref()
-            .map(|key| format!("{library}|album:{}", key.to_ascii_lowercase()));
-    }
-    let artist = app.library.focused_artist.as_deref()?;
-    (app.library.view == LibraryView::Artists
-        && !app.compilation_report_artist.is_empty()
-        && artist.eq_ignore_ascii_case(&app.compilation_report_artist))
-    .then(|| format!("{library}|artist:{}", artist_projection_identity(artist)))
-}
-
-fn pending_compilation_report_swap(app: &ApplicationState) -> Option<&BTreeMap<String, String>> {
-    let (scope, paths) = app.compilation_report_swap.as_ref()?;
-    (compilation_report_swap_scope(app).as_deref() == Some(scope.as_str())).then_some(paths)
-}
-
-fn active_compilation_report_swap(app: &ApplicationState) -> Option<&BTreeMap<String, String>> {
-    pending_compilation_report_swap(app).or_else(|| {
-        let scope = compilation_report_swap_scope(app)?;
-        app.saved_compilation_report_swaps.get(&scope)
-    })
-}
-
-fn verified_compilation_override<'a>(
-    row: &UiCompilationReportRow,
-    events: &'a HashMap<String, String>,
-) -> Option<(String, &'a str)> {
-    // SWAP COMP consumes verified coordination evidence even when Settings
-    // hides OVERRIDE presentation. Sharing controls visibility, not records or
-    // the existing reversible coordination action.
-    if row.status.as_str() != "Green" || row.path.is_empty() {
-        return None;
-    }
-    let path = row.path.to_ascii_lowercase();
-    let event = events.get(&path).filter(|event| !event.is_empty())?;
-    Some((path, event))
-}
-
-fn compilation_report_track_is_swapped(
-    row: &UiCompilationReportRow,
-    swapped: Option<&BTreeMap<String, String>>,
-    events: &HashMap<String, String>,
-) -> bool {
-    swapped.is_some_and(|paths| {
-        verified_compilation_override(row, events).is_some_and(|(path, event)| {
-            paths
-                .get(&path)
-                .is_some_and(|saved| saved.as_str() == event)
-        })
-    })
-}
-
-fn shared_compilation_report_swap_changes(
-    app: &ApplicationState,
-    scope: &str,
-    rows: &[UiCompilationReportRow],
-) -> BTreeMap<String, (String, i64, bool)> {
-    let saved = app.saved_compilation_report_swaps.get(scope);
-    let mut changes = BTreeMap::new();
-    let mut reversal = BTreeMap::new();
-    for row in rows.iter().filter(|row| row.status.as_str() == "Green") {
-        let path = row.path.to_ascii_lowercase();
-        let Some(event) = app.comp_track_report_events.get(&path) else {
-            continue;
-        };
-        if event.revision <= 0 || event.artwork_sha256.is_empty() {
-            continue;
-        }
-        if event.presentation_writer() == "webgui" {
-            changes.insert(path, (event.event_id.clone(), event.revision, true));
-        } else if saved.and_then(|paths| paths.get(&path)) == Some(&event.event_id) {
-            reversal.insert(path, (event.event_id.clone(), event.revision, false));
-        }
-    }
-    if reversal.is_empty() {
-        changes
-    } else {
-        reversal
-    }
-}
-
-fn shared_compilation_report_preview(
-    app: &ApplicationState,
-    row: &UiCompilationReportRow,
-) -> Option<bool> {
-    pending_compilation_report_swap(app)?;
-    let path = row.path.to_ascii_lowercase();
-    let (id, revision, local) = app.compilation_report_swap_changes.get(&path)?;
-    let event = app.comp_track_report_events.get(&path)?;
-    (id == &event.event_id && *revision == event.revision).then_some(*local)
-}
-
-fn compilation_report_track_is_excluded(
-    row: &UiCompilationReportRow,
-    app: &ApplicationState,
-) -> bool {
-    if let Some(local) = shared_compilation_report_preview(app, row) {
-        return local;
-    }
-    let path = row.path.to_ascii_lowercase();
-    if let Some(event) = app.comp_track_report_events.get(&path) {
-        return row.status.as_str() == "Green"
-            && event.presentation_writer() == "windows"
-            && (event.report_swapped
-                || active_compilation_report_swap(app)
-                    .is_some_and(|saved| saved.get(&path) == Some(&event.event_id)));
-    }
-    compilation_report_track_is_swapped(
-        row,
-        active_compilation_report_swap(app),
-        &app.comp_track_override_events,
-    )
-}
-
-fn toggle_compilation_report_swap(app: &mut ApplicationState) {
-    if app.operation_busy || app.phase != RunPhase::Idle {
-        return;
-    }
-    let Some(scope) = compilation_report_swap_scope(app) else {
-        return;
-    };
-    if pending_compilation_report_swap(app).is_some() {
-        app.compilation_report_swap = None;
-        app.compilation_report_swap_changes.clear();
-        app.operation_status = "COMP swap undone".into();
-    } else {
-        let rows = if app.library.show_tracks {
-            fallback_album_report_track_ui_rows(app)
-        } else {
-            artist_compilation_report_track_ui_rows(app)
-        };
-        let changes = shared_compilation_report_swap_changes(app, &scope, &rows);
-        if !changes.is_empty() {
-            let desired = changes
-                .iter()
-                .filter(|(_, (_, _, local))| *local)
-                .map(|(path, (id, _, _))| (path.clone(), id.clone()))
-                .collect();
-            app.compilation_report_swap = Some((scope, desired));
-            app.compilation_report_swap_changes = changes;
-            app.operation_status = "COMP status changed · use SAVE COMP to keep it".into();
-            app.operation_tone = "cyan".into();
-            return;
-        }
-        app.compilation_report_swap_changes.clear();
-        let verified = rows
-            .iter()
-            .filter(|row| {
-                !app.comp_track_report_events
-                    .contains_key(&row.path.to_ascii_lowercase())
-            })
-            .filter_map(|row| verified_compilation_override(row, &app.comp_track_override_events))
-            .collect::<Vec<_>>();
-        if verified.is_empty() {
-            return;
-        }
-        let mut desired = app
-            .saved_compilation_report_swaps
-            .get(&scope)
-            .cloned()
-            .unwrap_or_default();
-        let additions = verified
-            .into_iter()
-            .filter(|(path, event)| {
-                desired
-                    .get(path)
-                    .is_none_or(|saved| saved.as_str() != *event)
-            })
-            .map(|(path, event)| (path, event.to_string()))
-            .collect::<Vec<_>>();
-        if additions.is_empty() {
-            desired.clear();
-        } else {
-            desired.extend(additions);
-        }
-        app.compilation_report_swap = Some((scope, desired));
-        app.operation_status = "COMP status changed · use SAVE COMP to keep it".into();
-    }
-    app.operation_tone = "cyan".into();
-}
-
-fn save_compilation_report_swap(
-    app: &mut ApplicationState,
-    write: impl FnOnce(&splined_core::settings::CompReportSwaps) -> Result<(), String>,
-) -> Result<(), String> {
-    if app.operation_busy || app.phase != RunPhase::Idle {
-        return Err("Finish the active operation before saving the COMP report.".into());
-    }
-    let (Some(scope), Some(desired)) = (
-        compilation_report_swap_scope(app),
-        pending_compilation_report_swap(app),
-    ) else {
-        return Ok(());
-    };
-    persist_compilation_report_swap(app, scope, desired.clone(), write)
-}
-
-fn persist_compilation_report_swap(
-    app: &mut ApplicationState,
-    scope: String,
-    desired: BTreeMap<String, String>,
-    write: impl FnOnce(&splined_core::settings::CompReportSwaps) -> Result<(), String>,
-) -> Result<(), String> {
-    let mut reports = app.saved_compilation_report_swaps.clone();
-    if desired.is_empty() {
-        reports.remove(&scope);
-    } else {
-        reports.insert(scope, desired);
-    }
-    write(&reports)?;
-    app.saved_compilation_report_swaps = reports;
-    app.compilation_report_swap = None;
-    app.compilation_report_swap_changes.clear();
-    app.operation_status = "COMP report saved".into();
-    app.operation_tone = "green".into();
-    Ok(())
-}
-
-fn write_compilation_report_swap_preferences(
-    reports: &splined_core::settings::CompReportSwaps,
-) -> Result<(), String> {
-    let mut preferences = splined_core::settings::load_ui_preferences()?;
-    preferences.compilation_report_swaps = reports.clone();
-    splined_core::settings::save_ui_preferences(&preferences)
-}
-
 fn existing_comp_thumbnail_fingerprint(path: &Path, side: u32) -> Option<(u64, u128)> {
     let cache = EMBEDDED_METADATA_CACHE.get()?.lock().ok()?;
     let (length, modified, dimensions) = cache.get(path.to_string_lossy().as_ref())?;
@@ -31733,6 +28651,8 @@ fn save_existing_comp_report_artwork(
             let library = fs::canonicalize(&config.library.music_library).map_err(|error| error.to_string())?;
             let side = config.output.embedded_thumbnail_size;
             let operator_override = config.output.skip_save_comp_identity_verification;
+            let connected = !operator_override && splined_core::navidrome_library::connected(&config)
+                .map_err(|e| e.to_string())?.is_some();
             let fingerprint = |path: &Path| -> Result<(u64, u128), String> {
                 let info = fs::metadata(path).map_err(|error| error.to_string())?;
                 let modified = info.modified().ok()
@@ -31753,33 +28673,43 @@ fn save_existing_comp_report_artwork(
                         return Err("Artwork changed. Reopen the report to check it again".into());
                     }
                     let artwork = front_artwork_at_size(&path, side, !operator_override)?;
+                    let mut navidrome_match = false;
                     let identity = if operator_override {
                         None
                     } else {
-                        let track = splined_core::scan_tags::read_local_track_evidence(&path)?;
+                        let mut track = splined_core::scan_tags::read_local_track_evidence(&path)?;
+                        // The catalog uses the configured drive spelling, not the OS verbatim path.
+                        track.path.clone_from(&target.path);
                         let (recording, artists) = splined_core::compilation::track_authority(&track);
-                        let recording = recording.filter(|_| !artists.is_empty())
-                            .ok_or("Recording and Artist IDs could not be verified")?;
-                        let saved = saved_identities.entry(recording.clone()).or_insert_with(|| {
-                            verified_comp_recording_artists(&config, &recording).unwrap_or_default()
-                        });
-                        if !saved.contains(&artists) {
-                            let credits = recording_credits.entry(recording.clone()).or_insert_with(|| {
-                                client.get_or_insert_with(|| MusicBrainzClient::new(&options)).as_ref().ok()
-                                    .and_then(|client| runtime.block_on(client.lookup_recording_artist_ids(&recording)).ok())
-                                    .unwrap_or_default()
+                        navidrome_match = connected && splined_core::navidrome_library::corroborates(&config, &track)?;
+                        if navidrome_match {
+                            Some((recording.unwrap_or_default(), artists.join(",")))
+                        } else {
+                            let recording = recording.filter(|_| !artists.is_empty())
+                                .ok_or("Recording and Artist IDs could not be verified")?;
+                            let saved = saved_identities.entry(recording.clone()).or_insert_with(|| {
+                                verified_comp_recording_artists(&config, &recording).unwrap_or_default()
                             });
-                            if !artists.iter().all(|artist| credits.contains(artist)) {
-                                return Err("Recording and Artist IDs could not be verified".into());
+                            if !saved.contains(&artists) {
+                                let credits = recording_credits.entry(recording.clone()).or_insert_with(|| {
+                                    client.get_or_insert_with(|| MusicBrainzClient::new(&options)).as_ref().ok()
+                                        .and_then(|client| runtime.block_on(client.lookup_recording_artist_ids(&recording)).ok())
+                                        .unwrap_or_default()
+                                });
+                                if !artists.iter().all(|artist| credits.contains(artist)) {
+                                    return Err("Recording and Artist IDs could not be verified".into());
+                                }
                             }
+                            Some((recording, artists.join(",")))
                         }
-                        Some((recording, artists.join(",")))
                     };
                     if fingerprint(&path)? != expected || fs::canonicalize(&target.path).ok().as_ref() != Some(&path) {
                         return Err("Track changed. Reopen the report to check it again".into());
                     }
-                    record_existing_compilation_artwork(&config, &target.album_key, &target.album_path,
-                        &target.path, identity.as_ref().map(|(recording, artists)| (recording.as_str(), artists.as_str())), &artwork)
+                    splined_core::media_database::record_checked_compilation_artwork(
+                        &config, &target.album_key, &target.album_path, &target.path,
+                        identity.as_ref().map(|(recording, artists)| (recording.as_str(), artists.as_str())),
+                        &artwork, navidrome_match)
                 })();
                 match verify {
                     Ok(digest) => saved.push((target, digest)),
@@ -31796,17 +28726,8 @@ fn save_existing_comp_report_artwork(
                     if app.config.scan.cache_dir == config.scan.cache_dir
                         && app.config.library.music_library == config.library.music_library
                     {
-                        for (target, digest) in saved {
+                        for (target, _digest) in saved {
                             let path = target.path.to_string_lossy().to_ascii_lowercase();
-                            if app.comp_track_postgres_completion.get(&path)
-                                == Some(&PostgresCompCompletion::UnresolvedWrite) {
-                                let verified = app.comp_track_report_events.get(&path)
-                                    .is_some_and(|event| event.artwork_sha256.eq_ignore_ascii_case(&digest));
-                                if !verified {
-                                    continue;
-                                }
-                                app.comp_track_postgres_completion.remove(&path);
-                            }
                             if let Some(album) = app.library.albums.iter().find(|album| {
                                 album.snapshot.album_key == target.album_key
                                     && Path::new(&album.snapshot.path) == target.album_path
@@ -31842,23 +28763,7 @@ fn select_fallback_compilation_report_tracks(
     album_key: &str,
     include_bypassed: bool,
 ) -> Result<usize, SelectionResult> {
-    let excluded = if app.library.show_tracks
-        && app
-            .library
-            .focused_album_key
-            .as_deref()
-            .is_some_and(|key| key.eq_ignore_ascii_case(album_key))
-    {
-        fallback_album_report_track_ui_rows(app)
-            .iter()
-            .filter(|row| compilation_report_track_is_excluded(row, app))
-            .map(|row| row.path.to_ascii_lowercase())
-            .collect()
-    } else {
-        HashSet::new()
-    };
-    app.library
-        .select_pending_compilation_tracks_excluding(album_key, include_bypassed, &excluded)
+    app.library.select_pending_compilation_tracks_excluding(album_key, include_bypassed, &HashSet::new())
 }
 
 fn comp_report_error_color(app: &ApplicationState, status: &str) -> Color {
@@ -31877,14 +28782,6 @@ fn comp_report_thumbnail_error(path: &Path) -> bool {
         .is_some_and(|errors| errors.contains(path.to_string_lossy().as_ref()))
 }
 
-fn comp_track_pending_artwork(app: &ApplicationState, path: &Path) -> bool {
-    !app.config.scan.postgres_coordination
-        || matches!(
-            app.comp_track_postgres_completion
-                .get(&path.to_string_lossy().to_ascii_lowercase()),
-            Some(PostgresCompCompletion::Pending | PostgresCompCompletion::UnresolvedWrite)
-        )
-}
 
 fn comp_track_artwork_present(path: &Path) -> Option<bool> {
     if comp_report_thumbnail_error(path) {
@@ -31912,7 +28809,7 @@ fn comp_report_visual_status(
     app: &ApplicationState, path: &Path, recorded: bool, status: &'static str,
 ) -> &'static str {
     let side = app.config.output.embedded_thumbnail_size;
-    let status = if (recorded || remembered_shared_comp_track(app, path.to_string_lossy().as_ref()))
+    let status = if recorded
         && status == "Checking"
         && let Some(dimensions) = app.last_known_classification.compilation_thumbs.get(path.to_string_lossy().as_ref())
     {
@@ -31924,24 +28821,13 @@ fn comp_report_visual_status(
 }
 
 fn presented_comp_track_status(
-    app: &ApplicationState,
+    _app: &ApplicationState,
     path: &Path,
     completed: bool,
     checking: bool,
     side: u32,
 ) -> &'static str {
-    if app
-        .comp_track_postgres_completion
-        .get(&path.to_string_lossy().to_ascii_lowercase())
-        == Some(&PostgresCompCompletion::UnresolvedWrite)
-    {
-        return "Blue";
-    }
-    let status = compilation_report_track_status(path, completed, checking, side);
-    if status == "Blue" && !comp_track_pending_artwork(app, path) {
-        return "Checking";
-    }
-    status
+    compilation_report_track_status(path, completed, checking, side)
 }
 
 fn compilation_report_track_status(
@@ -32097,7 +28983,6 @@ fn group_compilation_report_rows(
                 .unwrap_or_default(),
             album_header: true,
             expanded,
-            overridden: false,
             recorded: false,
         });
         if expanded {
@@ -32110,9 +28995,7 @@ fn group_compilation_report_rows(
                 // Track rows mirror the WebGUI table: filename on the left,
                 // compact COMP status on the right.
                 track.album_title = track.file_name.clone();
-                track.file_name = if track.overridden {
-                    "COMP status · overridden in opposing app"
-                } else {
+        track.file_name = {
                     match track.status.as_str() {
                         "Green" => "COMP status · complete",
                         "Purple" => "COMP status · thumbnail repair",
@@ -32138,7 +29021,6 @@ fn group_compilation_report_rows(
 fn close_artist_compilation_report(app: &mut ApplicationState) {
     if !app.compilation_report_artist.is_empty() {
         if !app.library.show_tracks {
-            app.compilation_report_swap = None;
         }
         let overview_key = format!(
             "overview:Artist:{}",
@@ -32253,7 +29135,6 @@ fn repair_compilation_thumb_from_embedded(
     track: &Path,
     cache_dir: &Path,
     side: u32,
-    read_postgres_album: impl FnOnce() -> Result<Option<String>, String>,
 ) -> Result<bool, String> {
     if config.mode == Mode::Read {
         return Err("Enable Live Write before repairing a COMP thumbnail.".into());
@@ -32279,45 +29160,8 @@ fn repair_compilation_thumb_from_embedded(
         _ => StaticFormat::Jpeg,
     };
     let thumbnail = prepare_embedded_thumbnail(&bytes, side, format)?;
-    apply_compilation_thumbnail_repair(config, track, &thumbnail, side, read_postgres_album)?;
+    apply_compilation_thumbnail_repair(config, track, &thumbnail, side)?;
     Ok(true)
-}
-
-fn read_postgres_comp_repair_album(
-    config: &Config,
-    track: &Path,
-) -> Result<Option<String>, String> {
-    let root = &config.library.music_library;
-    let Some(relative_album) = track
-        .parent()
-        .and_then(|album| normalized_track_coordination_path(root, &album.to_string_lossy()))
-    else {
-        return Ok(None);
-    };
-    let Some(relative_track) = normalized_track_coordination_path(root, &track.to_string_lossy())
-    else {
-        return Ok(None);
-    };
-    let Some(url) = coordination_database_url(config)? else {
-        return Ok(None);
-    };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| error.to_string())?;
-    runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(4), async {
-            let pool = connect_pool(&url).await?;
-            splined_core::override_coordination::recorded_comp_repair_album(
-                &pool,
-                &relative_album,
-                &relative_track,
-            )
-            .await
-        })
-        .await
-        .map_err(|_| "Timed out checking PostgreSQL COMP repair completion".to_string())?
-    })
 }
 
 fn album_embedded_check(path: &Path, side: u32) -> AlbumEmbeddedCheck {
@@ -32357,7 +29201,7 @@ fn fallback_embedded_checks_by_artist(
         .snapshot
         .compilation_tracks
         .iter()
-        .filter(|track| track.embedded_artwork_recorded || remembered_shared_comp_track(state, &track.path))
+        .filter(|track| track.embedded_artwork_recorded)
         .filter_map(|track| {
             let dimensions = saved_or_checked_comp_dimensions(&cache, &state.last_known_classification, &track.path)?;
             Some((track, dimensions))
@@ -32397,7 +29241,7 @@ fn scoped_comp_embedded_check_from_cache(
     let recorded_paths = snapshot
         .compilation_tracks
         .iter()
-        .filter(|track| track.embedded_artwork_recorded || remembered_shared_comp_track(state, &track.path))
+        .filter(|track| track.embedded_artwork_recorded)
         .map(|track| track.path.to_ascii_lowercase())
         .collect::<HashSet<_>>();
     if recorded_paths.is_empty() {
@@ -32467,12 +29311,9 @@ fn schedule_artist_album_embedded_checks(
 ) {
     struct Target {
         cache_key: String,
-        album_key: String,
         path: String,
         side: u32,
         expected_tracks: usize,
-        local_cover_found: bool,
-        coordinated: bool,
     }
     if ALBUM_EMBEDDED_CHECK_ACTIVE.load(Ordering::Acquire)
         || CATALOG_INDEX_REFRESH_ACTIVE.load(Ordering::Relaxed)
@@ -32483,16 +29324,20 @@ fn schedule_artist_album_embedded_checks(
         .lock()
         .map(|rows| rows.clone())
         .unwrap_or_default();
-    let (targets, authority_scope) = {
+    let targets = {
         let Ok(app) = state.lock() else { return };
         let artist_mode = app.library.view == LibraryView::Artists;
         if app.library.show_tracks || (!artist_mode && app.library.view != LibraryView::Albums) {
             return;
         }
-        // Artist overview hydration reads Navidrome and its image cache. Do not
-        // simultaneously walk every audio file on the media share; completion
-        // calls refresh_weak again and starts this validation immediately after
-        // the overview becomes usable.
+        // Navidrome browsing consumes the imported inventory and saved checks.
+        // Explicit album selection and bulk actions may still inspect their targets.
+        let connected = app.library.navidrome_directory.is_some();
+        let bulk = connected && artist_mode && app.artist_bulk_reprocess_requested
+            && app.library.artist_run_scope_active && app.library.focused_album_key.is_none();
+        if connected && app.library.focused_album_key.is_none() && !bulk {
+            return;
+        }
         if artist_mode && app.artist_overview_hydrating {
             return;
         }
@@ -32509,28 +29354,28 @@ fn schedule_artist_album_embedded_checks(
             .and_then(|key| indices_by_key.get(key).copied())
             .into_iter()
             .collect::<Vec<_>>();
-        if artist_mode && app.library.focused_artist.is_some() {
+        if !connected && artist_mode && app.library.focused_artist.is_some() {
             indices.extend(
                 app.library
                     .artist_overview_album_indices(&app.artist_overview_album_keys, true),
             );
         }
-        let mut authority_indices = indices.iter().copied().collect::<HashSet<_>>();
         if artist_mode
             && app.library.artist_run_scope_active
             && app.library.focused_album_key.is_none()
+            && (!connected || bulk)
         {
             for (index, album) in app.library.albums.iter().enumerate() {
                 if album.selected
                     && !app.library.is_curated_fallback(album)
-                    && album.state == AlbumState::Processed
+                    && (bulk || album.state == AlbumState::Processed)
                     && !indices.contains(&index)
                 {
                     indices.push(index);
                 }
             }
         }
-        if artist_mode && visible.iter().any(|(_, kind)| kind == "artist") {
+        if !connected && artist_mode && visible.iter().any(|(_, kind)| kind == "artist") {
             let indexed = &app.library.artist_classification_index.albums_by_artist;
             indices.extend(
                 visible
@@ -32545,55 +29390,32 @@ fn schedule_artist_album_embedded_checks(
             .iter()
             .filter(|(_, kind)| kind == album_row_kind)
             .filter_map(|(key, _)| indices_by_key.get(key.as_str()).copied());
-        if !artist_mode {
-            authority_indices.extend(visible_albums.clone());
+        if !connected {
+            indices.extend(visible_albums);
         }
-        indices.extend(visible_albums);
         let mut seen = HashSet::new();
         let targets = indices
             .into_iter()
             .filter(|index| seen.insert(*index))
-            .filter_map(|index| {
-                app.library.albums.get(index).map(|album| {
-                    (
-                        album,
-                        app.config.scan.postgres_coordination && authority_indices.contains(&index),
-                    )
-                })
-            })
-            // COMP has its own track-scoped completion ledger and validation.
-            .filter(|(album, coordinated)| {
+            .filter_map(|index| app.library.albums.get(index))
+            .filter(|album| {
                 !app.library.is_curated_fallback(album)
-                    && (app.artist_bulk_reprocess_requested
-                        || *coordinated
-                        || !album_has_opposing_override(&app, album))
                     && (album.snapshot.has_local_artwork
-                        || *coordinated
+                        || (bulk && classification_static_cover(&app, &album.snapshot))
                         || Some(album.snapshot.album_key.as_str()) == focused_key)
                     && !matches!(
                         album.state,
                         AlbumState::Bypassed | AlbumState::TimeoutActive
                     )
             })
-            .map(|(album, coordinated)| Target {
+            .map(|album| Target {
                 cache_key: album_embedded_check_key(&album.snapshot.path, side),
-                album_key: album.snapshot.album_key.clone(),
                 path: album.snapshot.path.clone(),
                 side,
                 expected_tracks: album.snapshot.track_count.max(0) as usize,
-                local_cover_found: album.snapshot.has_local_artwork,
-                coordinated,
             })
             .collect::<Vec<_>>();
-        let authority_scope = app.config.scan.postgres_coordination.then(|| {
-            let root = if app.library.local_root.is_empty() {
-                app.config.library.music_library.clone()
-            } else {
-                app.library.local_root.clone()
-            };
-            (app.config.clone(), root, app.library.selection_epoch)
-        });
-        (targets, authority_scope)
+        targets
     };
     let pending = {
         let Ok(mut cache) = album_embedded_check_cache().lock() else {
@@ -32621,114 +29443,13 @@ fn schedule_artist_album_embedded_checks(
     let weak = weak.clone();
     let state = Arc::clone(state);
     std::thread::spawn(move || {
-        let remote = authority_scope.as_ref().and_then(|(config, root, _)| {
-            let scoped = pending.iter().filter(|target| target.coordinated);
-            let keys = scoped
-                .clone()
-                .map(|target| target.album_key.to_lowercase())
-                .collect::<Vec<_>>();
-            if keys.is_empty() {
-                return None;
-            }
-            let url = coordination_database_url(config).ok()??;
-            let paths = scoped
-                .filter_map(|target| normalized_track_coordination_path(root, &target.path))
-                .collect::<Vec<_>>();
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .ok()?;
-            runtime.block_on(async {
-                tokio::time::timeout(Duration::from_secs(4), async {
-                    let pool = connect_pool(&url).await?;
-                    read_coordinated_catalog_albums(&pool, &keys, &paths).await
-                })
-                .await
-                .ok()?
-                .ok()
-            })
-        });
         for Target {
             cache_key,
-            album_key,
             path,
             side,
             expected_tracks,
-            local_cover_found,
-            coordinated,
         } in pending
         {
-            let evidence = remote
-                .as_ref()
-                .filter(|_| coordinated)
-                .zip(authority_scope.as_ref())
-                .and_then(|(rows, (_, root, _))| {
-                    let relative = normalized_track_coordination_path(root, &path);
-                    coordinated_catalog_album(rows, &album_key, relative.as_deref()).filter(
-                        |album| {
-                            album.track_count > 0 && album.track_count as usize == expected_tracks
-                        },
-                    )
-                });
-            let pg_validated = evidence.is_some_and(|album| {
-                album.validation == "verified"
-                    && (0..=album.track_count).contains(&album.embedded_tracks)
-            });
-            let cover = authority_scope.as_ref().and_then(|(config, _, _)| {
-                let opposing_cover =
-                    evidence.and_then(|album| album.writer.as_deref()) == Some("webgui");
-                if local_cover_found || !(pg_validated || opposing_cover) {
-                    return None;
-                }
-                let cover = current_local_album_artwork_file(
-                    Path::new(&path),
-                    &[config.output.file_name.as_str()],
-                )?;
-                let info = inspect_image(&cover).ok()?;
-                Some((cover, info))
-            });
-            if let Some((_, _, epoch)) = authority_scope.as_ref()
-                && let Ok(mut app) = state.lock()
-                && app.library.selection_epoch == *epoch
-                && let Some(album) = app.library.albums.iter_mut().find(|album| {
-                    album.snapshot.album_key == album_key && album.snapshot.path == path
-                })
-            {
-                let mut evidence_changed = false;
-                if let Some(writer) = evidence.and_then(|album| album.writer.as_deref()) {
-                    evidence_changed = album.opposing_override != (writer == "webgui");
-                    album.opposing_override = writer == "webgui";
-                }
-                if let Some((cover, info)) = cover {
-                    let snapshot = &mut album.snapshot;
-                    evidence_changed |= !snapshot.has_local_artwork
-                        || Path::new(&snapshot.cover_path) != cover
-                        || snapshot.cover_width != i64::from(info.width)
-                        || snapshot.cover_height != i64::from(info.height);
-                    snapshot.cover_path = cover.to_string_lossy().into_owned();
-                    snapshot.cover_name = cover
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or_default()
-                        .into();
-                    snapshot.cover_format = format!("{:?}", info.format).to_ascii_uppercase();
-                    snapshot.cover_width = i64::from(info.width);
-                    snapshot.cover_height = i64::from(info.height);
-                    snapshot.has_local_artwork = true;
-                }
-                if let Some(writer) = evidence.and_then(|album| album.writer.as_deref()) {
-                    evidence_changed |= app
-                        .album_override_writers
-                        .insert(album_key.to_ascii_lowercase(), writer.into())
-                        .as_deref()
-                        != Some(writer);
-                }
-                if evidence_changed {
-                    app.library.note_catalog_evidence_changed();
-                }
-            }
-            // PostgreSQL's count was verified at WebGUI's preferred size.
-            // Keep the Windows size check for each selected/visible album.
             let mut check = album_embedded_check(Path::new(&path), side);
             if expected_tracks > 0 && check.tracks != expected_tracks {
                 // An incomplete inventory cannot prove completion, even if
@@ -32942,17 +29663,9 @@ switch ($env:SPLINED_RESTORE_TYPE) {
     $dialog.Title = 'Choose a SPLINED Settings Archive'
     $dialog.Filter = 'Settings archives (*.spl)|*.spl'
   }
-  'database' {
-    $dialog.Title = 'Choose a restorable SPLINED SQLite Database Backup'
-    $dialog.Filter = 'SQLite database backups (*.sqlite;*.db)|*.sqlite;*.db'
-  }
-  'snapshot' {
-    $dialog.Title = 'Choose an authoritative SPLINED SQLite Snapshot'
-    $dialog.Filter = 'SQLite snapshots (*.sqlite;*.db)|*.sqlite;*.db'
-  }
   default {
     $dialog.Title = 'Choose a SPLINED backup artifact'
-    $dialog.Filter = 'SPLINED backups (*.spl;*.sqlite;*.db)|*.spl;*.sqlite;*.db'
+    $dialog.Filter = 'SPLINED settings (*.spl)|*.spl'
   }
 }
 $dialog.CheckFileExists = $true
@@ -32975,8 +29688,6 @@ if ($dialog.ShowDialog()) {
         .env(
             "SPLINED_RESTORE_TYPE",
             match restore_type {
-                RESTORE_TYPE_DATABASE => "database",
-                RESTORE_TYPE_SNAPSHOT => "snapshot",
                 _ => "settings",
             },
         )
@@ -33983,16 +30694,16 @@ mod tests {
     }
 
     use super::{
-        AlbumEmbeddedCheck, AlbumWriteState, ArtistAlbumEmbedTarget, ArtistArtTarget,
+        AlbumEmbeddedCheck, ArtistAlbumEmbedTarget, ArtistArtTarget,
         CATALOG_INDEX_REFRESH_ACTIVE, CachedPixels, EMBEDDED_METADATA_CACHE,
         EMBEDDED_METADATA_ERRORS, EmbedQueueSource, EmbedQueueTarget,
         LARGE_RENDERED_IMAGE_CACHE_LIMIT, MEDIUM_IMAGE_CACHE_LIMIT, MaximizeGuard,
         NAVIDROME_ALBUM_DOWNLOAD_LIMIT, NAVIDROME_ARTIST_DOWNLOAD_LIMIT, PREVIEW_CACHE_DIMENSION,
-        SMALL_IMAGE_CACHE_LIMIT, ThumbnailAlbumTarget, TrackWriteState, UiCompilationReportRow,
+        SMALL_IMAGE_CACHE_LIMIT, ThumbnailAlbumTarget, UiCompilationReportRow,
         UiMusicBrainzRow, WorkspaceLayout, add_embedded_thumbnail_decision,
         add_uploaded_artist_artwork, album_embedded_check, album_embedded_check_cache,
-        album_embedded_check_key, album_overview_queue_target, apply_album_coordination_states,
-        apply_track_coordination_states, apply_ui_preferences,
+        album_embedded_check_key, album_overview_queue_target,
+        apply_ui_preferences,
         artist_album_card_display_title, artist_album_queue_targets, artist_art_candidate_source,
         artist_art_query_sources, artist_art_targets_for_albums, artist_banner_for_overview,
         artist_compilation_thumb_repair_plan, artist_fallback_embedded_track_paths,
@@ -34059,13 +30770,6 @@ mod tests {
         );
         assert!(local_root.starts_with(&config.scan.temporary_cache_dir));
 
-        config.scan.sqlite_shared = true;
-        let shared_root = navidrome_thumbnail_cache_root(&config);
-        assert_eq!(
-            shared_root,
-            std::path::Path::new(r"C:\temporary-cache\navidrome-thumbnails")
-        );
-        assert!(shared_root.starts_with(&config.scan.temporary_cache_dir));
         assert_eq!(NAVIDROME_ARTIST_DOWNLOAD_LIMIT, 4);
         assert_eq!(NAVIDROME_ALBUM_DOWNLOAD_LIMIT, 6);
     }
@@ -34833,6 +31537,7 @@ mod tests {
 
     #[test]
     fn enhancement_settings_preview_and_persisted_values_use_the_selected_preset() {
+        if !super::artist_overview_render_tests::isolated_gui_fixture("tests::enhancement_settings_preview_and_persisted_values_use_the_selected_preset") { return; }
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         use slint::platform::{Platform, PlatformError, WindowAdapter};
         use std::rc::Rc;
@@ -34914,27 +31619,11 @@ mod tests {
         assert!(enhancement.output.skip_save_comp_identity_verification);
         assert_eq!(enhancement.output.upscale_tint_percent, 35);
 
-        enhancement.scan.sqlite_shared = true;
-        enhancement.scan.postgres_coordination = false;
-        enhancement.scan.windows_client_lock = true;
-        ui.set_settings_sqlite_shared(false);
-        ui.set_settings_postgres_coordination(true);
-        ui.set_settings_windows_client_lock(false);
-        super::apply_settings_section_ui(&ui, &mut enhancement, "Runtime").unwrap();
-        assert!(enhancement.scan.sqlite_shared);
-        assert!(!enhancement.scan.postgres_coordination);
-        assert!(enhancement.scan.windows_client_lock);
-        super::apply_settings_section_ui(&ui, &mut enhancement, "Library").unwrap();
-        assert!(enhancement.scan.sqlite_shared);
-        ui.set_settings_advanced_visible(true);
-        super::apply_settings_section_ui(&ui, &mut enhancement, "Library").unwrap();
-        assert!(!enhancement.scan.sqlite_shared);
-        assert!(enhancement.scan.postgres_coordination);
-        assert!(!enhancement.scan.windows_client_lock);
     }
 
     #[test]
     fn status_bar_settings_preview_matches_ready_and_working_banners() {
+        if !super::artist_overview_render_tests::isolated_gui_fixture("tests::status_bar_settings_preview_matches_ready_and_working_banners") { return; }
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         use slint::platform::{Platform, PlatformError, WindowAdapter};
         use slint::{Color, ComponentHandle, PhysicalSize, Rgb8Pixel};
@@ -35015,9 +31704,6 @@ mod tests {
         current.scan.cache_dir = r"E:\SPLINED\data".to_string();
         current.scan.temporary_cache_dir = r"E:\SPLINED\temp".to_string();
         current.scan.log_dir = r"E:\SPLINED\logs".to_string();
-        current.scan.sqlite_shared = true;
-        current.scan.postgres_coordination = true;
-        current.scan.windows_client_lock = true;
         current.credentials.credential_dir = r"E:\SPLINED\credentials".to_string();
         current.output.file_name = "custom-cover".to_string();
         let reset = safe_reset_config(&current);
@@ -35031,9 +31717,6 @@ mod tests {
             current.scan.temporary_cache_dir
         );
         assert_eq!(reset.scan.log_dir, current.scan.log_dir);
-        assert!(reset.scan.sqlite_shared);
-        assert!(reset.scan.postgres_coordination);
-        assert!(reset.scan.windows_client_lock);
         assert_eq!(reset.credentials, current.credentials);
     }
 
@@ -35462,9 +32145,9 @@ mod tests {
     }
 
     #[test]
-    fn album_status_key_uses_settings_order_colors_and_sharing_visibility() {
+    fn album_status_key_uses_local_settings_order_and_colors() {
         let counts = std::collections::HashMap::from([
-            ("dot_default".into(), 9), ("dot_override".into(), 3), ("frame_default".into(), 2),
+            ("dot_default".into(), 9), ("dot_comp_pending".into(), 3), ("frame_default".into(), 2),
         ]);
         let contract = splined_core::media_classification_settings::contract();
         let group = |id: &str| contract.groups.iter().find(|group| group.id == id).unwrap();
@@ -35473,7 +32156,6 @@ mod tests {
         let dots = super::settings_legend_rows(&settings, group("album_dot"), &counts);
         assert_eq!(dots.len(), 8);
         assert!(dots.last().unwrap().control);
-        settings.sharing_enabled = true;
         settings.types.insert("artist_missing_art".into(), "ALBUM".into());
         settings.colors.insert("artist_missing_art".into(), vec!["#438191".into()]);
         let names = super::settings_legend_rows(&settings, group("key_name"), &counts);
@@ -35482,17 +32164,17 @@ mod tests {
         assert_eq!(names.last().unwrap().label, "OPTION");
         let dots = super::settings_legend_rows(&settings, group("album_dot"), &counts);
         let frames = super::settings_legend_rows(&settings, group("album_frame"), &counts);
-        assert_eq!(dots.len(), 9);
-        assert_eq!(frames.len(), 8);
+        assert_eq!(dots.len(), 8);
+        assert_eq!(frames.len(), 7);
         assert_eq!(dots[0].count, 9);
         assert_eq!(dots[1].count, 3);
-        assert_eq!(dots[1].label, "DARK GREY");
-        assert_eq!(dots[1].secondary_label, "ORANGE");
-        assert!(dots[1].detail.contains("BLINKING"));
+        assert_eq!(dots[1].label, "MAGENTA");
+        assert!(dots[1].secondary_label.is_empty());
+        assert_eq!(dots[1].detail, "Missing ONLY COMP Track Art");
         assert_eq!(frames[0].label, "YELLOW");
         assert_eq!(frames[0].secondary_label, "MAGENTA");
         assert_eq!(frames[0].count, 2);
-        assert_eq!(super::settings_legend_rows(&settings, group("comp_track"), &counts)[0].label, "DARK GREY");
+        assert_eq!(super::settings_legend_rows(&settings, group("comp_track"), &counts)[0].label, "MAGENTA");
         let compiled = settings.banners.get_mut("compiled").unwrap();
         compiled.name = "New banner".into();
         compiled.background = "#102030".into();
@@ -35522,10 +32204,9 @@ mod tests {
         state.media_indicator_exclusions.insert("artist_complete".into());
         assert!(super::media_indicator_hidden(&state, "ARTIST", ""));
         assert!(!super::media_indicator_hidden(&state, "ALBUM", ""));
-        state.config.media_classification.sharing_enabled = true;
         let keys = super::media_key_indicator_rules(&state)
             .map(|row| row.key.clone()).collect::<Vec<_>>();
-        assert_eq!(keys.len(), 8);
+        assert_eq!(keys.len(), 7);
         state.media_indicator_exclusions = keys.iter().take(6).cloned().collect();
         state.media_filter_locked = true;
         assert!(!super::set_media_indicator_selection(&mut state, true));
@@ -35533,7 +32214,7 @@ mod tests {
         assert_eq!(state.media_indicator_exclusions.len(), 6);
         state.media_filter_locked = false;
         assert!(super::set_media_indicator_selection(&mut state, false));
-        assert_eq!(state.media_indicator_exclusions.len(), 8);
+        assert_eq!(state.media_indicator_exclusions.len(), keys.len());
         for target in ["ARTIST", "ALBUM", "COMP"] {
             assert!(super::media_indicator_hidden(&state, target, ""));
         }
@@ -35662,15 +32343,7 @@ mod tests {
             .unwrap();
         let side = 300;
         let repair = || {
-            super::repair_compilation_thumb_from_embedded(&config, &track, &cache, side, || {
-                panic!("standalone repair must use the SQLite completion ledger")
-            })
-        };
-        let outbox_count = || {
-            db.query_row("SELECT count(*) FROM comp_track_write_outbox", [], |row| {
-                row.get::<_, i64>(0)
-            })
-            .unwrap()
+            super::repair_compilation_thumb_from_embedded(&config, &track, &cache, side)
         };
 
         let missing = repair().unwrap_err();
@@ -35679,7 +32352,6 @@ mod tests {
             "{missing}"
         );
         assert_eq!(fs::read(&track).unwrap(), original);
-        assert_eq!(outbox_count(), 0);
 
         db.execute(
             "INSERT INTO compilation_track_artwork(track_path, recording_mbid, artist_mbid, source_kind, \
@@ -35690,7 +32362,7 @@ mod tests {
         db.execute_batch(
             "CREATE TABLE repair_parent(id INTEGER PRIMARY KEY); \
              CREATE TABLE repair_child(id INTEGER REFERENCES repair_parent(id) DEFERRABLE INITIALLY DEFERRED); \
-             CREATE TRIGGER reject_repair_commit AFTER INSERT ON comp_track_write_outbox \
+             CREATE TRIGGER reject_repair_commit AFTER UPDATE ON compilation_track_artwork \
              BEGIN INSERT INTO repair_child VALUES(1); END;",
         ).unwrap();
         let rejected = repair().unwrap_err();
@@ -35699,13 +32371,7 @@ mod tests {
             "{rejected}"
         );
         assert_eq!(fs::read(&track).unwrap(), original);
-        assert_eq!(outbox_count(), 0);
-        let rejected_evidence: (String, i64) = db.query_row(
-            "SELECT artwork_sha256, (SELECT count(*) FROM comp_track_write_state) FROM compilation_track_artwork",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).unwrap();
-        assert_eq!(rejected_evidence, (original_digest.clone(), 0));
+        assert_eq!(db.query_row("SELECT artwork_sha256 FROM compilation_track_artwork", [], |row| row.get::<_,String>(0)).unwrap(), original_digest);
         db.execute_batch("DROP TRIGGER reject_repair_commit")
             .unwrap();
 
@@ -35722,75 +32388,8 @@ mod tests {
         );
         let digest = super::embedded_front_sha256s(&track).unwrap().remove(0);
         assert_ne!(digest, original_digest);
-        assert_eq!(outbox_count(), 1);
-        let evidence = db.query_row(
-            "SELECT ledger.artwork_sha256, queued.artwork_sha256, current.artwork_sha256, queued.operation, queued.writer \
-             FROM compilation_track_artwork ledger, comp_track_write_outbox queued \
-             JOIN comp_track_write_state current ON current.event_id=queued.event_id",
-            [],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?)),
-        ).unwrap();
-        assert_eq!(
-            evidence,
-            (
-                digest.clone(),
-                digest.clone(),
-                digest,
-                "repair-comp-track".into(),
-                "windows".into()
-            )
-        );
+        assert_eq!(db.query_row("SELECT artwork_sha256 FROM compilation_track_artwork", [], |row| row.get::<_,String>(0)).unwrap(), digest);
         assert!(!repair().unwrap());
-        assert_eq!(outbox_count(), 1);
-
-        // A PostgreSQL-owned completion has no Windows ledger row. It still
-        // uses the normal Windows repair path and publishes to the PG catalog key.
-        db.execute_batch(
-            "DELETE FROM compilation_track_artwork;
-                          DELETE FROM comp_track_write_outbox;
-                          DELETE FROM comp_track_write_state;",
-        )
-        .unwrap();
-        fs::write(&track, &original).unwrap();
-        let mut shared = config.clone();
-        shared.scan.postgres_coordination = true;
-        let no_shared_record =
-            super::repair_compilation_thumb_from_embedded(&shared, &track, &cache, side, || {
-                Ok(None)
-            })
-            .unwrap_err();
-        assert!(
-            no_shared_record.contains("No authoritative PostgreSQL completion record"),
-            "{no_shared_record}"
-        );
-        assert_eq!(fs::read(&track).unwrap(), original);
-        assert_eq!(outbox_count(), 0);
-        assert!(
-            super::repair_compilation_thumb_from_embedded(&shared, &track, &cache, side, || {
-                Ok(Some("postgres-fixture-album".into()))
-            })
-            .unwrap()
-        );
-        splined_core::artwork_integrity::verify_only_front_artwork(&original_file, &track).unwrap();
-        let shared_digest = super::embedded_front_sha256s(&track).unwrap().remove(0);
-        let event = db.query_row(
-            "SELECT album_key, artwork_sha256, operation, writer, (SELECT count(*) FROM compilation_track_artwork) \
-             FROM comp_track_write_outbox",
-            [],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, i64>(4)?)),
-        ).unwrap();
-        assert_eq!(
-            event,
-            (
-                "postgres-fixture-album".into(),
-                shared_digest,
-                "repair-comp-track".into(),
-                "windows".into(),
-                0
-            )
-        );
-        assert_eq!(outbox_count(), 1);
-
         config.output.embedded_thumbnail_size = side;
         let album_key: String = db.query_row("SELECT album_key FROM albums", [], |row| row.get(0)).unwrap();
         let shown = super::front_artwork_at_size(&track, side, true).unwrap();
@@ -35957,10 +32556,6 @@ mod tests {
                 "C:/Music/COMP/one.mp3".into(),
                 (1, 1, Some((1200, 1200, 90_000))),
             );
-        app.comp_track_override_writers
-            .insert("c:/music/comp/one.mp3".into(), "webgui".into());
-        app.comp_track_override_events
-            .insert("c:/music/comp/one.mp3".into(), "original-write".into());
         assert_eq!(
             select_pending_artist_compilation_report_tracks(&mut app, false),
             Ok(3)
@@ -35985,105 +32580,6 @@ mod tests {
                 .any(|target| target.album_key == "second-comp")
         );
 
-        super::toggle_compilation_report_swap(&mut app);
-        let swapped = super::active_compilation_report_swap(&app).unwrap();
-        assert_eq!(
-            swapped.get("c:/music/comp/one.mp3").map(String::as_str),
-            Some("original-write")
-        );
-        let rows = super::artist_compilation_report_track_ui_rows(&app);
-        assert_eq!(
-            rows.iter()
-                .filter(|row| super::compilation_report_track_is_swapped(
-                    row,
-                    Some(swapped),
-                    &app.comp_track_override_events,
-                ))
-                .count(),
-            1
-        );
-        assert_eq!(
-            select_pending_artist_compilation_report_tracks(&mut app, false),
-            Ok(2)
-        );
-        assert!(
-            !app.library
-                .selected_compilation_track_paths
-                .contains("c:/music/comp/one.mp3")
-        );
-        super::toggle_compilation_report_swap(&mut app);
-        assert!(super::active_compilation_report_swap(&app).is_none());
-        assert_eq!(
-            select_pending_artist_compilation_report_tracks(&mut app, false),
-            Ok(3)
-        );
-        assert_eq!(
-            app.comp_track_override_writers["c:/music/comp/one.mp3"],
-            "webgui"
-        );
-
-        super::toggle_compilation_report_swap(&mut app);
-        assert!(
-            super::save_compilation_report_swap(&mut app, |_| Err("write failed".into())).is_err()
-        );
-        assert!(app.saved_compilation_report_swaps.is_empty());
-        assert!(super::pending_compilation_report_swap(&app).is_some());
-        let mut saved_toml = String::new();
-        super::save_compilation_report_swap(&mut app, |reports| {
-            saved_toml = toml::to_string_pretty(&UiPreferences {
-                compilation_report_swaps: reports.clone(),
-                ..UiPreferences::default()
-            })
-            .unwrap();
-            Ok(())
-        })
-        .unwrap();
-        super::close_artist_compilation_report(&mut app);
-        app.saved_compilation_report_swaps = toml::from_str::<UiPreferences>(&saved_toml)
-            .unwrap()
-            .compilation_report_swaps;
-        app.compilation_report_artist = "98°".into();
-        assert!(super::pending_compilation_report_swap(&app).is_none());
-        assert_eq!(
-            select_pending_artist_compilation_report_tracks(&mut app, false),
-            Ok(2)
-        );
-        app.comp_track_override_events
-            .insert("c:/music/comp/one.mp3".into(), "new-write".into());
-        assert_eq!(
-            select_pending_artist_compilation_report_tracks(&mut app, false),
-            Ok(3)
-        );
-        app.comp_track_override_events
-            .insert("c:/music/comp/one.mp3".into(), "original-write".into());
-        super::toggle_compilation_report_swap(&mut app);
-        super::save_compilation_report_swap(&mut app, |reports| {
-            assert!(reports.is_empty());
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(
-            select_pending_artist_compilation_report_tracks(&mut app, false),
-            Ok(3)
-        );
-
-        app.library.show_tracks = true;
-        app.library.focused_album_key = Some("comp".into());
-        super::toggle_compilation_report_swap(&mut app);
-        assert_eq!(
-            super::select_fallback_compilation_report_tracks(&mut app, "comp", false),
-            Ok(2)
-        );
-        assert!(
-            !app.library
-                .selected_compilation_track_paths
-                .contains("c:/music/comp/one.mp3")
-        );
-        super::toggle_compilation_report_swap(&mut app);
-        assert_eq!(
-            super::select_fallback_compilation_report_tracks(&mut app, "comp", false),
-            Ok(3)
-        );
         app.library.show_tracks = false;
         app.library.focused_album_key = None;
 
@@ -36277,7 +32773,6 @@ mod tests {
             recorded: matches!(status, "Green" | "Purple"),
             album_header: false,
             expanded: false,
-            overridden: false,
             ..Default::default()
         };
         let tracks = vec![
@@ -36321,7 +32816,6 @@ mod tests {
             recorded: true,
             album_header: false,
             expanded: false,
-            overridden: false,
             ..Default::default()
         }];
         let rows = group_compilation_report_rows(&tracks, &HashSet::new());
@@ -36373,234 +32867,7 @@ mod tests {
         assert_eq!(artist_overview_release_banners(&album), (false, true));
     }
 
-    #[test]
-    fn opposing_write_classifies_unmatched_album_without_inventing_an_incomplete_dot() {
-        let snapshot = MediaSnapshot {
-            artist_catalog: None,
-            schema_version: splined_core::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".to_string(),
-            canonical_root: "/music".to_string(),
-            local_root: r"C:\Music".to_string(),
-            albums: vec![MediaAlbumSnapshot {
-                album_key: "arrival".to_string(),
-                artist: "ABBA".to_string(),
-                tagged_artist: "ABBA".to_string(),
-                title: "Arrival".to_string(),
-                path: r"C:\Music\ABBA\Arrival".to_string(),
-                representative_file: String::new(),
-                status: "unprocessed".to_string(),
-                compilation: false,
-                compilation_track_art_eligible: false,
-                compilation_tracks: Vec::new(),
-                track_count: 10,
-                compilation_completed_tracks: 0,
-                release_year: "1976".to_string(),
-                artist_mbid: "artist-id".to_string(),
-                album_mbid: "release-id".to_string(),
-                release_group_mbid: String::new(),
-                has_local_artwork: true,
-                local_artwork_files: Vec::new(),
-                cover_path: String::new(),
-                cover_name: String::new(),
-                cover_format: String::new(),
-                cover_width: 0,
-                cover_height: 0,
-                root_files: 0,
-                cover_files: 0,
-                processed_at: None,
-                timeout_until: None,
-                selected_source: None,
-            }],
-        };
-        let mut app = ApplicationState::new(Config::default(), snapshot).unwrap();
-        app.library.focused_artist = Some("ABBA".to_string());
-        app.library
-            .artist_artwork_paths
-            .insert("abba".to_string(), r"C:\Music\ABBA\artist.jpg".to_string());
 
-        let normal = artist_overview_ui_model(&app).row_data(0).unwrap();
-        assert!(!normal.overridden);
-        assert_eq!(normal.state_key, "Processed");
-        assert!(normal.frame_condition.is_empty());
-        assert!((0..normal.bullets.row_count()).any(|index| {
-            normal
-                .bullets
-                .row_data(index)
-                .is_some_and(|bullet| bullet.key == "dot_cover_present")
-        }));
-
-        app.library.albums[0].state = super::AlbumState::Incomplete;
-        let incomplete = artist_overview_ui_model(&app).row_data(0).unwrap();
-        assert!((0..incomplete.bullets.row_count()).any(|index| {
-            incomplete
-                .bullets
-                .row_data(index)
-                .is_some_and(|bullet| bullet.key == "dot_error")
-        }));
-        app.library.albums[0].state = super::AlbumState::New;
-
-        let album_path = app.library.albums[0].snapshot.path.to_lowercase();
-        app.embed_locked_album_paths.insert(album_path.clone());
-        app.embed_album_states
-            .insert(album_path.clone(), "staged".to_string());
-        let staged_model = artist_overview_ui_model(&app);
-        let staged = staged_model.row_data(0).unwrap();
-        assert_eq!(staged.queue_state, "staged");
-        assert!(staged.queue_locked);
-        assert_eq!(
-            artist_overview_classification(&staged_model).1.get("frame_cover_present"),
-            None
-        );
-        for active_state in ["queued", "running", "paused"] {
-            app.embed_album_states
-                .insert(album_path.clone(), active_state.to_string());
-            let active_model = artist_overview_ui_model(&app);
-            let active = active_model.row_data(0).unwrap();
-            assert_eq!(active.queue_state, active_state);
-            assert!(active.queue_locked);
-            assert_eq!(
-                artist_overview_classification(&active_model).1.get("frame_mismatched"),
-                None
-            );
-        }
-
-        // The persisted projection remains authoritative when the live
-        // PostgreSQL writer map is temporarily unavailable.
-        app.embed_album_states
-            .insert(album_path, "staged".to_string());
-        app.library.albums[0].opposing_override = true;
-        let hidden_override = artist_overview_ui_model(&app).row_data(0).unwrap();
-        assert!(!hidden_override.overridden);
-        assert_eq!(hidden_override.banner_key, "artist");
-        assert!(!(0..hidden_override.bullets.row_count()).any(|index| {
-            hidden_override
-                .bullets
-                .row_data(index)
-                .is_some_and(|bullet| bullet.key == "dot_override")
-        }));
-        assert!(app.library.albums[0].opposing_override);
-
-        app.config.media_classification.sharing_enabled = true;
-        let overridden_model = artist_overview_ui_model(&app);
-        let overridden = overridden_model.row_data(0).unwrap();
-        assert!(overridden.overridden);
-        assert_eq!(overridden.banner_display, "O\nV\nE\nR\nR\nI\nD\nE");
-        let (counts, key) = artist_overview_classification(&overridden_model);
-        assert_eq!(counts.overridden, 1);
-        assert_eq!(counts.completed, 0);
-        assert_eq!(counts.in_process, 0);
-        assert_eq!(key.get("dot_override").copied().unwrap_or(0), 1);
-        assert_eq!(key.get("frame_override").copied().unwrap_or(0), 1);
-        assert_eq!(key.get("frame_mismatched").copied().unwrap_or(0), 0);
-        assert_eq!(key.get("artist").copied().unwrap_or(0), 0);
-        let mut library_rows = app.library.rows();
-        super::apply_library_row_statuses(&app, &mut library_rows);
-        let library_model = super::library_ui_model_from_rows(&app, library_rows);
-        let child = (0..library_model.row_count())
-            .filter_map(|index| library_model.row_data(index))
-            .find(|row| row.kind == "album-child")
-            .expect("expanded Artist exposes its Album row");
-        assert_eq!(child.status, "album_name_override");
-        assert_eq!(child.status_color, Color::from_rgb_u8(107, 115, 123));
-        let filters = super::status_filter_ui_rows(&app);
-        assert_eq!(
-            filters
-                .iter()
-                .map(|row| row.label.to_string())
-                .collect::<Vec<_>>(),
-            vec![
-                "Missing Artist Art", "Overridden in opposing app", "Missing COMP or Album Art",
-                "Mismatched Album Thumbnails", "Missing ONLY COMP Track Art",
-                "Processed Album Cover Art", "ANY Artist, Album or COMP Error",
-                "ALL Artist Albums & COMP Complete",
-            ]
-        );
-        assert!(filters.iter().map(|row| row.count).sum::<i32>() >= 1);
-        let projection = super::artist_state_summary(&app);
-        assert_eq!(projection.unprocessed, 0);
-        assert_eq!(projection.albums, 1);
-        let count = |label: &str| {
-            filters
-                .iter()
-                .find(|row| row.label == label)
-                .map(|row| row.count)
-                .unwrap_or_default()
-        };
-        assert_eq!(count("Missing COMP or Album Art"), 0);
-        assert_eq!(count("Mismatched Album Thumbnails"), 0);
-        assert_eq!(count("Overridden in opposing app"), 1);
-        assert_eq!(
-            filters
-                .iter()
-                .find(|row| row.label == "ANY Artist, Album or COMP Error")
-                .map(|row| row.semantic_color),
-            Some(Color::from_rgb_u8(255, 82, 104))
-        );
-        assert!(!(0..overridden.bullets.row_count()).any(|index| {
-            overridden.bullets.row_data(index).is_some_and(|bullet| {
-                bullet.tip == "Missing Album Art"
-                    || bullet.tip == "Unprocessed Album"
-                    || bullet.tip == "Incomplete / timed-out Album"
-            })
-        }));
-    }
-
-    #[test]
-    fn curated_comp_album_never_inherits_whole_album_override_presentation() {
-        let mut config = Config::default();
-        config.library.music_library = r"C:\Music".to_string();
-        config.library.various_artist_path = r"C:\Music\Various Artists".to_string();
-        config.library.curated_compilations_path =
-            r"C:\Music\Various Artists\Billboard".to_string();
-        let snapshot = MediaSnapshot {
-            artist_catalog: None,
-            schema_version: splined_core::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".to_string(),
-            canonical_root: "/music".to_string(),
-            local_root: r"C:\Music".to_string(),
-            albums: vec![MediaAlbumSnapshot {
-                album_key: "billboard".to_string(),
-                artist: "Various Artists".to_string(),
-                tagged_artist: "Various Artists".to_string(),
-                title: "Billboard Hot 100".to_string(),
-                path: r"C:\Music\Various Artists\Billboard\Hot 100".to_string(),
-                representative_file: String::new(),
-                status: "processed".to_string(),
-                compilation: true,
-                compilation_track_art_eligible: true,
-                compilation_tracks: Vec::new(),
-                track_count: 1,
-                compilation_completed_tracks: 1,
-                release_year: "2000".to_string(),
-                artist_mbid: String::new(),
-                album_mbid: String::new(),
-                release_group_mbid: String::new(),
-                has_local_artwork: true,
-                local_artwork_files: Vec::new(),
-                cover_path: String::new(),
-                cover_name: String::new(),
-                cover_format: String::new(),
-                cover_width: 0,
-                cover_height: 0,
-                root_files: 0,
-                cover_files: 0,
-                processed_at: None,
-                timeout_until: None,
-                selected_source: None,
-            }],
-        };
-        let mut app = ApplicationState::new(config.clone(), snapshot).unwrap();
-        app.library.configure_library_categories(&config);
-        app.library.albums[0].opposing_override = true;
-        app.album_override_writers
-            .insert("billboard".to_string(), "webgui".to_string());
-
-        assert!(app.library.is_curated_fallback(&app.library.albums[0]));
-        assert!(!super::album_has_opposing_override(
-            &app,
-            &app.library.albums[0]
-        ));
-    }
 
     #[test]
     fn artist_overview_cards_group_by_album_type_then_newest_year_with_separators() {
@@ -36859,42 +33126,6 @@ mod tests {
                 artist: "Mariah Carey".into(),
                 embedded_artwork_recorded: true,
             });
-        let relative =
-            super::normalized_track_coordination_path(&app.library.local_root, &path).unwrap();
-        let event = TrackWriteState {
-            album_key: "comp-new".into(),
-            relative_track_path: relative.clone(),
-            writer: "windows".into(),
-            event_id: "verified-write".into(),
-            artwork_sha256: "digest".into(),
-            revision: 1,
-            report_swapped: true,
-        };
-        let mut previous = HashMap::new();
-        assert!(apply_track_coordination_states(
-            &mut app,
-            &HashMap::from([(relative.clone(), event.clone())]),
-            &mut previous
-        ));
-        assert_eq!(
-            app.comp_track_override_writers[&path.to_ascii_lowercase()],
-            "webgui"
-        );
-        assert_eq!(banners_for(&artist_overview_ui_model(&app)), banners);
-        let reversed = TrackWriteState {
-            revision: 2,
-            report_swapped: false,
-            ..event
-        };
-        assert!(apply_track_coordination_states(
-            &mut app,
-            &HashMap::from([(relative, reversed)]),
-            &mut previous
-        ));
-        assert_eq!(
-            app.comp_track_override_writers[&path.to_ascii_lowercase()],
-            "windows"
-        );
         assert_eq!(banners_for(&artist_overview_ui_model(&app)), banners);
         let cards = artist_overview_ui_model(&app);
         let summary = super::artist_state_overview_model(&app).unwrap();
@@ -37477,32 +33708,7 @@ mod tests {
         super::apply_library_row_statuses(&app, &mut rows[2..]);
         assert_eq!(rows[2].status, "album_name_error");
 
-        let relative = "alpha/complete/1-1 track.mp3".to_string();
-        let event = super::TrackWriteState {
-            album_key: "remote-comp-key".into(),
-            relative_track_path: relative.clone(),
-            writer: "webgui".into(),
-            event_id: "write-1".into(),
-            artwork_sha256: "digest".into(),
-            revision: 12,
-            report_swapped: false,
-        };
-        let events = HashMap::from([(relative, event)]);
-        let mut pending_albums = HashMap::new();
-        super::queue_shared_comp_album_refreshes(
-            &app, &events, &HashMap::new(), &mut pending_albums,
-            &directory.path().to_string_lossy(),
-        );
-        assert_eq!(pending_albums.get(&key), Some(&12));
-        pending_albums.clear();
-        super::queue_shared_comp_album_refreshes(
-            &app, &events, &events, &mut pending_albums,
-            &directory.path().to_string_lossy(),
-        );
-        assert!(pending_albums.is_empty());
-
         let side = app.config.output.embedded_thumbnail_size;
-        app.config.media_classification.sharing_enabled = true;
         let track_set = (1..=100)
             .map(|number| super::MediaTrackSnapshot {
                 path: album_path.join(format!("1-{number} Track.mp3")).to_string_lossy().into_owned(),
@@ -37516,9 +33722,6 @@ mod tests {
             for track in &track_set {
                 cache.insert(track.path.clone(), (1, 1, Some((side, side, 90_000))));
             }
-        }
-        for track in &track_set[..94] {
-            app.comp_track_override_writers.insert(track.path.to_ascii_lowercase(), "webgui".into());
         }
         assert!(app.library.replace_fallback_tracks(&key, track_set.clone()));
         app.library.focused_album_key = Some(key.clone());
@@ -37546,7 +33749,7 @@ mod tests {
             assert_eq!(pending.status.as_str(), "Blue");
             assert_eq!(pending.name_color, super::theme_swatch_color("#FB46EC"));
             assert!(!pending.recorded);
-            assert!(super::comp_key_indicator(&app, pending_path, "Blue", false, false).is_empty());
+            assert!(super::comp_key_indicator(&app, pending_path, "Blue", false).is_empty());
             let filtered = super::pending_compilation_report_rows(&report, &HashSet::new());
             assert_eq!(filtered.len(), 2);
             assert_eq!(filtered[1].file_name.as_str(), "COMP status · pending completion");
@@ -37560,23 +33763,13 @@ mod tests {
         assert_eq!(pending_card.frame_condition, "frame_comp_pending");
         super::apply_library_row_statuses(&app, &mut rows[2..]);
         assert_eq!(rows[2].status, "album_name_missing_art");
-        assert_eq!(super::comp_key_indicator(&app, pending_path, "Blue", false, false), "album_name_comp_pending");
+        assert_eq!(super::comp_key_indicator(&app, pending_path, "Blue", false), "album_name_comp_pending");
         app.config.media_classification.types.insert("album_name_comp_pending".into(), "ALBUM".into());
         app.config.media_classification.move_rank("album_name_comp_pending", 1).unwrap();
         super::apply_library_row_statuses(&app, &mut rows[2..]);
         assert_eq!(rows[2].status, "album_name_comp_pending");
         let pending_name = super::library_ui_model_from_rows(&app, rows[2..].to_vec());
         assert_eq!(pending_name.row_data(0).unwrap().status_color, super::theme_swatch_color("#FB46EC"));
-        app.config.scan.postgres_coordination = true;
-        super::apply_library_row_statuses(&app, &mut rows[2..]);
-        assert_eq!(rows[2].status, "album_name_error");
-        app.comp_track_postgres_completion.insert(
-            track_set.last().unwrap().path.to_ascii_lowercase(),
-            super::PostgresCompCompletion::Pending,
-        );
-        super::apply_library_row_statuses(&app, &mut rows[2..]);
-        assert_eq!(rows[2].status, "album_name_comp_pending");
-        app.config.scan.postgres_coordination = false;
         app.library.albums[0].snapshot.has_local_artwork = false;
         super::apply_library_row_statuses(&app, &mut rows[2..]);
         assert_eq!(rows[2].status, "album_name_comp_pending");
@@ -37596,8 +33789,7 @@ mod tests {
         let custom_name = super::library_ui_model_from_rows(&app, rows[2..].to_vec());
         assert_eq!(custom_name.row_data(0).unwrap().status_color, super::theme_swatch_color("#112233"));
         let tracks = super::fallback_album_report_track_ui_rows(&app);
-        assert_eq!(tracks.iter().filter(|row| row.overridden).count(), 94);
-        assert_eq!(tracks.iter().filter(|row| row.status.as_str() == "Green" && !row.overridden).count(), 5);
+        assert_eq!(tracks.iter().filter(|row| row.status.as_str() == "Green").count(), 99);
         assert_eq!(tracks.iter().filter(|row| row.status.as_str() == "Blue").count(), 1);
         app.library.albums[0].state = super::AlbumState::Incomplete;
         super::select_filtered_comp_tracks(&mut app);
@@ -37637,25 +33829,7 @@ mod tests {
             completed_set.last().unwrap().path.clone(), (1, 1, Some((side, side, 90_000))),
         );
         completed_set.last_mut().unwrap().embedded_artwork_recorded = true;
-        for track in &completed_set[94..] {
-            app.comp_track_override_writers.insert(track.path.to_ascii_lowercase(), "webgui".into());
-        }
         assert!(app.library.replace_fallback_tracks(&key, completed_set));
-        super::apply_library_row_statuses(&app, &mut rows[2..]);
-        assert_eq!(rows[2].status, "album_name_override");
-        let model = super::library_ui_model_from_rows(&app, rows[2..].to_vec());
-        assert_eq!(model.row_data(0).unwrap().status_color,
-            super::configured_media_color(&app, "album_name_override", "key_name", 0));
-
-        let override_card = super::artist_overview_ui_model_with_show_all(&app, false, false)
-            .row_data(0)
-            .unwrap();
-        assert_eq!(override_card.frame_condition.as_str(), "frame_override");
-        let override_dot = override_card.bullets.iter().find(|dot| dot.key == "dot_override").unwrap();
-        assert_eq!(override_dot.color, super::theme_swatch_color("#6B737B"));
-        assert!(override_dot.blinking && override_dot.secondary == super::theme_swatch_color("#EFA54E"));
-
-        app.comp_track_override_writers.clear();
         app.library.albums[0].state = super::AlbumState::Processed;
         super::apply_library_row_statuses(&app, &mut rows[2..]);
         assert_eq!(rows[2].status, "");
@@ -37774,76 +33948,6 @@ mod tests {
         comp.compilation_tracks[0].embedded_artwork_recorded = false;
         assert!(super::scoped_comp_embedded_check_from_cache(&comp, &paths, side, &app).is_none());
 
-        // The selected Overview learns a cover and a locally verified COMP
-        // thumbnail whose completion was found in PostgreSQL. Restarting
-        // from the older Windows catalog must recover presentation evidence.
-        let mut warm_inventory = inventory.clone();
-        comp.path = track.parent().unwrap().to_string_lossy().into_owned();
-        comp.title = "Billboard".into();
-        comp.compilation_track_art_eligible = true;
-        comp.compilation = true;
-        comp.compilation_completed_tracks = 1;
-        comp.compilation_tracks[0].embedded_artwork_recorded = true;
-        warm_inventory.albums.push(comp.clone());
-        let mut config = config;
-        config.library.curated_compilations_path = comp_root.to_string_lossy().into_owned();
-        config.scan.postgres_coordination = true;
-        let mut warm = ApplicationState::new(config.clone(), warm_inventory.clone()).unwrap();
-        let learned = directory.path().join("learned-classification.json");
-        super::load_windows_classification(&mut warm, learned.clone());
-        warm.library.set_artist_art_presence("ABBA", true);
-        warm.comp_track_postgres_completion.insert(track_key.to_ascii_lowercase(),
-            super::PostgresCompCompletion::RecordedSharedOnly);
-        super::album_embedded_check_cache().lock().unwrap().insert(album_key.clone(),
-            Some(AlbumEmbeddedCheck {tracks: 1, missing: 0, wrong_size: 0}));
-        live.lock().unwrap().insert(track_key.clone(), (1, 1, Some((side, side, 1))));
-        super::mark_artist_album_evidence(track.parent().unwrap());
-        super::refresh_artist_classification_statuses(&mut warm);
-        super::flush_windows_classification();
-        super::album_embedded_check_cache().lock().unwrap().remove(&album_key);
-        live.lock().unwrap().remove(&track_key);
-        warm_inventory.albums[0].has_local_artwork = false;
-        warm_inventory.albums[1].compilation_tracks[0].embedded_artwork_recorded = false;
-        let mut cold = ApplicationState::new(config, warm_inventory).unwrap();
-        super::load_windows_classification(&mut cold, learned);
-        super::refresh_artist_classification_statuses(&mut cold);
-        assert_eq!(cold.artist_indicator_keys["abba"], "artist_complete");
-        assert!(super::album_file_list_name_rules(&cold, &cold.library.albums[0], None)
-            .contains(&"album_name_cover_present"));
-        assert!(!cold.library.albums[1].snapshot.compilation_tracks[0].embedded_artwork_recorded);
-        assert_eq!(super::comp_report_visual_status(&cold, &track, false, "Checking"), "Green");
-        let check = super::scoped_comp_embedded_check_from_cache(
-            &cold.library.albums[1].snapshot, &paths, side, &cold);
-        assert!(super::comp_album_thumbnails_verified(&cold, &paths, check));
-
-        // The sidebar can recover its own verified semantic state even when
-        // the catalog cannot recreate the constituent checks at startup.
-        cold.last_known_classification.albums.clear();
-        cold.last_known_classification.compilation_thumbs.clear();
-        cold.library.artist_classification_index = Default::default();
-        super::refresh_artist_classification_statuses(&mut cold);
-        assert_eq!(cold.artist_indicator_keys["abba"], "artist_complete");
-        cold.config.media_classification.enabled.insert("artist_complete".into(), false);
-        super::refresh_artist_classification_statuses(&mut cold);
-        assert!(cold.artist_indicator_keys["abba"].is_empty());
-        cold.config.media_classification.enabled.insert("artist_complete".into(), true);
-
-        // New verified evidence replaces the remembered name and reranks
-        // through the configured Artist classification.
-        cold.config.media_classification.types.insert("album_name_mismatched".into(), "ARTIST".into());
-        super::album_embedded_check_cache().lock().unwrap().insert(album_key.clone(),
-            Some(AlbumEmbeddedCheck {tracks: 1, missing: 0, wrong_size: 1}));
-        cold.library.mark_album_classification_evidence(0);
-        super::refresh_artist_classification_statuses(&mut cold);
-        assert_eq!(cold.artist_indicator_keys["abba"], "album_name_mismatched");
-        assert!(cold.last_known_classification.artist_names["abba"].evidence.embedding_issues);
-        super::flush_windows_classification();
-        super::album_embedded_check_cache().lock().unwrap().remove(&album_key);
-
-        cold.comp_track_postgres_completion.insert(track_key.to_ascii_lowercase(),
-            super::PostgresCompCompletion::UnresolvedWrite);
-        assert!(super::scoped_comp_embedded_check_from_cache(
-            &cold.library.albums[1].snapshot, &paths, side, &cold).is_none());
     }
 
     #[test]
@@ -37918,6 +34022,10 @@ mod tests {
         assert_eq!(app.config.media_classification.types[fallback_key], "ALBUM");
         assert_eq!(unresolved_artist.status_color, unresolved_artist.count_color);
         assert_ne!(unresolved_artist.status_color, Color::default());
+        assert_eq!(super::artist_display_indicator(&app, "Alpha"), "album_name_cover_present");
+        app.media_indicator_exclusions.insert(fallback_key.clone());
+        assert!(super::media_indicator_hidden(&app, "ARTIST", super::artist_display_indicator(&app, "Alpha")));
+        app.media_indicator_exclusions.clear();
 
         app.library.albums[0].state = super::AlbumState::Incomplete;
         app.library.mark_album_classification_evidence(0);
@@ -37944,6 +34052,29 @@ mod tests {
                 .filter(|row| row.key == "alpha-complete")
                 .all(|row| row.status == "album_name_cover_present")
         );
+        let saved_settings = app.config.media_classification.clone();
+        app.config.media_classification.ranks.insert("album_name_error".into(), 1);
+        app.config.media_classification.colors.insert("album_name_error".into(), vec!["#123456".into()]);
+        super::refresh_artist_classification_statuses(&mut app);
+        assert_eq!(super::artist_display_indicator(&app, "Alpha"), "album_name_error");
+        assert_eq!(app.artist_album_count_keys["alpha"], "album_name_error");
+        let mut ranked_rows = app.library.rows();
+        super::apply_library_row_statuses(&app, &mut ranked_rows);
+        let ranked = super::library_ui_model_from_rows(&app, ranked_rows).row_data(0).unwrap();
+        assert_eq!(ranked.status_color, super::theme_swatch_color("#123456"));
+        assert_eq!(ranked.count_color, ranked.status_color);
+        app.config.media_classification.types.insert("album_name_error".into(), "COMP".into());
+        super::refresh_artist_classification_statuses(&mut app);
+        assert_eq!(super::artist_display_indicator(&app, "Alpha"), "album_name_cover_present");
+        app.config.media_classification.types.insert("album_name_error".into(), "ARTIST".into());
+        super::refresh_artist_classification_statuses(&mut app);
+        assert_eq!(app.artist_indicator_keys["alpha"], "album_name_error");
+        app.config.media_classification.enabled.insert("album_name_error".into(), false);
+        super::refresh_artist_classification_statuses(&mut app);
+        assert_eq!(super::artist_display_indicator(&app, "Alpha"), "album_name_cover_present");
+        app.config.media_classification = saved_settings;
+        super::refresh_artist_classification_statuses(&mut app);
+
         let key = album_embedded_check_key(
             &album_path.to_string_lossy(),
             app.config.output.embedded_thumbnail_size,
@@ -38036,29 +34167,6 @@ mod tests {
         album_embedded_check_cache().lock().unwrap().remove(&key);
     }
 
-    #[test]
-    fn coordination_failures_back_off_and_success_resets_the_delay() {
-        assert_eq!(
-            super::coordination_retry_delay(0),
-            std::time::Duration::from_secs(1)
-        );
-        assert_eq!(
-            super::coordination_retry_delay(1),
-            std::time::Duration::from_secs(2)
-        );
-        assert_eq!(
-            super::coordination_retry_delay(2),
-            std::time::Duration::from_secs(4)
-        );
-        assert_eq!(
-            super::coordination_retry_delay(5),
-            std::time::Duration::from_secs(30)
-        );
-        assert_eq!(
-            super::coordination_retry_delay(20),
-            std::time::Duration::from_secs(30)
-        );
-    }
 
     #[test]
     fn windows_ui_scale_is_proportional_and_keeps_native_window_geometry() {
@@ -38771,406 +34879,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn opposing_write_revision_refreshes_stale_album_artwork_after_restart() {
-        let directory = tempfile::TempDir::new().unwrap();
-        let album_dir = directory.path().join("Artist").join("Album");
-        fs::create_dir_all(&album_dir).unwrap();
-        let stale = album_dir.join("cover.jpg");
-        image::RgbImage::from_pixel(24, 24, image::Rgb([20, 50, 80]))
-            .save_with_format(&stale, image::ImageFormat::Jpeg)
-            .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        let current = album_dir.join("cover.png");
-        image::RgbaImage::from_pixel(24, 24, image::Rgba([80, 50, 20, 255]))
-            .save_with_format(&current, image::ImageFormat::Png)
-            .unwrap();
-        let snapshot = MediaSnapshot {
-            artist_catalog: None,
-            schema_version: splined_core::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".to_string(),
-            canonical_root: directory.path().to_string_lossy().into_owned(),
-            local_root: directory.path().to_string_lossy().into_owned(),
-            albums: vec![MediaAlbumSnapshot {
-                album_key: "release-id".to_string(),
-                artist: "Artist".to_string(),
-                tagged_artist: "Artist".to_string(),
-                title: "Album".to_string(),
-                path: album_dir.to_string_lossy().into_owned(),
-                representative_file: String::new(),
-                status: "processed".to_string(),
-                compilation: false,
-                compilation_track_art_eligible: false,
-                compilation_tracks: Vec::new(),
-                track_count: 1,
-                compilation_completed_tracks: 0,
-                release_year: "2026".to_string(),
-                artist_mbid: "artist-id".to_string(),
-                album_mbid: "release-id".to_string(),
-                release_group_mbid: String::new(),
-                has_local_artwork: true,
-                local_artwork_files: vec![stale.to_string_lossy().into_owned()],
-                cover_path: stale.to_string_lossy().into_owned(),
-                cover_name: "cover.jpg".to_string(),
-                cover_format: "JPEG".to_string(),
-                cover_width: 24,
-                cover_height: 24,
-                root_files: 0,
-                cover_files: 2,
-                processed_at: None,
-                timeout_until: None,
-                selected_source: None,
-            }],
-        };
-        let mut app = ApplicationState::new(Config::default(), snapshot).unwrap();
-        app.library.focused_album_key = Some("release-id".to_string());
-        app.library.focused_artist = Some("Artist".into());
-        app.library.view = LibraryView::Artists;
-        app.config.media_classification.sharing_enabled = true;
-        app.current_cover_path = stale.to_string_lossy().into_owned();
-        let app = Mutex::new(app);
-        let read_artwork = |config: &Config, path: &std::path::Path| {
-            assert!(app.try_lock().is_ok(), "Album artwork I/O occupied the UI state lock");
-            super::read_coordinated_album_artwork(config, path)
-        };
-        let mut previous = super::ObservedAlbumCoordination::default();
-        let mut states = HashMap::from([(
-            "release-id".to_string(),
-            AlbumWriteState {
-                writer: "webgui".to_string(),
-                event_id: "webgui-1".to_string(),
-                revision: 1,
-            },
-        )]);
 
-        let (changed, invalidated) = apply_album_coordination_states(&app, &states, &mut previous, read_artwork);
-        assert!(changed);
-        assert!(
-            invalidated
-                .iter()
-                .any(|path| path == stale.to_str().unwrap())
-        );
-        assert_eq!(
-            app.lock().unwrap().library.albums[0].snapshot.cover_path,
-            current.to_string_lossy()
-        );
-        assert_eq!(app.lock().unwrap().current_cover_path, current.to_string_lossy());
-        super::reload_coordinated_album_thumbnails(&app, &invalidated);
-        super::invalidate_rendered_image_paths(&invalidated);
-        let card_cover = || {
-            super::cached_album_thumbnail(current.to_str().unwrap(), super::ALBUM_CARD_ARTWORK_SIZE, false, true)
-                .to_rgba8().unwrap()
-        };
-        let initial_gray = card_cover().as_slice()[0];
-        assert_eq!(initial_gray.r, initial_gray.g);
-        assert_eq!(initial_gray.g, initial_gray.b);
 
-        // An artist-only overview must refresh a replaced cover even when
-        // the Album is not selected or expanded in the side list.
-        app.lock().unwrap().library.focused_album_key = None;
-        image::RgbaImage::from_pixel(24, 24, image::Rgba([180, 180, 180, 255]))
-            .save_with_format(&current, image::ImageFormat::Png)
-            .unwrap();
-        let state = states.get_mut("release-id").unwrap();
-        state.event_id = "webgui-2".to_string();
-        state.revision = 2;
-        let (changed, invalidated) = apply_album_coordination_states(&app, &states, &mut previous, read_artwork);
-        assert!(changed);
-        assert!(
-            invalidated
-                .iter()
-                .any(|path| path == current.to_str().unwrap())
-        );
-        super::reload_coordinated_album_thumbnails(&app, &invalidated);
-        super::invalidate_rendered_image_paths(&invalidated);
-        assert_eq!(card_cover().as_slice()[0].r, 180);
-        fs::remove_file(&stale).unwrap();
-        fs::write(&current, b"corrupt artwork").unwrap();
-        let state = states.get_mut("release-id").unwrap();
-        state.event_id = "webgui-3".to_string();
-        state.revision = 3;
-        let (changed, invalidated) = apply_album_coordination_states(&app, &states, &mut previous, read_artwork);
-        assert!(!changed);
-        assert!(invalidated.is_empty());
-        assert_eq!(card_cover().as_slice()[0].r, 180);
-        assert_eq!(app.lock().unwrap().library.albums[0].snapshot.cover_path, current.to_string_lossy());
-        assert!(previous.thumbnail_retry_at.contains_key("release-id"));
 
-        // The same WebGUI event can precede visibility of its published cover.
-        // Recheck without a newer revision or a selected Album.
-        let replacement = album_dir.join("cover.jpeg");
-        image::RgbImage::from_pixel(24, 24, image::Rgb([200, 80, 40]))
-            .save_with_format(&replacement, image::ImageFormat::Jpeg)
-            .unwrap();
-        previous.thumbnail_retry_at.insert("release-id".into(), std::time::Instant::now());
-        let (changed, invalidated) = apply_album_coordination_states(&app, &states, &mut previous, read_artwork);
-        assert!(changed);
-        assert!(!previous.thumbnail_retry_at.contains_key("release-id"));
-        assert!(invalidated.contains(&replacement.to_string_lossy().into_owned()));
-        super::reload_coordinated_album_thumbnails(&app, &invalidated);
-        super::invalidate_rendered_image_paths(&invalidated);
-        let cards = super::artist_overview_ui_model(&app.lock().unwrap());
-        let card = cards.row_data(0).unwrap();
-        assert!(card.has_artwork);
-        let pixels = card.artwork.to_rgba8().unwrap();
-        assert_eq!(pixels.as_slice()[0].r, pixels.as_slice()[0].g);
-        assert_eq!(pixels.as_slice()[0].g, pixels.as_slice()[0].b);
-        assert_ne!(pixels.as_slice()[0].r, 180, "the previous thumbnail was retained after retry");
 
-        let state = states.get_mut("release-id").unwrap();
-        state.event_id = "webgui-4".into();
-        state.revision = 4;
-        apply_album_coordination_states(&app, &states, &mut previous, |config, path| {
-            // Model a newer local cover arriving while the worker is reading.
-            app.lock().unwrap().library.albums[0].snapshot.cover_path = "newer-cover.png".into();
-            read_artwork(config, path)
-        });
-        assert_eq!(app.lock().unwrap().library.albums[0].snapshot.cover_path, "newer-cover.png");
-    }
 
-    #[test]
-    fn coordinated_catalog_album_matches_exact_relative_folder_across_indexers() {
-        let row = |key: &str, path: &str| super::CoordinatedCatalogAlbum {
-            key: key.into(),
-            path: path.into(),
-            track_count: 1,
-            embedded_tracks: 1,
-            validation: "verified".into(),
-            writer: None,
-        };
-        let relative = super::normalized_track_coordination_path(
-            r"N:\Music",
-            r"N:\Music\Fallback\Billboard 1994",
-        )
-        .unwrap();
-        let albums = [
-            row("webgui-key", "/library/Fallback/Billboard 1994"),
-            row("same-title", "/library/Other/Billboard 1994"),
-            row("different-folder", "/library/MyFallback/Billboard 1994"),
-        ];
-        assert_eq!(
-            super::coordinated_catalog_album(&albums, "windows-key", Some(&relative))
-                .map(|album| album.key.as_str()),
-            Some("webgui-key"),
-        );
-        assert!(
-            super::coordinated_catalog_album(&albums[1..], "windows-key", Some(&relative),)
-                .is_none()
-        );
-        let ambiguous = [
-            row("webgui-key", "/library/Fallback/Billboard 1994"),
-            row("other-copy", "/archive/Fallback/Billboard 1994"),
-        ];
-        assert!(
-            super::coordinated_catalog_album(&ambiguous, "windows-key", Some(&relative),).is_none()
-        );
-        assert!(
-            super::normalized_track_coordination_path(
-                r"N:\Music",
-                r"N:\Music\..\Other\Billboard 1994",
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn coordinated_comp_pending_requires_matched_catalog_evidence() {
-        let snapshot = MediaSnapshot {
-            artist_catalog: None,
-            schema_version: splined_core::media_database::SCHEMA_VERSION,
-            database_path: String::new(),
-            canonical_root: String::new(),
-            local_root: String::new(),
-            albums: Vec::new(),
-        };
-        let path = std::path::Path::new(r"N:\Music\Fallback\Billboard 1994\unconfirmed.flac");
-        let mut app = ApplicationState::new(Config::default(), snapshot).unwrap();
-        assert_eq!(
-            super::presented_comp_track_status(&app, path, false, false, 1200),
-            "Blue"
-        );
-        app.config.scan.postgres_coordination = true;
-        assert_eq!(
-            super::presented_comp_track_status(&app, path, false, false, 1200),
-            "Checking"
-        );
-        app.comp_track_postgres_completion.insert(
-            path.to_string_lossy().to_ascii_lowercase(),
-            super::PostgresCompCompletion::Pending,
-        );
-        assert_eq!(
-            super::presented_comp_track_status(&app, path, false, false, 1200),
-            "Blue"
-        );
-    }
-
-    #[test]
-    fn unresolved_shared_comp_write_cannot_reuse_prior_green_or_swap() {
-        let mut app =
-            ApplicationState::new(Config::default(), super::empty_snapshot(&Config::default()))
-                .unwrap();
-        app.config.scan.postgres_coordination = true;
-        let path = r"n:\music\fallback\recently changed.flac";
-        let event = TrackWriteState {
-            album_key: "fallback".into(),
-            relative_track_path: "fallback/recently changed.flac".into(),
-            writer: "webgui".into(),
-            event_id: "verified-new-write".into(),
-            artwork_sha256: "digest".into(),
-            revision: 2,
-            report_swapped: true,
-        };
-        app.comp_track_postgres_completion
-            .insert(path.into(), super::PostgresCompCompletion::Recorded);
-        app.comp_track_override_writers
-            .insert(path.into(), "webgui".into());
-        super::apply_unresolved_shared_comp_write(&mut app, "fallback", path, &event);
-        assert_eq!(
-            super::presented_comp_track_status(&app, std::path::Path::new(path), true, false, 1200),
-            "Blue"
-        );
-        assert!(!super::comp_track_is_presented_as_override(&app, path));
-        assert_eq!(app.comp_track_report_events[path], event);
-    }
-
-    #[test]
-    fn coordinated_comp_shared_green_overrides_pending_windows_without_writer_event() {
-        let snapshot = MediaSnapshot {
-            artist_catalog: None,
-            schema_version: splined_core::media_database::SCHEMA_VERSION,
-            database_path: String::new(),
-            canonical_root: String::new(),
-            local_root: String::new(),
-            albums: Vec::new(),
-        };
-        let path = r"N:\Music\Fallback\Billboard 1994\completed.flac";
-        let mut app = ApplicationState::new(Config::default(), snapshot).unwrap();
-        app.config.scan.postgres_coordination = true;
-        let key = path.to_ascii_lowercase();
-        app.comp_track_postgres_completion.insert(
-            key.clone(),
-            super::PostgresCompCompletion::RecordedSharedOnly,
-        );
-        assert_eq!(
-            super::comp_report_projected_state(&app, path, "green"),
-            "dark_grey"
-        );
-        assert_eq!(
-            super::comp_report_projected_state(&app, path, "purple"),
-            "purple"
-        );
-        assert!(super::comp_track_is_presented_as_override(&app, path));
-        assert!(app.comp_track_report_events.is_empty());
-        assert!(app.comp_track_override_events.is_empty());
-        app.comp_track_postgres_completion
-            .insert(key, super::PostgresCompCompletion::Recorded);
-        assert_eq!(
-            super::comp_report_projected_state(&app, path, "green"),
-            "green"
-        );
-    }
-
-    #[test]
-    fn repeated_windows_comp_coordination_is_stable_completion_evidence() {
-        let root = PathBuf::from(r"C:\Music");
-        let track_path = root.join("Various Artists").join("COMP").join("01.flac");
-        let snapshot = MediaSnapshot {
-            artist_catalog: None,
-            schema_version: splined_core::media_database::SCHEMA_VERSION,
-            database_path: "splined.db".to_string(),
-            canonical_root: root.to_string_lossy().into_owned(),
-            local_root: root.to_string_lossy().into_owned(),
-            albums: vec![MediaAlbumSnapshot {
-                album_key: "comp".to_string(),
-                artist: "Various Artists".to_string(),
-                tagged_artist: "Various Artists".to_string(),
-                title: "COMP".to_string(),
-                path: track_path.parent().unwrap().to_string_lossy().into_owned(),
-                representative_file: track_path.to_string_lossy().into_owned(),
-                status: "processed".to_string(),
-                compilation: true,
-                compilation_track_art_eligible: true,
-                compilation_tracks: vec![MediaTrackSnapshot {
-                    path: track_path.to_string_lossy().into_owned(),
-                    title: "Track".to_string(),
-                    artist: "Artist".to_string(),
-                    embedded_artwork_recorded: false,
-                }],
-                track_count: 1,
-                compilation_completed_tracks: 0,
-                release_year: "2026".to_string(),
-                artist_mbid: String::new(),
-                album_mbid: String::new(),
-                release_group_mbid: String::new(),
-                has_local_artwork: false,
-                local_artwork_files: Vec::new(),
-                cover_path: String::new(),
-                cover_name: String::new(),
-                cover_format: String::new(),
-                cover_width: 0,
-                cover_height: 0,
-                root_files: 0,
-                cover_files: 0,
-                processed_at: None,
-                timeout_until: None,
-                selected_source: None,
-            }],
-        };
-        let mut app = ApplicationState::new(Config::default(), snapshot).unwrap();
-        let relative = "various artists/comp/01.flac".to_string();
-        let states = HashMap::from([(
-            relative.clone(),
-            TrackWriteState {
-                album_key: "comp".to_string(),
-                relative_track_path: relative,
-                writer: "windows".to_string(),
-                event_id: "windows-1".to_string(),
-                artwork_sha256: "digest".to_string(),
-                revision: 1,
-                report_swapped: false,
-            },
-        )]);
-        let mut previous = HashMap::new();
-
-        assert!(apply_track_coordination_states(
-            &mut app,
-            &states,
-            &mut previous
-        ));
-        assert!(app.library.albums[0].snapshot.compilation_tracks[0].embedded_artwork_recorded);
-        assert_eq!(
-            app.comp_track_override_writers
-                .get(&track_path.to_string_lossy().to_ascii_lowercase())
-                .map(String::as_str),
-            Some("windows")
-        );
-
-        // The same durable row on the next coordination poll must not force
-        // another UI rebuild or move the file-list scroll position.
-        assert!(!apply_track_coordination_states(
-            &mut app,
-            &states,
-            &mut previous
-        ));
-
-        let mut swapped = states.clone();
-        let event = swapped.values_mut().next().unwrap();
-        event.report_swapped = true;
-        event.revision += 1;
-        assert!(apply_track_coordination_states(
-            &mut app,
-            &swapped,
-            &mut previous
-        ));
-        let path = track_path.to_string_lossy().to_ascii_lowercase();
-        assert_eq!(app.comp_track_override_writers[&path], "webgui");
-        assert_eq!(app.comp_track_report_events[&path].writer, "windows");
-        assert!(!apply_track_coordination_states(
-            &mut app,
-            &swapped,
-            &mut previous
-        ));
-    }
 
     #[test]
     fn repeated_artist_thumbnail_publication_is_a_no_op() {
@@ -39302,6 +35015,9 @@ mod tests {
             cover_path: String::new(),
         };
         assert_eq!(super::representative_album_year(&album).as_deref(), Some("2004"));
+        album.album_key = "nd:house:1:fixture".into();
+        assert_eq!(super::representative_album_year(&album), None);
+        album.album_key = "fixture".into();
         album.title = "Vespertine".into();
         assert_eq!(super::representative_album_year(&album), None);
     }
@@ -39395,7 +35111,7 @@ mod tests {
             MediaSnapshot {
                 artist_catalog: None,
                 schema_version: splined_core::media_database::SCHEMA_VERSION,
-                database_path: "splined.db".to_string(),
+                database_path: "workspace-v4.sqlite".to_string(),
                 canonical_root: "/music".to_string(),
                 local_root: r"C:\Music".to_string(),
                 albums: vec![MediaAlbumSnapshot {
@@ -39482,13 +35198,6 @@ mod tests {
             embedded_artwork_recorded: false,
         });
 
-        app.config.scan.postgres_coordination = true;
-        let card = artist_overview_ui_model(&app).row_data(0).unwrap();
-        assert!(card.frame_condition.is_empty(), "shared completion is still unknown");
-        app.comp_track_postgres_completion.insert(
-            "donna.mp3".into(),
-            super::PostgresCompCompletion::Pending,
-        );
         app.config.media_classification.colors.insert(
             "frame_default".into(),
             vec!["#123456".into(), "#654321".into()],
@@ -39520,7 +35229,6 @@ mod tests {
         assert_eq!(card.frame_condition, "frame_mismatched");
 
         app.config.media_classification = original_settings;
-        app.config.scan.postgres_coordination = false;
         {
             let mut cache = EMBEDDED_METADATA_CACHE.get().unwrap().lock().unwrap();
             cache.insert("wallstreet.mp3".into(), (1, 1, Some((side, side, 1))));
@@ -40256,6 +35964,7 @@ mod tests {
 
     #[test]
     fn windows_file_list_scrolls_over_clickable_rows_without_activating_them() {
+        if !super::artist_overview_render_tests::isolated_gui_fixture("tests::windows_file_list_scrolls_over_clickable_rows_without_activating_them") { return; }
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         use slint::platform::{
             Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
@@ -41106,7 +36815,7 @@ mod tests {
         let job = embed_queue::list(&queue).unwrap().remove(0);
         assert_eq!(super::queued_album_authority(&app, &job).unwrap().release_mbid, release);
 
-        assert!(app.library.apply_shared_album_categories(vec![(key, "fallback".into())]));
+        app.library.apply_album_category_override(&key, "fallback").unwrap();
         embed_queue::start_staged(&queue).unwrap();
         let job = embed_queue::claim_next(&queue).unwrap().unwrap();
         let result = super::run_embed_queue_job(
@@ -41362,6 +37071,7 @@ mod tests {
 
     #[test]
     fn themed_artist_preview_renders_both_fitted_components() {
+        if !super::artist_overview_render_tests::isolated_gui_fixture("tests::themed_artist_preview_renders_both_fitted_components") { return; }
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         use slint::platform::{EventLoopProxy, Platform, PlatformError, WindowAdapter};
         use slint::{ComponentHandle, EventLoopError, PhysicalSize, Rgb8Pixel};
@@ -42002,22 +37712,16 @@ mod tests {
         let mut current = UiPreferences {
             appearance: "Chalk".to_string(),
             settings_backup_directory: r"E:\unsaved\settings".to_string(),
-            snapshot_backup_schedule: "Daily".to_string(),
-            max_snapshot_backup_files: "12".to_string(),
             ..UiPreferences::default()
         };
         let saved = UiPreferences {
             appearance: "Dark".to_string(),
             settings_backup_directory: r"E:\saved\settings".to_string(),
-            snapshot_backup_schedule: "Off".to_string(),
-            max_snapshot_backup_files: "5".to_string(),
             ..UiPreferences::default()
         };
         super::retain_saved_backup_preferences(&mut current, &saved);
         assert_eq!(current.appearance, "Chalk");
         assert_eq!(current.settings_backup_directory, r"E:\saved\settings");
-        assert_eq!(current.snapshot_backup_schedule, "Off");
-        assert_eq!(current.max_snapshot_backup_files, "5");
     }
 
     #[test]
@@ -42292,11 +37996,6 @@ mod tests {
         apply_ui_preferences(&mut state, &preferences);
 
         assert!(state.library.status_filter_enabled(StatusFilter::All));
-        assert!(
-            state
-                .library
-                .status_filter_enabled(StatusFilter::Overridden)
-        );
     }
 
     #[test]
@@ -42363,6 +38062,7 @@ mod tests {
 
     #[test]
     fn media_classification_swatch_targets_the_shared_oled_wheel() {
+        if !super::artist_overview_render_tests::isolated_gui_fixture("tests::media_classification_swatch_targets_the_shared_oled_wheel") { return; }
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         use slint::platform::{
             Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
@@ -42419,7 +38119,6 @@ mod tests {
 
         {
             let mut fixture = state.lock().unwrap();
-            fixture.config.media_classification.sharing_enabled = true;
             super::sync_media_classification_ui(&ui, &fixture);
             let groups = ui.get_media_classification_groups();
             assert_eq!(groups.iter().map(|group| group.key.to_string()).collect::<Vec<_>>(),
@@ -42430,22 +38129,6 @@ mod tests {
                 ["key_name", "album_dot"],
             );
             let dots = groups.iter().find(|group| group.key == "album_dot").unwrap();
-            assert_eq!(dots.rows.row_count(), 8);
-            assert_eq!(
-                dots.rows.iter().filter(|row| row.webp_supported)
-                    .map(|row| row.key.to_string()).collect::<Vec<_>>(),
-                ["dot_cover_present"],
-            );
-            assert!(dots.rows.iter().enumerate().all(|(index, row)| !row.rankable && row.rank == index as i32 + 1));
-            let dot_override = dots.rows.row_data(1).unwrap();
-            assert_eq!(dot_override.key, "dot_override");
-            assert_eq!(dot_override.primary, super::theme_swatch_color("#6B737B"));
-            assert!(dot_override.has_secondary);
-            let blue = dots.rows.row_data(5).unwrap();
-            assert_eq!(blue.key, "dot_animated_webp");
-            assert!(blue.enabled);
-            fixture.config.media_classification.sharing_enabled = false;
-            super::sync_media_classification_ui(&ui, &fixture);
             let dots = ui.get_media_classification_groups().iter().find(|group| group.key == "album_dot").unwrap();
             assert_eq!(dots.rows.row_count(), 7);
             assert!(dots.rows.iter().all(|row| row.key != "dot_override"));
@@ -42512,7 +38195,7 @@ mod tests {
             }
             super::sync_ui(&ui, &state);
             draw(&mut pixels);
-            assert_eq!(ui.get_status_filter_rows().row_count(), 8);
+            assert_eq!(ui.get_status_filter_rows().row_count(), 7);
             assert!(ui.get_status_filter_rows().iter().all(|row| row.enabled && row.count == 0));
             assert_eq!(ui.get_artist_state_unprocessed_count(), 0);
             assert_eq!(ui.get_artist_state_album_count(), 0);
@@ -42635,36 +38318,8 @@ mod tests {
         assert_eq!(synchronized.frame, synchronized.letters);
     }
 
-    #[test]
-    fn database_monitor_uses_postgres_for_either_coordinated_sqlite_mode() {
-        let mut config = Config::default();
-        config.scan.postgres_coordination = true;
 
-        assert_eq!(super::database_monitor_backend(&config), "postgres");
-        config.scan.sqlite_shared = true;
-        assert_eq!(super::database_monitor_backend(&config), "postgres");
-    }
 
-    #[test]
-    fn setup_requires_postgres_validation_with_local_sqlite() {
-        let mut config = Config::default();
-        assert!(super::validate_setup_shared_policy_targets(&config, None).is_ok());
-        config.scan.postgres_coordination = true;
-        assert!(
-            super::validate_setup_shared_policy_targets(&config, None)
-                .unwrap_err()
-                .contains("Test and validate")
-        );
-    }
-
-    #[test]
-    fn database_monitor_keeps_standalone_and_sqlite_only_modes_distinct() {
-        let mut config = Config::default();
-        assert_eq!(super::database_monitor_backend(&config), "current");
-
-        config.scan.sqlite_shared = true;
-        assert_eq!(super::database_monitor_backend(&config), "sqlite");
-    }
 }
 
 #[derive(Clone)]

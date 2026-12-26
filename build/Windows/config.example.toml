@@ -25,10 +25,6 @@ index_batch_size = 16
 index_batch_adaptive = true
 index_metadata_readers = 16
 index_large_album_track_threshold = 100
-# Enable only for an intentional shared/network splined.db (for example a UNC cache).
-sqlite_shared = false
-# Enable only after testing WebGUI PostgreSQL from Setup or Connections.
-postgres_coordination = false
 
 [output]
 file_name = "cover"

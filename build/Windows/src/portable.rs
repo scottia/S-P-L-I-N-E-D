@@ -1,7 +1,7 @@
 //! Windows application and configuration-state root discovery.
 //!
 //! Portable state is rooted beside `splined.exe`; packaged state is rooted
-//! under the package's LocalState directory. Storage v2 discovery is read-only.
+//! under the package's LocalState directory.
 //! Windows Setup records a selected storage root in the per-install bootstrap.
 
 use std::collections::HashMap;
@@ -16,7 +16,7 @@ static STATE_ROOT_OVERRIDE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 static SESSION_CONFIGURATION_BOOTSTRAP: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> =
     OnceLock::new();
 
-const CONFIGURATION_BOOTSTRAP_ROOT: &str = r"Software\SPLINED\Installations";
+const CONFIGURATION_BOOTSTRAP_ROOT: &str = r"Software\SPLINED\V4\Installations";
 const CONFIGURATION_DIRECTORY_VALUE: &str = "ConfigurationDirectory";
 const APPLICATION_ROOT_VALUE: &str = "ApplicationRoot";
 #[cfg(all(windows, not(test)))]
@@ -38,7 +38,7 @@ impl AppLayout {
 
     pub fn from_root_and_config_dir(root: PathBuf, config_dir: PathBuf) -> Self {
         Self {
-            config_file: config_dir.join("config.toml"),
+            config_file: config_dir.join("workspace.toml"),
             ui_file: config_dir.join("ui.toml"),
             root,
             config_dir,
@@ -133,7 +133,7 @@ pub fn installation_storage() -> Result<crate::storage::Storage, String> {
     let root = std::env::var_os(crate::storage::ROOT_ENV)
         .map(PathBuf::from)
         .or_else(|| read_storage_root(&state))
-        .unwrap_or_else(|| state.join("v2_common"));
+        .unwrap_or_else(|| state.join("v4_common"));
     crate::storage::Storage::new(root)
 }
 
@@ -187,26 +187,8 @@ pub fn default_configuration_directory(root: &Path) -> PathBuf {
 }
 
 pub fn configuration_directory_for_root(root: &Path) -> Result<PathBuf, String> {
-    // v3.0.10 and earlier used a portable sidecar to locate remote TOMLs. Read
-    // it once, transfer the selection to the installation-scoped bootstrap,
-    // and remove the sidecar only after that transfer succeeds.
-    let locator = root.join("configuration-location.toml");
-    if locator.is_file() {
-        let directory = configuration_directory_from_locator(root, &locator)?;
-        write_configuration_bootstrap(root, &directory)?;
-        let config_migration = persist_configuration_path_in_existing_config(&directory);
-        retire_configuration_locator(root)?;
-        config_migration?;
-        return Ok(directory);
-    }
     if let Some(directory) = configuration_directory_from_bootstrap(root)? {
         return Ok(directory);
-    }
-    // Existing portable releases stored both TOMLs under data/. Keep those
-    // installations loadable without manufacturing a locator during startup.
-    let legacy = root.join("data");
-    if legacy.join("config.toml").is_file() {
-        return Ok(legacy);
     }
     Ok(default_configuration_directory(root))
 }
@@ -228,69 +210,7 @@ pub fn save_configuration_directory_bootstrap(root: &Path, directory: &Path) -> 
         ));
     }
     write_configuration_bootstrap(root, directory)?;
-    retire_configuration_locator(root)
-}
-
-fn retire_configuration_locator(root: &Path) -> Result<(), String> {
-    let retired_locator = root.join("configuration-location.toml");
-    if retired_locator.is_file() {
-        std::fs::remove_file(&retired_locator).map_err(|error| {
-            format!(
-                "The Configuration Path was saved, but the retired locator could not be removed {}: {error}",
-                retired_locator.display()
-            )
-        })?;
-    }
     Ok(())
-}
-
-fn persist_configuration_path_in_existing_config(directory: &Path) -> Result<(), String> {
-    let path = directory.join("config.toml");
-    if !path.is_file() {
-        return Ok(());
-    }
-    let body = std::fs::read_to_string(&path).map_err(|error| {
-        format!(
-            "Unable to read Config v5 while migrating its Configuration Path {}: {error}",
-            path.display()
-        )
-    })?;
-    let mut document: toml::Value = toml::from_str(&body).map_err(|error| {
-        format!(
-            "Unable to migrate the Configuration Path in {}: {error}",
-            path.display()
-        )
-    })?;
-    let table = document
-        .as_table_mut()
-        .ok_or_else(|| format!("Config v5 must be a TOML table: {}", path.display()))?;
-    let expected = display_path(directory);
-    if table
-        .get("configuration_path")
-        .and_then(toml::Value::as_str)
-        == Some(expected.as_str())
-    {
-        return Ok(());
-    }
-    table.insert(
-        "configuration_path".to_string(),
-        toml::Value::String(expected.clone()),
-    );
-    let migrated = toml::to_string_pretty(&document)
-        .map_err(|error| format!("Unable to serialize migrated Config v5: {error}"))?;
-    crate::safe_write::replace_text_file(&path, &migrated, "SPLINED configuration", |candidate| {
-        let parsed: toml::Value = toml::from_str(candidate)
-            .map_err(|error| format!("Invalid migrated Config v5: {error}"))?;
-        if parsed
-            .get("configuration_path")
-            .and_then(toml::Value::as_str)
-            == Some(expected.as_str())
-        {
-            Ok(())
-        } else {
-            Err("Migrated Config v5 did not retain its Configuration Path.".to_string())
-        }
-    })
 }
 
 pub fn configuration_directory_from_bootstrap(root: &Path) -> Result<Option<PathBuf>, String> {
@@ -517,7 +437,7 @@ mod tests {
         let root = PathBuf::from("portable-root");
         let layout = AppLayout::from_root(root.clone());
         assert_eq!(layout.config_dir, root);
-        assert_eq!(layout.config_file, root.join("config.toml"));
+        assert_eq!(layout.config_file, root.join("workspace.toml"));
         assert_eq!(layout.ui_file, root.join("ui.toml"));
         assert!(!root.join("_cache").exists());
     }
@@ -553,36 +473,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn legacy_locator_is_migrated_once_then_removed() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let root = temp.path().join("portable");
-        let selected = temp.path().join("settings");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&selected).unwrap();
-        std::fs::write(selected.join("config.toml"), "config_version = 5\n").unwrap();
-        let locator = root.join("configuration-location.toml");
-        std::fs::write(
-            &locator,
-            format!("directory = {:?}\n", selected.to_string_lossy()),
-        )
-        .unwrap();
-
-        assert_eq!(configuration_directory_for_root(&root).unwrap(), selected);
-        assert!(!locator.exists());
-        assert_eq!(
-            configuration_directory_from_bootstrap(&root).unwrap(),
-            Some(selected)
-        );
-        let migrated = std::fs::read_to_string(
-            configuration_directory_from_bootstrap(&root)
-                .unwrap()
-                .unwrap()
-                .join("config.toml"),
-        )
-        .unwrap();
-        assert!(migrated.contains("configuration_path"));
-    }
 
     #[test]
     fn bootstrap_identity_is_stable_and_installation_scoped() {
@@ -600,19 +490,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn legacy_data_configuration_is_discovered_without_writing_a_locator() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let root = temp.path().join("portable");
-        std::fs::create_dir_all(root.join("data")).unwrap();
-        std::fs::write(root.join("data/config.toml"), "config_version = 5\n").unwrap();
-
-        assert_eq!(
-            configuration_directory_for_root(&root).unwrap(),
-            root.join("data")
-        );
-        assert!(!root.join("configuration-location.toml").exists());
-    }
 
     #[test]
     fn executable_parent_is_the_portable_root() {

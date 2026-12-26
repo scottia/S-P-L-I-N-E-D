@@ -42,7 +42,7 @@ const post = (path, value = {}, options = {}) => api(path, {...options, method: 
 const processingKinds = new Set(["scan", "comp", "embed-album"]);
 const processingControls = "#searchButton, #writeButton, #upscaleButton, #embedBatchButton, #embedAllAlbums, "
   + "#musicbrainzButton, #clearBypassButton, #startStaged, #removeAllStaged, #compReportButton, "
-  + "#fallbackReport :is(.fallback-launch,.fallback-repair,.fallback-save,.fallback-swap,.fallback-track), "
+  + "#fallbackReport .fallback-track, "
   + ":is(#musicbrainzReview,#compDecisionTools) button, .fallback-library-track, [data-processing-control]";
 let processingCommand = "";
 let processingOutcome = null;
@@ -83,19 +83,23 @@ function processingBlocked(job = processingQueueJob()) {
 }
 
 function processingControlBlocked(control, blocked) {
+  if (control.id === "reportLaunch" && compReviewSearching()) return false;
   if (control.id === "searchButton" && (artistArtworkActive() || findingAlbumArt())) return false;
   if (["writeButton", "upscaleButton"].includes(control.id) && artistArtworkSelection()) return false;
   if (control.textContent === "STOP PROCESS") return false;
-  // Opening a report row can automatically launch another COMP track.
-  // Saved-art preview is still available while the worker is awaiting input.
-  if (control.matches(".fallback-track, .fallback-library-track")) {
-    const preview = !control.classList.contains("fallback-library-track")
-      && (state.editorMode === "fallback" ? state.fallbackPreviewMode : state.compPreviewMode);
-    return blocked || (!preview && !!processingQueueJob());
-  }
+  if (control.matches(".fallback-track, .fallback-library-track")) return blocked || !!processingQueueJob();
   return blocked;
 }
 
+function albumBatchSummary(result) {
+  result ||= {};
+  const count = result.total ?? 0;
+  const parts = [count + (count === 1 ? " album" : " albums")];
+  if (result.verified_existing) parts.push(result.verified_existing + " verified locally");
+  if (result.covered_pending) parts.push("Review existing cover · " + result.covered_pending);
+  if (result.missing_releases) parts.push("Missing release · " + result.missing_releases);
+  return parts.join(" · ");
+}
 function processingJobResult(job) {
   const label = job.kind === "scan" ? "Artist Album review" : job.kind === "comp" ? "COMP work" : "Album embedding";
   const album = job.payload?.name;
@@ -105,7 +109,7 @@ function processingJobResult(job) {
   if (job.state === "staged") return ["Staged", album || "Album ready for Start Staged", "staged"];
   if (job.kind === "embed-album") return job.result?.verified
     ? ["Verified", completedEmbedStatusMessage(job), "done"] : ["Embedding finished", album || label, "idle"];
-  if (job.kind === "scan") return ["Review finished", `${job.result?.total ?? 0} Albums in the batch`, "idle"];
+  if (job.kind === "scan") return ["Review finished", albumBatchSummary(job.result), "idle"];
   const result = job.result || {};
   if (result.unresolved || result.failed) return ["COMP needs review",
     [album, result.unresolved ? `${result.unresolved} unresolved` : "", result.failed ? `${result.failed} failed` : ""].filter(Boolean).join(" · "), "error"];
@@ -199,6 +203,7 @@ async function runProcessingCommand(message, action) {
 document.addEventListener("click", event => {
   const control = event.target.closest?.("button");
   if (control && control.textContent !== "STOP PROCESS" && !(control.id === "searchButton" && (state.artistArtSearch || findingAlbumArt()))
+      && !(control.id === "reportLaunch" && compReviewSearching())
       && (control.getAttribute("aria-busy") === "true"
     || (control.matches(processingControls) && processingControlBlocked(control, processingBlocked())))) {
     event.preventDefault();
@@ -241,7 +246,6 @@ async function sessionStatus() {
   state.compReportPolicy = status.comp_report_policy || null;
   applyMediaStatePolicyPalette();
   applyDatabaseMonitor(status.database_monitor);
-  scheduleSharedClassificationPoll();
   state.compRepairEnabled = !!status.comp_repair; return status;
 }
 function applyDatabaseMonitor(monitor = null) {
@@ -268,45 +272,8 @@ async function refreshDatabaseMonitor() {
 let databaseMonitorTimer = null;
 let databaseMonitorPollMilliseconds = 0;
 let databaseMonitorClickBound = false;
-let sharedClassificationTimer = null;
-let sharedClassificationPolling = false;
-function scheduleSharedClassificationPoll() {
-  const enabled = state.server?.authenticated && state.server?.media_classification?.sharing_enabled;
-  if (!enabled && sharedClassificationTimer !== null) {
-    window.clearInterval(sharedClassificationTimer);
-    sharedClassificationTimer = null;
-  }
-  if (!enabled || sharedClassificationTimer !== null) return;
-  sharedClassificationTimer = window.setInterval(async () => {
-    if (sharedClassificationPolling) return;
-    sharedClassificationPolling = true;
-    try {
-      const status = await api("/api/settings/media-classification");
-      if (state.server?.media_classification?.sharing_enabled) applyPolledStatus(status);
-    } catch (_error) {
-      // Keep rendering the last validated preferences while the server is unavailable.
-    } finally {
-      sharedClassificationPolling = false;
-    }
-  }, 5000);
-}
 function applyPolledStatus(status) {
-  const revision = state.server?.media_classification_revision;
-  const incoming = status.media_classification_revision;
-  if (revision != null && ((incoming != null && incoming < revision)
-      || (incoming == null && status.media_classification?.sharing_enabled))) {
-    const {media_classification, media_classification_revision, ...other} = status;
-    state.server = {...state.server, ...other};
-    return;
-  }
   state.server = {...(state.server || {}), ...status};
-  scheduleSharedClassificationPoll();
-  if (status.media_classification_revision != null && revision !== status.media_classification_revision) {
-    renderAll();
-    $("dialogBody")?.querySelector(".settings-workspace")?.dispatchEvent(
-      new CustomEvent("shared-classification-changed", {detail: status})
-    );
-  }
 }
 function scheduleDatabaseMonitorPoll() {
   const pollMilliseconds = Number(state.databaseMonitor?.poll_seconds) * 1000;
@@ -499,44 +466,7 @@ function scheduleLibraryChangeProbe(delay = LIBRARY_CHANGE_HOURLY_MS) {
 }
 
 let libraryReviewRequest = 0;
-async function showWindowsLibraryChanges(savedOnly = false) {
-  const request = ++libraryReviewRequest;
-  const title = "Library reviews";
-  const body = dialog(title);
-  const actions = node("div", "library-settings-actions");
-  const status = node("p", "settings-subcopy", "Loading library reviews…");
-  status.setAttribute("role", "status");
-  for (const [name, saved] of [["Needs attention", false], ["Saved for later", true]]) {
-    const button = actionButton(name, () => showWindowsLibraryChanges(saved), actions);
-    button.setAttribute("aria-pressed", String(saved === savedOnly));
-  }
-  body.append(actions, status);
-  const reviews = (await api("/api/reconciliation/library-review")).filter(item => !!item.review.saved === savedOnly);
-  if (request !== libraryReviewRequest || !$("workspaceDialog").open || $("dialogTitle").textContent !== title) return;
-  status.textContent = !reviews.length ? (savedOnly ? "No reviews saved for later." : "No removals need attention.") : "";
-  for (const item of reviews) {
-    const row = node("section", "operation-box");
-    row.append(node("p", "", item.album_name), node("p", "", item.path));
-    if (item.review.reason) row.append(node("p", "", item.review.reason));
-    const act = async action => {
-      if (action === "remove" && !window.confirm(`Remove ${item.album_name} from the WebGUI catalog? Its history will be retained. SQLite and music files are left in place.`)) return;
-      await post("/api/reconciliation/library-review", {action, album_key: item.album_key, revision: item.review.revision});
-      if (action === "remove") {
-        await refreshLibraryAfterReconciliation();
-      }
-      await checkLibraryChanges();
-      if (request === libraryReviewRequest && $("workspaceDialog").open && $("dialogTitle").textContent === title) {
-        await showWindowsLibraryChanges(savedOnly);
-      }
-    };
-    if (item.review.can_remove) actionButton("Remove", () => act("remove"), row);
-    actionButton(savedOnly ? "Resume Review" : "Save for Later", () => act(savedOnly ? "resume" : "save"), row);
-    if (!savedOnly) actionButton("Cancel", () => $("workspaceDialog").close(), row);
-    body.append(row);
-  }
-}
-
-async function refreshLibraryAfterReconciliation(options) {
+async function refreshLibraryView(options) {
   const selection = state.selectionRequest;
   const artistId = state.artist?.id;
   const albumId = state.album?.id;
@@ -838,8 +768,7 @@ async function writeArtwork() {
     assignVisibleCompTrackStatus(scope.album_id, scope.track_key, result);
     if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
     if (result.image) Object.assign(track, {image: result.image, width: result.width, height: result.height, bytes: result.bytes});
-    refreshCompLibraryStatus(); renderHero(); renderReview();
-    await refreshQueuedAlbumAfterSave();
+    await refreshVisibleCompTrackStatuses([{albumId: scope.album_id, trackKey: scope.track_key}]);
     state.upscalePreview = null; state.renderedPreview.comp = null; state.fx.comp = {};
     if (state.fit) delete state.fit.comp;
     state.compThumbnailPreview = null; state.pendingCompWrite = null;
@@ -912,7 +841,12 @@ async function writeArtwork() {
   state.fit.artist = {zoom: 1, x: 0, y: 0}; state.fit.banner = {zoom: 1, x: 0, y: 0};
   refreshLibraryArtistRow(state.artist.id); renderHero(); renderPanes(); renderReview(); setStatus("Written: " + result.written.join(", "));
 }
+function unchangedCompPreview() {
+  return compContextActive() && !activeArtworkDecision() && !uploadedCompArtwork() &&
+    !artEditor.squareEdited("comp");
+}
 async function writeArtworkOnce() {
+  if (unchangedCompPreview()) return;
   const pending = artistArtworkSelection() ? "artistArtWritePending" : "writePending";
   if (state[pending]) {
     setStatus("Artwork write is already in progress", "busy");
@@ -931,7 +865,6 @@ async function writeArtworkOnce() {
   finally {
     state[pending] = false;
     // A fast local embed can refresh the report before the write lock clears.
-    // Re-evaluate SAVE COMP without requiring a Preview saved toggle.
     if (request === state.selectionRequest && (state.compReportVisible || state.editorMode === "fallback")) renderHero();
     renderReview();
   }
@@ -970,10 +903,6 @@ renderReview = function () {
   $("clearBypassButton").hidden = !state.album || state.editorMode !== "album" || state.album.status !== "bypassed";
   $("clearBypassButton").disabled = !state.album || state.editorMode !== "album" || state.album.status !== "bypassed";
   $("writeNotice").textContent = "";
-  // Saved-art preview mode suppresses automatic MusicBrainz processing, but
-  // the displayed track artwork remains an editable COMP source.  This keeps
-  // Upscale Preview and EMBED Comp available for reprocessing an existing or
-  // overridden track while the album-wide launch control stays disabled.
   const decision = activeArtworkDecision();
   if (decision) {
     const musicBrainzResults = decision.kind === "musicbrainz-results";
@@ -993,6 +922,8 @@ renderReview = function () {
     if (decision.jobKind === "comp") $("embedBatchButton").disabled = true;
   }
   if (compContext && (state.writePending || compWritePending)) $("upscaleButton").disabled = true;
+  if (unchangedCompPreview()) $("writeButton").disabled = true;
+  $("writeButton").hidden = !!(compContext && !decision && unchangedCompPreview() && !writePending && !compWritePending);
   $("writeNotice").hidden = true;
 };
 async function postAlbumSearch(path, payload, id, request, signal) {
@@ -1146,31 +1077,18 @@ async function enqueueComp(albumId, keys, artistId = "", signal = null) {
   }
   await reviewJob(result.id, true);
 }
-function compTrackIsReprocessable(track) {
-  return !compReportTrackIsSwapped(track) && (["blue", "purple", "green"].includes(track?.status)
-    || compReportTrackIsOverridden(track));
-}
 function compBulkLaunchTargets(tracks) {
-  const eligible = tracks.filter(compTrackIsReprocessable);
-  const pending = eligible.filter(track => ["blue", "purple"].includes(track?.status));
-  if (!pending.length) return eligible;
-  // A normal batch advances unfinished tracks first. Opposing-client
-  // overrides remain actionable in the same pass, while ordinary green
-  // tracks are included only when the report is otherwise complete and the
-  // owner explicitly launches it again for reprocessing.
-  return eligible.filter(track => ["blue", "purple"].includes(track?.status)
-    || compReportTrackIsOverridden(track));
+  return tracks.filter(track => !track.checking && !track.checkError && ["blue", "purple"].includes(track.status));
 }
 function fallbackCompLaunchTargets(trackKey = "") {
   if (trackKey) {
     const selected = state.fallbackTracks.find(track => track.key === trackKey);
     return selected && ["blue", "purple", "green"].includes(selected.status) ? [selected] : [];
   }
-  return state.fallbackTrackSelection
-    ? state.fallbackTracks.filter(track => state.fallbackTrackSelection.has(track.key) && compTrackIsReprocessable(track))
-    : compBulkLaunchTargets(state.fallbackTracks);
+  return compBulkLaunchTargets(state.fallbackTracks)
+    .filter(track => !state.fallbackTrackSelection || state.fallbackTrackSelection.has(track.key));
 }
-function artistCompLaunchGroups(target = null) {
+function artistCompLaunchGroups(target = null, pending = null) {
   if (target?.albumId && target?.trackKey) {
     const group = state.compGroups.find(item => item.id === target.albumId);
     const selected = group?.tracks.find(track => track.key === target.trackKey);
@@ -1178,27 +1096,26 @@ function artistCompLaunchGroups(target = null) {
       return [{id: group.id, keys: [selected.key]}];
     return [];
   }
-  const allTracks = state.compGroups.flatMap(group => group.tracks || []);
-  const selected = new Set(compBulkLaunchTargets(allTracks));
+  const selected = new Set(pending ?? compBulkLaunchTargets(state.compGroups.flatMap(group => group.tracks || [])));
   return state.compGroups.map(group => ({
     id: group.id,
     keys: (group.tracks || []).filter(track => selected.has(track)).map(track => track.key),
   })).filter(group => group.keys.length);
 }
-async function launchFallback(signal = null, trackKey = "") {
+async function launchFallback(signal = null, trackKey = "", pending = null) {
   if (!state.album) { setStatus("Select a COMP Album to review"); return; }
   if (state.server?.mode === "read") { setStatus("COMP review requires Write mode"); return; }
-  const targets = fallbackCompLaunchTargets(trackKey);
-  if (!targets.length) { setStatus("Select a blue, purple, or green COMP track to review"); return; }
+  const targets = pending ?? fallbackCompLaunchTargets(trackKey);
+  if (!targets.length) { setStatus("No unfinished tracks are ready to review"); return; }
   state.fallbackPreviewMode = false;
   await enqueueComp(state.album.id, targets.map(track => track.key), "", signal);
 };
-async function launchArtistComp(signal = null, target = null) {
+async function launchArtistComp(signal = null, target = null, pending = null) {
   if (!state.artist || !state.compReportVisible) throw new Error("Open this Artist's COMP Report before launching work");
   if (state.server?.mode === "read") { setStatus("COMP review requires Write mode"); return; }
   const artistId = state.artist.id;
-  const groups = artistCompLaunchGroups(target);
-  if (!groups.length) { setStatus("Select a blue, purple, or green COMP track to review"); return; }
+  const groups = artistCompLaunchGroups(target, pending);
+  if (!groups.length) { setStatus("No unfinished tracks are ready to review"); return; }
   state.compPreviewMode = false;
   const trackCount = groups.reduce((total, group) => total + group.keys.length, 0);
   setStatus(`Opening Artist COMP review · ${groups.length} album${groups.length === 1 ? "" : "s"} · ${trackCount} track${trackCount === 1 ? "" : "s"}`, "busy");
@@ -1292,12 +1209,12 @@ async function stopCandidateWork(related = null) {
   // A cancelled batch may already have committed one or more verified tracks.
   // Rebuild the open report from durable state before returning its controls
   // to LAUNCH so colors and counts cannot retain the pre-run snapshot.
-  await refreshOpenCompReportAfterCoordination();
+  await refreshOpenCompReport();
   renderCandidates(); renderHero(); renderWorkspace(); renderReview();
   setProcessingOutcome("Stopped", "Album or COMP processing stopped");
   setStatus("Processing stopped");
 }
-async function activateCandidateWork() {
+async function activateCandidateWork(launch = launchCandidateWork) {
   if (artistArtworkActive()) {
     if (state.artistArtSearch) {
       ++state.searchRequest;
@@ -1337,13 +1254,15 @@ async function activateCandidateWork() {
   state.launchActive = true; state.launchStopping = false; state.launchAbort = controller;
   renderCandidateLaunchControl(decision);
   try {
-    await launchCandidateWork(controller.signal);
+    if (compContextActive()) renderCompWorkspace();
+    await launch(controller.signal);
   } catch (error) {
     if (error?.name !== "AbortError") throw error;
   } finally {
     if (state.launchAbort === controller) {
       state.launchActive = false; state.launchStopping = false; state.launchAbort = null;
       renderCandidateLaunchControl();
+      if (compContextActive()) renderCompWorkspace();
     }
   }
 }
@@ -1372,6 +1291,43 @@ async function activateCompTrackWork(target) {
     }
   }
 }
+async function saveExistingAlbum() {
+  if (state.writePending || state.queuedDecisionPending || !artEditor.canSaveAlbum()) return;
+  const album = state.album, request = state.selectionRequest;
+  const scan = albumScanReview(activeArtworkDecision(), album.id);
+  const current = () => state.selectionRequest === request && state.album?.id === album.id;
+  state.writePending = true;
+  renderReview();
+  try {
+    const result = await post("/api/album/save-existing-artwork", {
+      album_id: album.id, sha256: album.embedded_meta.save_existing_sha256,
+    });
+    publishAlbumStatus(result);
+    if (!current()) return;
+    state.mediaSelected.delete(album.id);
+    syncSelectedArtistStatus();
+    renderLibrary(); renderHero(); renderReview();
+    const message = `Saved ${album.name} · ${result.embedded} of ${result.tracks} verified · Files unchanged`;
+    setProcessingOutcome("Album saved", message, "done");
+    if (scan) {
+      // Advance only the prompt that was visible when the user pressed Save.
+      const pending = albumScanReview(activeArtworkDecision(), album.id);
+      if (pending?.jobId === scan.jobId && pending.nonce === scan.nonce && pending.context?.album_id === album.id) {
+        state.queuedDecision = pending;
+        state.reviewJobId = pending.jobId;
+        await submitQueuedDecision("__batch_return__", {savedAlbum: message});
+      }
+      return;
+    }
+    setStatus(message, "ready");
+  } finally {
+    state.writePending = false;
+    renderReview(); renderCandidateLaunchControl();
+    displayProfiles.sync();
+  }
+  if (current()) displayProfiles.written("album", request);
+}
+
 async function stageAlbumOnce() {
   if (state.writePending || state.queuedDecisionPending) return;
   state.writePending = true;
@@ -1527,6 +1483,22 @@ async function focusQueuedAlbum(decision) {
   const scopeArtistId = decision?.jobKind === "comp" ? String(decision?.payload?.artist_id || "") : "";
   const scopeKeys = Array.isArray(decision?.payload?.track_keys) ? decision.payload.track_keys : [];
   const promptTrackKey = String(decision?.context?.track_key || (scopeKeys.length === 1 ? scopeKeys[0] : ""));
+  if (decision.jobKind === "comp") {
+    state.compCollapsed.delete(albumId);
+    state.fallbackReportExpanded = true;
+    // The queue can move on inside one job, including straight into an MB
+    // prompt. Release the old write and check that track as soon as it does.
+    const previous = currentCompSelectionScope();
+    const pending = state.pendingCompWrite;
+    if (pending?.jobId === decision.jobId && pending.nonce !== decision.nonce) {
+      finishQueuedCompWrite({id: decision.jobId, state: "waiting", progress: {prompt: decision}});
+      if (previous && previous.album_id === albumId && previous.track_key !== promptTrackKey &&
+          previous.artist_id === scopeArtistId && scopeKeys.includes(previous.track_key)) {
+        await refreshVisibleCompTrackStatuses([{albumId, trackKey: previous.track_key}]);
+        if (state.queuedDecision !== decision) return;
+      }
+    }
+  }
   const staleCompTrack = decision?.jobKind === "comp" && state.compTrack
     && (state.compTrack.albumId !== albumId || (promptTrackKey && state.compTrack.key !== promptTrackKey));
   if (staleCompTrack) {
@@ -1561,8 +1533,8 @@ async function focusQueuedAlbum(decision) {
     if (!group || !scopeKeys.length || scopeKeys.some(key => !group.tracks.some(track => track.key === key)))
       throw new Error("Queued COMP work no longer matches this Artist's report");
     if (state.editorMode !== "artist" || !state.compReportVisible || state.artist?.id !== scopeArtistId)
-      state.compReportSwap = null;
-    ++state.compReportRequest; ++state.compStatusRequest; ++state.compTrackRequest;
+      ++state.compReportRequest;
+    ++state.compStatusRequest; ++state.compTrackRequest;
     state.artist = overview.artist; state.artistMetadata = null; state.album = null;
     state.compAlbums = overview.comp_albums || []; state.compGroups = primeArtistCompReport(scopeArtistId, compGroups);
     state.editorMode = "artist"; state.workspace = "find";
@@ -1600,7 +1572,6 @@ async function focusQueuedAlbum(decision) {
   state.artist = artist; state.artistMetadata = null; state.album = album; state.compAlbums = compAlbums;
   state.editorMode = fallback ? "fallback" : "album"; state.workspace = "find";
   state.fallbackTracks = tracks.map(retainVerifiedCompTrack).sort(compareCompTrackFiles); state.fallbackTrack = null; state.upscalePreview = null;
-  state.compReportSwap = null;
   state.compGroups = []; state.compReportVisible = false; state.compTrack = null;
   decision.previousCandidates = fallback ? [] : album.candidates || [];
   if (scanArtistId) {
@@ -1616,7 +1587,7 @@ async function focusQueuedAlbum(decision) {
   if (fallback && promptTrackKey && tracks.some(track => track.key === promptTrackKey))
     await selectFallbackTrack(promptTrackKey, false, false);
 }
-async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum = ""} = {}) {
+async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum = "", savedAlbum = ""} = {}) {
   if (state.queuedDecisionPending) return;
   const decision = state.queuedDecision;
   if (!decision) throw new Error("This queued decision is no longer current");
@@ -1664,12 +1635,19 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
     const musicBrainz = decision.kind === "musicbrainz-results";
     const track = [decision.context?.track_artist, decision.context?.track_title].filter(Boolean).join(" — ");
     clearQueuedDecision();
-    if (stagedAlbum) {
+    if (savedAlbum) {
+      setStatus(savedAlbum, "ready");
+    } else if (stagedAlbum) {
       setStatus(`Album staged · ${stagedAlbum} · continuing Artist batch`, "busy");
     } else if (decision.jobKind === "scan" && value === "k") {
       setStatus(`Album skipped · ${decision.context.album} · continuing Artist batch`, "busy");
     } else if (embeddingComp) {
       setStatus("Preparing and verifying COMP artwork" + (track ? " · " + track : ""), "busy");
+    } else if (decision.jobKind === "comp" && value === "b") {
+      const scope = queuedCompDecisionScope(decision);
+      const skipped = compReportGroups().find(group => group.id === scope.album_id)?.tracks.find(t => t.key === scope.track_key);
+      if (skipped && !compTrackVerified(skipped)) skipped.skipped = true;
+      setStatus("Track skipped · keeping the current artwork", "busy");
     } else if (musicBrainz) {
       const subject = track ? " · " + track : "";
       setStatus(decision.context?.local_first && value === "m"
@@ -1684,6 +1662,7 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
     if (decision.jobKind === "scan") renderCandidateLaunchControl();
     // Re-enable the editor as soon as the submission settles. An unchanged
     // launch label no longer causes a second render on the next job poll.
+    if (decision.jobKind === "comp" && compReportGroups().length) renderCompWorkspace();
     if (typeof displayProfiles !== "undefined") displayProfiles.sync();
     if (typeof renderProcessingStatus === "function") renderProcessingStatus();
   }
@@ -2050,31 +2029,6 @@ async function refreshCompletedAlbum(albumId) {
     }
   }
 }
-async function refreshOpposingAlbumThumbnails(albumIds) {
-  const visible = new Set([
-    state.album?.id,
-    ...(state.artist?.albums || []).map(album => album.id),
-    ...(state.albumsIndex || []).map(album => album.id),
-  ].filter(Boolean));
-  // Refresh both newly overridden and newly resolved Albums. Filtering only
-  // the current Windows rows left a removed override cached until a reload.
-  const targets = albumIds.filter(albumId => {
-    const event = state.albumOverrides.get(albumId);
-    return visible.has(albumId) && (!event || event.writer === "windows");
-  });
-  if (!targets.length) return;
-  const results = await Promise.allSettled(targets.map(albumId =>
-    api("/api/album?id=" + encodeURIComponent(albumId))));
-  for (const result of results) {
-    if (result.status !== "fulfilled") continue;
-    publishAlbumStatus(result.value);
-  }
-  if (state.artist) {
-    if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
-    if (typeof refreshLibraryArtistRow === "function")
-      refreshLibraryArtistRow(state.artist.id);
-  }
-}
 function refreshCompLibraryStatus() {
   if (state.libraryMode !== "artists") {
     renderLibrary();
@@ -2128,113 +2082,44 @@ async function refreshVisibleCompTrackStatuses(targets) {
 // existing heartbeat and process at most one Fallback album per poll.
 const pendingFallbackNameRefresh = new Map();
 
-function queueFallbackNameRefresh(paths, previousEvents) {
-  for (const path of [...paths].reverse()) {
-    const event = state.compTrackOverrides.get(path) || previousEvents.get(path);
-    const albumKey = String(event?.album_key || "").toLowerCase();
-    if (!albumKey) continue;
-    if (!pendingFallbackNameRefresh.has(albumKey)) pendingFallbackNameRefresh.set(albumKey, new Set());
-    pendingFallbackNameRefresh.get(albumKey).add(path);
-  }
-}
-
-async function refreshNextFallbackName() {
-  if (state.libraryMode !== "fallback") return;
-  const albums = new Map((state.albumsIndex || []).map(album => [String(album.id).toLowerCase(), album]));
-  const entry = [...pendingFallbackNameRefresh].find(([key]) => albums.has(key));
-  if (!entry) return;
-  const [key, changedPaths] = entry;
-  const album = albums.get(key);
-  pendingFallbackNameRefresh.delete(key);
-  const request = state.listRequest;
-  const stillVisible = () => state.libraryMode === "fallback" && request === state.listRequest
-    && state.albumsIndex?.some(item => item.id === album.id && Number(item.tracks) === Number(album.tracks));
-  let retry = false;
-  try {
-    const openTracks = state.editorMode === "fallback" && state.album?.id === album.id && state.fallbackTracks;
-    if (openTracks?.length) {
-      state.fallbackAlbumNameEvidence.set(album.id, {tracks: openTracks, trackCount: Number(album.tracks)});
-      renderLibrary();
-      return;
-    }
-    const indexed = await api("/api/fallback/tracks?id=" + encodeURIComponent(album.id));
-    if (!stillVisible()) { retry = true; return; }
-    const tracks = indexed.map(retainVerifiedCompTrack);
-    // A confirmed pending track already rules out album-wide completion. For
-    // a cold partial album, only validate changed tracks. Once the ledger
-    // covers the entire album, verify every as-yet unverified recorded image.
-    const completeInventory = indexed.length > 0 && indexed.every(track => track.completed);
-    const targets = tracks.filter((track, index) =>
-      changedPaths.has(normalizedCoordinationPath(track.coordination_path))
-        || (completeInventory && indexed[index].completed && normalizedCompTrackStatus(track) === "checking"));
-    for (let offset = 0; offset < targets.length; offset += 3) {
-      const batch = targets.slice(offset, offset + 3);
-      const results = await Promise.allSettled(batch.map(track =>
-        api("/api/fallback/track-status?id=" + encodeURIComponent(album.id)
-          + "&key=" + encodeURIComponent(track.key))));
-      if (!stillVisible()) { retry = true; return; }
-      results.forEach((result, index) => {
-        if (result.status === "fulfilled") applyCompTrackStatus(batch[index], result.value);
-        else {
-          retry = true;
-          changedPaths.add(normalizedCoordinationPath(batch[index].coordination_path));
-        }
-      });
-    }
-    if (!stillVisible() || (state.editorMode === "fallback" && state.album?.id === album.id && state.fallbackTracks?.length))
-      return;
-    state.fallbackAlbumNameEvidence.set(album.id, {tracks, trackCount: Number(album.tracks)});
-    renderLibrary();
-  } catch (error) {
-    auditEvent("shared-comp-album-refresh", "coordination", {
-      severity: "warning", request_status: "failed", error: error.message,
-      details: {album_id: album.id},
-    });
-    retry = true;
-  } finally {
-    if (retry && !pendingFallbackNameRefresh.has(key)) pendingFallbackNameRefresh.set(key, changedPaths);
-  }
-}
-
-async function refreshOpenCompReportAfterCoordination(changedPaths = []) {
-  const changed = new Set((changedPaths || []).map(normalizedCoordinationPath));
+async function refreshOpenCompReport() {
   let targets = [];
   if (state.editorMode === "fallback" && state.album) {
     targets = state.fallbackTracks
-      .filter(track => !changed.size || changed.has(normalizedCoordinationPath(track.coordination_path)))
       .map(track => ({albumId: state.album.id, trackKey: track.key}));
   } else if (state.artist) {
-    // The closed report still has its precompiled COMP projection. Revalidate
-    // changed tracks there as well so resolving an override can immediately
-    // return the Artist to green without opening or reloading the report.
     const groups = state.compReportVisible && state.compGroups.length
       ? state.compGroups : state.compAlbums;
     targets = groups.flatMap(group => (group.tracks || [])
-      .filter(track => !changed.size || changed.has(normalizedCoordinationPath(track.coordination_path)))
       .map(track => ({albumId: group.id, trackKey: track.key})));
   }
-  if (changed.size && !targets.length && state.libraryMode === "artists") return;
-  // Paint shared ownership immediately, then verify the affected tracks.
   refreshCompLibraryStatus(); renderHero(); renderCandidates(); renderReview();
   await refreshVisibleCompTrackStatuses(targets);
 }
 async function refreshQueuedAlbumAfterSave(job = null) {
-  const scopeArtistId = job?.kind === "comp" ? String(job.payload?.artist_id || "") : "";
-  if (scopeArtistId) {
-    if (state.artist?.id !== scopeArtistId) return;
+  if (job?.kind === "comp") {
+    const artistId = String(job.payload?.artist_id || "");
     const albumId = String(job.payload?.album_id || "");
     const trackKeys = [...new Set(job.payload?.track_keys || [])];
+    const inScope = () => artistId
+      ? state.editorMode === "artist" && state.artist?.id === artistId
+      : state.editorMode === "fallback" && state.album?.id === albumId;
+    if (!inScope()) return;
     if (albumId && trackKeys.length) {
+      // The report already has the album. Only recheck the tracks in this job.
+      const selection = () => artistId ? state.compTrack : state.fallbackTrack;
+      const selected = selection();
       await refreshVisibleCompTrackStatuses(trackKeys.map(trackKey => ({albumId, trackKey})));
-      const selected = state.compTrack;
-      if (selected?.albumId === albumId && trackKeys.includes(selected.key)) {
-        const saved = await api("/api/fallback/track?id=" + encodeURIComponent(albumId)
-          + "&key=" + encodeURIComponent(selected.key)).catch(() => null);
-        if (saved && state.compTrack === selected && state.artist?.id === scopeArtistId) {
-          const {image, width, height, bytes} = saved;
-          Object.assign(selected, {image, width, height, bytes});
-          if (state.pendingCompWrite?.jobId === job.id && trackKeys.length === 1)
-            state.compPreviewMode = true;
+      if (!inScope() || !selected || selected !== selection() || (artistId && selected.albumId !== albumId)
+          || !trackKeys.includes(selected.key) || compTrackVerified(selected)) return;
+      const saved = await api("/api/fallback/track?id=" + encodeURIComponent(albumId)
+        + "&key=" + encodeURIComponent(selected.key)).catch(() => null);
+      if (saved && inScope() && selected === selection()) {
+        const {image, width, height, bytes} = saved;
+        Object.assign(selected, {image, width, height, bytes});
+        if (state.pendingCompWrite?.jobId === job.id && trackKeys.length === 1) {
+          if (artistId) state.compPreviewMode = true;
+          else state.fallbackPreviewMode = true;
         }
       }
       return;
@@ -2265,9 +2150,7 @@ async function refreshQueuedAlbumAfterSave(job = null) {
     const selectedKey = state.fallbackTrack?.key || "";
     state.fallbackTracks = (await api("/api/fallback/tracks?id=" + encodeURIComponent(albumId))).map(retainVerifiedCompTrack).sort(compareCompTrackFiles);
     if (selectedKey && state.fallbackTracks.some(track => track.key === selectedKey)) {
-      const savedPreview = job?.kind === "comp" && state.pendingCompWrite?.jobId === job.id
-        && job.payload?.track_keys?.length === 1 && job.payload.track_keys[0] === selectedKey;
-      await selectFallbackTrack(selectedKey, state.fallbackPreviewMode || savedPreview, false);
+      await selectFallbackTrack(selectedKey, state.fallbackPreviewMode, false);
     } else {
       state.fallbackTrack = null;
       renderLibrary(); renderHero(); renderSources(); renderCandidates(); renderWorkspace();
@@ -2296,12 +2179,12 @@ async function queueCompletedAlbumRefresh(albums) {
     }
   } finally { refreshingCompletedAlbums = false; }
 }
-let sharedStatePolling = null;
-let sharedStateNextPollAt = 0;
-let sharedStateFailures = 0;
+let indexStatusPolling = null;
+let indexStatusNextPollAt = 0;
+let indexStatusFailures = 0;
 let sharedAlbumCategorySnapshot = null;
-const SHARED_STATE_QUIET_MS = 30 * 1000;
-const SHARED_STATE_MAX_BACKOFF_MS = 5 * 60 * 1000;
+const INDEX_STATUS_QUIET_MS = 30 * 1000;
+const INDEX_STATUS_MAX_BACKOFF_MS = 5 * 60 * 1000;
 function completedEmbedStatusMessage(job) {
   const album = job.payload?.name || "Album";
   const tracks = Number(job.result?.tracks || job.progress?.completed
@@ -2312,7 +2195,7 @@ function completedEmbedStatusMessage(job) {
     .filter(Boolean).join(" · ");
   return `Album track embedding completed and verified · ${album} · ${details}`;
 }
-function sharedStateInteractiveWorkActive() {
+function indexStatusInteractiveWorkActive() {
   return !!state.launchActive || !!state.writePending || !!state.libraryLoading
     || (state.jobs || []).some(job => ["scan", "comp", "embed-album", "index", "index-probe"].includes(job.kind)
       && job.state === "running");
@@ -2337,69 +2220,42 @@ async function pollJobs(requestFollowUp = true) {
   try { return await task; }
   finally { if (jobsPolling === task) jobsPolling = null; }
 }
-async function pollSharedState() {
-  if (sharedStatePolling) return sharedStatePolling;
-  if (sharedStateInteractiveWorkActive() || Date.now() < sharedStateNextPollAt) return null;
+async function pollIndexStatus() {
+  if (indexStatusPolling) return indexStatusPolling;
+  if (indexStatusInteractiveWorkActive() || Date.now() < indexStatusNextPollAt) return null;
   let failed = false;
   const task = (async () => {
     try {
-      const results = await Promise.allSettled([
-        api("/api/coordination/album-overrides"),
-        api("/api/coordination/comp-track-overrides"),
-        api("/api/library/index-status"),
-      ]);
-      const rejected = results.filter(result => result.status === "rejected");
-      failed = rejected.length > 0;
-      const albumCoordination = results[0].status === "fulfilled" ? results[0].value : null;
-      const compTrackCoordination = results[1].status === "fulfilled" ? results[1].value : null;
-      if (results[2].status === "fulfilled") {
-        state.indexStatus = results[2].value;
-        if (!activeIndexJob()) renderIndexProgress();
+      const previous = state.indexStatus?.navidrome_revision;
+      state.indexStatus = await api("/api/library/index-status");
+      if (!activeIndexJob()) renderIndexProgress();
+      const revision = state.indexStatus.navidrome_revision;
+      if (previous && revision && previous !== revision && !activeIndexJob()) {
+        // Reuse the existing status check. Update the list without reopening
+        // the current editor or discarding a user's pending artwork choice.
+        const query = state.libraryMode === "artists" ? $("artistSearch").value : $("albumSearch").value;
+        await loadLibrary(query, {announce: false});
       }
-      const changedOverrides = applyAlbumCoordination(albumCoordination);
-      const priorTrackOverrides = state.compTrackOverrides;
-      const changedTrackOverrides = applyCompTrackCoordination(compTrackCoordination);
-      if (changedTrackOverrides.length && typeof queueFallbackNameRefresh === "function")
-        queueFallbackNameRefresh(changedTrackOverrides, priorTrackOverrides);
-      if (changedOverrides.length && (state.libraryMode !== "artists" || changedOverrides.some(id =>
-        state.album?.id === id || albumInCurrentArtistContext(id)
-        || state.albumLibraryMatches?.some(album => album.id === id)))) {
-        await refreshOpposingAlbumThumbnails(changedOverrides);
-        renderLibrary(); renderHero(); renderReview();
-      }
-      if (changedTrackOverrides.length)
-        await refreshOpenCompReportAfterCoordination(changedTrackOverrides);
-      const categoryRevision = results[2].status === "fulfilled" && state.indexStatus?.album_category_revision;
-      if (typeof categoryRevision === "string" && state.libraryReady
-          && !state.pendingArtistSelection && !sharedStateInteractiveWorkActive()) {
-        if (sharedAlbumCategorySnapshot !== null && categoryRevision !== sharedAlbumCategorySnapshot) {
-          libraryListRequests.clear();
-          await refreshLibraryAfterReconciliation({announce: false});
-        }
-        sharedAlbumCategorySnapshot = categoryRevision;
-      }
-      if (typeof refreshNextFallbackName === "function") await refreshNextFallbackName();
-      if (rejected.length) throw rejected[0].reason;
     } catch (error) {
       failed = true;
-      auditEvent("shared-state-poll", "coordination", {
+      auditEvent("index-status", "library", {
         severity: "warning", request_status: "failed", error: error.message,
       });
     }
   })();
-  sharedStatePolling = task;
+  indexStatusPolling = task;
   try { return await task; }
   finally {
-    if (sharedStatePolling === task) sharedStatePolling = null;
+    if (indexStatusPolling === task) indexStatusPolling = null;
     if (failed) {
-      sharedStateFailures += 1;
-      sharedStateNextPollAt = Date.now() + Math.min(
-        SHARED_STATE_MAX_BACKOFF_MS,
-        SHARED_STATE_QUIET_MS * (2 ** Math.min(sharedStateFailures, 4)),
+      indexStatusFailures += 1;
+      indexStatusNextPollAt = Date.now() + Math.min(
+        INDEX_STATUS_MAX_BACKOFF_MS,
+        INDEX_STATUS_QUIET_MS * (2 ** Math.min(indexStatusFailures, 4)),
       );
     } else {
-      sharedStateFailures = 0;
-      sharedStateNextPollAt = Date.now() + SHARED_STATE_QUIET_MS;
+      indexStatusFailures = 0;
+      indexStatusNextPollAt = Date.now() + INDEX_STATUS_QUIET_MS;
     }
   }
 }
@@ -2479,11 +2335,6 @@ function renderIndexProgress() {
   }
   button.textContent = state.indexActionPending === "stop" ? "STOPPING…" : "STOP INDEX";
   button.disabled = Boolean(state.indexActionPending) || !state.indexJobId;
-  if (phase === "windows-reconciliation") {
-    state.indexStatusRevision = setStatus(message, "busy");
-    setIndexStatusProgress(null);
-    return;
-  }
   if (!totalKnown) {
     state.indexStatusRevision = setStatus(`PostgreSQL ${phase} · ${completed} Albums indexed · discovering more… · ${errors} errors · ${message}`, "busy");
     setIndexStatusProgress(null);
@@ -2524,8 +2375,6 @@ function reportIndexOutcome(job) {
       setStatus(job.error || `PostgreSQL ${mode} refresh failed`, "error");
     } else if (job.state === "cancelled") {
       setStatus(`PostgreSQL ${mode} refresh cancelled · published catalog preserved`, "ready");
-    } else if (result.library_sync && mode === "incremental") {
-      setStatus(...indexReconciliationStatus(job));
     } else {
       const details = [];
       const started = Date.parse(job.created_at || ""), finished = Date.parse(job.updated_at || "");
@@ -2541,9 +2390,7 @@ function reportIndexOutcome(job) {
   }
   if (job.state === "done") {
     const query = state.libraryMode === "artists" ? $("artistSearch").value : $("albumSearch").value;
-    const reconciled = result.library_sync?.applied || result.library_sync?.changed_albums?.length;
-    const refresh = reconciled ? refreshLibraryAfterReconciliation({announce: false})
-      : loadLibrary(query || "", {announce: false});
+    const refresh = loadLibrary(query || "", {announce: false});
     void refresh.catch(error => auditEvent("index-library-view-refresh", "failed", {
       severity: "warning", error: error.message,
     }));
@@ -2559,7 +2406,7 @@ async function performJobsPoll() {
     const priorCompActive = [...priorJobs.values()].some(job => job.kind === "comp"
       && ["queued", "running", "waiting"].includes(job.state));
     const priorStaged = new Set(state.embedQueue.map(item => item.id));
-    // Publish the authoritative queue snapshot before slower coordination and
+    // Publish the authoritative queue snapshot before slower updates and
     // index-health reads. UI-001 requires local progress to remain visible
     // even when shared PostgreSQL/NAS status endpoints take longer.
     const [jobs, queueControls] = await Promise.all([
@@ -2571,6 +2418,30 @@ async function performJobsPoll() {
       && indexTerminalState(job) && (job.id === state.submittedIndexJobId || job.id === state.indexJobId
         || (priorJobs.has(job.id) && !indexTerminalState(priorJobs.get(job.id)))));
     state.jobs = jobs; state.queueControls = queueControls;
+    let matchesChanged = false, albumsChanged = false;
+    for (const job of jobs) {
+      const prior = priorJobs.get(job.id);
+      if (job.kind === "scan" && job.progress?.saved_albums && (prior || job.id === state.reviewJobId)) {
+        const previous = prior?.progress?.saved_albums?.length || 0;
+        for (const album of job.progress.saved_albums.slice(previous)) {
+          publishAlbumStatus(album);
+          state.mediaSelected.delete(album.id);
+          albumsChanged = true;
+        }
+      }
+      if (!prior || !job.progress?.comp_album_matches || job.payload?.artist_id !== state.artist?.id) continue;
+      const processed = prior.progress?.comp_album_matches?.length || 0;
+      for (const result of job.progress.comp_album_matches.slice(processed)) {
+        assignVisibleCompTrackStatus(result.album_id, result.track_key,
+          {...result, thumbnail: result.image, save_existing_sha256: null});
+        matchesChanged = true;
+      }
+    }
+    if (albumsChanged) {
+      syncSelectedArtistStatus();
+      renderLibrary(); renderHero();
+    }
+    if (matchesChanged && state.compReportVisible) renderCompWorkspace();
     if (typeof displayProfiles !== "undefined" && jobs.some(displayProfiles.ownsBatch))
       displayProfiles.sync();
     const latestResult = jobs.filter(job => processingKinds.has(job.kind)
@@ -2606,15 +2477,10 @@ async function performJobsPoll() {
     } else if (state.workspace === "embed" && waitingEmbedStatus) {
       setStatus(waitingEmbedStatus, queueControls.pause_after_album || queueControls.pause_all_albums ? "ready" : "busy");
     }
-    // Shared coordination/health is deliberately asynchronous. A slow remote
-    // state read must not hold the next 1.5-second local job-progress poll.
-    void pollSharedState();
+    void pollIndexStatus();
     const currentCompActive = jobs.some(job => job.kind === "comp"
       && ["queued", "running", "waiting"].includes(job.state));
     if (typeof renderCandidateLaunchControl === "function") renderCandidateLaunchControl();
-    // The report toolbar owns its own LAUNCH/STOP control. Keep it in step
-    // with the authoritative queue transition instead of leaving the old
-    // control behind when a cancellation finishes between browser polls.
     if (priorCompActive !== currentCompActive
       && (state.editorMode === "fallback" || state.compReportVisible)) renderHero();
     const stagedChanged = priorStaged.size !== state.embedQueue.length
@@ -2622,13 +2488,6 @@ async function performJobsPoll() {
     const completedEmbedJobs = state.jobs.filter(job => job.kind === "embed-album" && job.state === "done"
       && priorJobs.has(job.id) && priorJobs.get(job.id).state !== "done");
     const completedAlbums = completedEmbedJobs.map(job => job.payload?.album_id).filter(Boolean);
-    const deferredApplied = state.jobs.some(job => job.kind === "index" && job.payload?.deferred_library_review
-      && job.state === "done" && (job.result?.library_sync?.applied || job.result?.library_sync?.changed_albums?.length)
-      && priorJobs.has(job.id) && priorJobs.get(job.id).state !== "done");
-    if (deferredApplied) {
-      await refreshLibraryAfterReconciliation();
-      void checkLibraryChanges().catch(libraryChangeProbeFailed);
-    }
     if (!artistArtwork && completedEmbedJobs.length && !activeEmbed && !waitingEmbedStatus) {
       const completedJob = completedEmbedJobs.at(-1);
       setStatus(completedEmbedStatusMessage(completedJob), "ready");
@@ -2661,8 +2520,8 @@ async function performJobsPoll() {
         if (job.kind === "scan" && job.state === "cancelled" && typeof displayProfiles !== "undefined")
           displayProfiles.finishBatch(job);
         if (job.state === "done") {
-          const submitted = job.kind === "comp" && state.pendingCompWrite?.jobId === job.id
-            && typeof displayProfiles !== "undefined" ? currentCompSelectionScope() : null;
+          const submitted = job.kind === "comp" ? currentCompSelectionScope() : null;
+          const selection = state.selectionRequest, report = state.compReportRequest;
           try { await refreshQueuedAlbumAfterSave(job); }
           finally {
             finishQueuedCompWrite(job);
@@ -2680,16 +2539,21 @@ async function performJobsPoll() {
             if (!completedEmbedJobs.some(item => item.id === job.id))
               setStatus(completedEmbedStatusMessage(job), "ready");
           } else if (job.kind === "scan") {
-            const missing = job.result?.missing_releases || 0;
-            const skipped = missing ? ` · ${missing} skipped pending MusicBrainz release selection` : "";
-            setStatus(`Album batch complete · ${job.result?.total ?? 0} albums${skipped}`);
-          } else if (Number(job.result?.unresolved || 0) > 0) setStatus("COMP artwork written and verified · authoritative completion remains pending for " + job.result.unresolved + " track(s)", "error");
-          else {
-            const finished = submitted && !nextComp && submitted.artist_id === scopeArtistId &&
-              submitted.album_id === job.payload?.album_id && job.payload?.track_keys?.includes(submitted.track_key) &&
-              displayProfiles.finishCompResults(submitted);
-            setStatus("COMP track artwork work complete · " + (job.payload?.name || "Album") +
-              (nextComp ? " · continuing this Artist's next COMP album" : finished ? " · COMP Report complete" : ""));
+            setStatus("Album batch complete · " + albumBatchSummary(job.result));
+          } else if (job.kind === "comp") {
+            const unresolved = Number(job.result?.unresolved || 0) + Number(job.result?.failed || 0);
+            const sameReport = selection === state.selectionRequest && report === state.compReportRequest &&
+              (scopeArtistId ? state.compReportVisible && state.artist?.id === scopeArtistId :
+                state.editorMode === "fallback" && state.album?.id === job.payload?.album_id);
+            const inScope = !submitted || (submitted.artist_id === scopeArtistId &&
+              submitted.album_id === job.payload?.album_id && job.payload?.track_keys?.includes(submitted.track_key));
+            // A prior skip in this job must not leave its final verified track open for another write.
+            const finished = sameReport && inScope && !nextComp && displayProfiles.finishCompResults(submitted);
+            if (sameReport) renderCompWorkspace();
+            setStatus(finished ? "COMP Report complete · all tracks verified" :
+              unresolved ? `${unresolved} track(s) skipped or unresolved · check Needs work` :
+              nextComp ? "Continuing with the next COMP album" : "Review finished · check remaining tracks",
+              unresolved ? "error" : "ready");
           }
           if (nextComp?.state === "waiting") await renderJob(nextComp);
         } else if (job.state === "failed") {
@@ -2717,18 +2581,6 @@ async function reviewJob(id, quietRunning = false) {
   } else if (job) await renderJob(job);
   await pollJobs();
 }
-function indexReconciliationStatus(job) {
-  const sync = job.result?.library_sync;
-  if (job.state === "failed") return ["Library changes failed", "error"];
-  if (job.state === "cancelled") return ["Library changes cancelled", "ready"];
-  if (!sync) return ["Local indexing completed", "ready"];
-  if (sync.state === "local-complete") return ["WebGUI library changes applied", "ready"];
-  if (sync.state === "partial") return ["Library reconciliation partially completed", "ready"];
-  if (sync.state === "review") return ["Unresolved library discrepancies require review", "ready"];
-  if (sync.state === "failed") return ["Authoritative library reconciliation failed", "error"];
-  if (sync.pending) return ["Library changes still pending", "ready"];
-  return ["Library reconciliation completed successfully", "ready"];
-}
 async function renderJob(job) {
   if (artistArtworkActive() && ["scan", "comp"].includes(job.kind)) return;
   const prompt = job.progress.prompt;
@@ -2741,7 +2593,8 @@ async function renderJob(job) {
     await presentQueuedMusicBrainz(job, prompt, options);
     return;
   }
-  if (job.state === "waiting" && prompt && options.some(option => option.image)) {
+  if (job.state === "waiting" && prompt && (options.some(option => option.image) ||
+      job.kind === "comp" && kind === "fallback-picker")) {
     await presentQueuedCandidates(job, prompt, options);
     return;
   }
@@ -2762,25 +2615,9 @@ async function renderJob(job) {
     body.append(node("p", "operation-error", message));
   if (job.state !== "waiting" || !prompt) {
     if (index && ["done", "failed", "cancelled"].includes(job.state)) {
-      const [message] = indexReconciliationStatus(job);
+      const message = job.error || "Library indexing " + job.state;
       body.append(node("h3", "operation-result-title", message));
       if (typeof renderProcessingStatus === "function") renderProcessingStatus();
-      if (job.result?.library_sync || job.progress.local_index_result) {
-        body.append(node("p", "", "Local indexing completed."));
-      }
-      const sync = job.result?.library_sync;
-      if (sync?.pending) body.append(node("p", "", sync.pending));
-      if (sync?.evidence) body.append(node("p", "", sync.evidence));
-      if (sync && Number.isFinite(sync.outstanding)) {
-        body.append(node("p", "", `${sync.outstanding} outstanding library changes`));
-      }
-      if (sync?.run_id) body.append(node("p", "", `Reconciliation run ${sync.run_id}`));
-      if (sync?.applied) body.append(node("p", "", `${sync.applied} catalog updates applied`));
-      if (sync?.retired_albums?.length) body.append(node("p", "", `${sync.retired_albums.length} obsolete Albums removed`));
-      if (sync?.moved_albums?.length) body.append(node("p", "", `${sync.moved_albums.length} Albums moved`));
-      if (sync?.changed_albums?.length) body.append(node("p", "", `${sync.changed_albums.length} Albums refreshed`));
-      if (sync?.removed_tracks) body.append(node("p", "", `${sync.removed_tracks} obsolete Tracks removed`));
-      if (sync?.review_count) actionButton("Review Unresolved Removals", () => showWindowsLibraryChanges(), body);
     } else {
       body.append(node("p", "", job.state === "done" ? "Finished" : job.state));
     }
@@ -3058,10 +2895,6 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
 
   let selected = null;
   let previewBannerKey = view.bannerKey || "compiled", previewFrameKey = view.frameKey || "frame_complete";
-  if (!classification.sharing_enabled) {
-    if (previewBannerKey === "override") previewBannerKey = "compiled";
-    if (previewFrameKey === "frame_override") previewFrameKey = "frame_complete";
-  }
   const previewCard = node("div", "album-card windows-card graphical-album-card");
   const previewBanner = node("span", "album-type-banner"), previewBody = node("span", "album-card-body"), previewPicture = node("span", "album-card-picture");
   previewPicture.append(image("/assets/splined-watermark.png", "", "SPLINED album card preview"));
@@ -3131,7 +2964,6 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
   if (!mediaContract) paletteColumn.append(bannerSection);
   const header = node("div", "palette-row palette-header"); for (const value of [`Name (${BANNER_NAME_MAX_CHARS} max)`, "Background", "Frame", "Letters", "Baseline"]) header.append(node("span", "", value)); bannerTable.append(header);
   for (const [key, style] of Object.entries(graphical.banner_styles)) {
-    if (key === "override" && mediaContract && !classification.sharing_enabled) continue;
     const row = node("div", "palette-row"), name = node("input"); name.type = "text"; name.value = style.name;
     name.addEventListener("input", () => {
       const adjusted = normalizeBannerName(name.value);
@@ -3152,10 +2984,6 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
     row.append(name, background, frame, letters, reset); bannerTable.append(row);
   }
   if (mediaContract) {
-    const sharing = node("label", "graphical-toggle media-sharing-toggle"), sharingInput = node("input"); sharingInput.type = "checkbox"; sharingInput.checked = !!classification.sharing_enabled;
-    sharingInput.addEventListener("change", () => { classification.sharing_enabled = sharingInput.checked; rerender(); });
-    sharing.append(sharingInput, node("span", "", "Share Media Classification Settings"));
-    wheelControls.prepend(sharing);
     for (const id of mediaContract.sections) {
       const group = mediaContract.groups.find(item => item.id === id);
       if (!group) continue;
@@ -3178,14 +3006,12 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
       for (const label of ["Enable", group.rankable ? "Rank" : "Fixed", "Color", "Baseline", ...(hasType ? ["Type"] : []), group.definition_label]) columnHeader.append(node("span", "", label));
       if (hasWebP) columnHeader.append(node("span", "classification-webp-heading", "WebP"));
       section.append(columnHeader);
-      const visible = group.rows.filter(row => !row.sharing_only || classification.sharing_enabled);
-      const ordered = group.rankable ? [
-        ...visible.filter(row => row.kind === "override"),
-        ...visible.filter(row => row.kind !== "override")
+      const visible = group.rows;
+      const ordered = group.rankable ? [...visible
           .sort((left, right) => (classification.ranks[left.key] || 255) - (classification.ranks[right.key] || 255)),
       ] : visible;
       ordered.forEach((definition, index) => {
-        const row = node("div", "classification-row"); row.draggable = group.rankable && definition.kind !== "override"; row.dataset.ruleKey = definition.key;
+        const row = node("div", "classification-row"); row.draggable = group.rankable; row.dataset.ruleKey = definition.key;
         if (row.draggable) {
           const drag = node("button", "classification-drag", `↕ ${classification.ranks[definition.key]}`); drag.type = "button"; drag.title = "Drag to rank, click to move down, or Shift+click to move up";
           const insertionIndex = classification.ranks[definition.key] - 1;
@@ -3565,7 +3391,7 @@ function renderStorageSettings(host, storageRoot, advanced) {
   const reset = node("section", "database-reset");
   reset.append(
     node("h4", "settings-group-heading", "Reset PostgreSQL Catalog"),
-    node("p", "settings-warning", "Destructive: removes indexed Artists, Albums, tracks, queued work, coordination state, cache/history, Audit, and reconciliation history. PostgreSQL schema, indexes, migrations, and the WebGUI administrator are preserved. Music files are never changed."),
+    node("p", "settings-warning", "Destructive: removes indexed Artists, Albums, tracks, queued work, cache, history and audit logs. PostgreSQL schema, indexes, migrations, and the WebGUI administrator are preserved. Music files are never changed."),
   );
   const target = node("code", "storage-path", "Loading active target…");
   const confirmation = node("input"); confirmation.type = "text"; confirmation.disabled = true;
@@ -3660,17 +3486,47 @@ async function renderConnectionSettings(host, initialProvider, credentialsPath) 
       panel.append(node("p", configured ? "connection-saved" : "settings-subcopy", configured ? "Saved" : "Not configured"));
       const actions = node("div", "connection-actions");
       actionButton("Reload", () => load(provider), actions);
-      const testResult = connectionTestResult(provider, actions);
+      const schedule = node("div");
+      const showSchedule = async ok => {
+        clear(schedule);
+        if (!ok || provider !== "navidrome" || !configured) return;
+        const saved = await api("/api/navidrome/schedule");
+        if (!saved.available || current !== generation) return;
+        const label = node("label", "setting-field");
+        const choice = node("select");
+        for (const [minutes, title] of [[0, "Off"], [30, "Every 30 minutes"], [60, "Hourly"],
+            [360, "Every 6 hours"], [1440, "Daily"]]) {
+          const option = node("option", "", title);
+          option.value = String(minutes);
+          choice.append(option);
+        }
+        choice.value = String(saved.minutes);
+        choice.addEventListener("change", () => runAction(async () => {
+          choice.disabled = true;
+          try {
+            const result = await post("/api/navidrome/schedule", {minutes: Number(choice.value)});
+            saved.minutes = result.minutes;
+            setStatus(result.minutes ? "Navidrome scan scheduled" : "Navidrome scan schedule off");
+          } finally {
+            choice.value = String(saved.minutes);
+            choice.disabled = false;
+          }
+        }));
+        label.append(node("span", "", "Navidrome scan schedule"), choice);
+        schedule.replaceChildren(label);
+      };
+      const testResult = connectionTestResult(provider, actions, showSchedule);
       actionButton("Save Connection", async () => { await post("/api/credentials/" + provider, Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value]))); if (current === generation) await load(provider); setStatus(provider + " credentials saved"); }, actions);
       panel.append(actions);
-      panel.append(testResult);
+      panel.append(testResult, schedule);
+      void showSchedule(true).catch(() => clear(schedule));
     } catch (error) {
       if (current === generation) { clear(panel); panel.append(node("p", "operation-error", error.message)); }
     }
   }
   select.addEventListener("change", () => load(select.value)); await load(initialProvider);
 }
-function connectionTestResult(provider, actions) {
+function connectionTestResult(provider, actions, onTest = null) {
   const result = node("p", "connection-test-result");
   result.setAttribute("role", "status");
   function show(message, tone) {
@@ -3682,7 +3538,9 @@ function connectionTestResult(provider, actions) {
     try {
       const value = await post("/api/credentials/" + provider + "/test");
       show(value.message, value.ok ? "ready" : "error");
+      if (onTest) await onTest(value.ok);
     } catch (error) {
+      if (onTest) await onTest(false);
       show(error.message, "error");
     }
   }, actions);
@@ -3692,11 +3550,7 @@ async function renderMediaStatePolicyEditor(host) {
   const panel = node("section", "media-state-policy-editor");
   panel.append(
     node("h4", "settings-group-heading", "Artist & Album State Policy · JSON"),
-    node("p", "settings-subcopy", "PostgreSQL runtime authority for Artist-name rankings, independent Album-name/status rules, database-monitor presentation, colors, and opposing-app override presentation. Coordinated Windows activates the validated PostgreSQL revision in memory."),
-  );
-  const link = node("a", "guide-link", "State policy reference");
-  link.href = "https://github.com/scottia/S-P-L-I-N-E-D/blob/main/docs/media-state-classification-policy.md";
-  link.target = "_blank"; link.rel = "noopener"; panel.append(link);
+    node("p", "settings-subcopy", "Local artist and album status rules for this installation."));
   const editor = node("textarea", "media-state-policy-json");
   editor.spellcheck = false; editor.setAttribute("aria-label", "Artist and Album state policy JSON");
   editor.placeholder = "Loading the PostgreSQL media-state policy…"; panel.append(editor);
@@ -3724,11 +3578,7 @@ async function renderCompReportPolicyEditor(host) {
   const panel = node("section", "media-state-policy-editor");
   panel.append(
     node("h4", "settings-group-heading", "Artist COMP Report Policy · JSON"),
-    node("p", "settings-subcopy", "Shared matching, grouping, existing-artwork reuse, batch completion, coordination publishing, refresh, and policy-revision rules. One revision is pinned for every active COMP batch."),
-  );
-  const link = node("a", "guide-link", "COMP report policy reference");
-  link.href = "https://github.com/scottia/S-P-L-I-N-E-D/blob/main/docs/comp-report-policy.md";
-  link.target = "_blank"; link.rel = "noopener"; panel.append(link);
+    node("p", "settings-subcopy", "Local matching, artwork reuse and batch completion rules."));
   const editor = node("textarea", "media-state-policy-json");
   editor.spellcheck = false; editor.setAttribute("aria-label", "Artist COMP report policy JSON");
   editor.placeholder = "Loading the PostgreSQL COMP report policy…"; panel.append(editor);
@@ -3761,397 +3611,6 @@ function librarySettingsDetails(host, label, className = "") {
   return {details, body};
 }
 
-function renderSqliteReconciliation(host) {
-  const {details, body: section} = librarySettingsDetails(host, "Windows catalog snapshot", "windows-catalog-settings");
-  section.append(node("p", "settings-subcopy", "Use a Windows catalog snapshot to check what can be brought into the WebGUI catalog. Comparing saves a report. Catalog updates require a separate Apply action."));
-  const handoff = node("ol", "snapshot-steps");
-  for (const step of [
-    "In Windows, open Settings → Library & Files → Windows catalog snapshot and choose Create snapshot.",
-    "Put the snapshot and its companion .snapshot.json in the snapshots folder mounted for WebGUI. The standard Storage Root uses _backups/db_backups/sqlite/snapshots.",
-    "Select the snapshot, compare, then review the results.",
-  ]) handoff.append(node("li", "", step));
-  section.append(handoff);
-
-  const source = node("select"), sourceLabel = node("label", "setting-field snapshot-source");
-  sourceLabel.append(node("span", "", "Windows catalog snapshot"), source);
-  source.disabled = true;
-  const sourceState = node("p", "snapshot-state", "Loading available snapshots…");
-  sourceState.setAttribute("role", "status");
-  section.append(sourceLabel, sourceState);
-  const refreshSources = node("button", "operation-button", "Refresh snapshot list");
-  refreshSources.type = "button";
-  section.append(refreshSources);
-  refreshSources.classList.add("snapshot-text-action");
-
-  const {details: paths, body: pathFields} = librarySettingsDetails(section, "Library path mapping");
-  const sourceRoot = field(pathFields, "Music folder on Windows");
-  const targetRoot = field(pathFields, "Music folder in WebGUI", state.server?.music || "");
-  targetRoot.readOnly = true;
-  pathFields.append(node("p", "settings-subcopy", "Enter the music folder as Windows recorded it, such as N:\\media\\music. Leave it blank to use the folder stored in the snapshot when available."));
-  const mapping = () => ({
-    source_path: source.value, source_root: sourceRoot.value, target_root: targetRoot.value,
-  });
-
-  const makeButton = (label, className = "") => {
-    const button = node("button", "operation-button " + className, label);
-    button.type = "button";
-    return button;
-  };
-
-  const compare = makeButton("Compare snapshot", "library-primary-action");
-  const compareActions = node("div", "library-settings-actions");
-  compareActions.append(compare);
-  section.append(compareActions);
-
-  const reportSection = node("section", "snapshot-report");
-  const summary = node("p", "snapshot-report-state", "Loading the last comparison…");
-  summary.setAttribute("role", "status");
-  const reportCounts = node("dl", "snapshot-counts");
-  const apply = makeButton("Apply eligible changes"), reloadReport = makeButton("Reload last report");
-  const conflicts = node("a", "operation-button", "View conflict report");
-  conflicts.target = "_blank";
-  conflicts.rel = "noopener noreferrer";
-  const reportActions = node("div", "library-settings-actions");
-  reportActions.append(apply, conflicts);
-  reportSection.append(node("h5", "", "Last comparison"), summary, reportCounts, reportActions);
-  const {details: reportDetails, body: reportBody} = librarySettingsDetails(reportSection, "Change details and diagnostics");
-  const resolution = node("select"), filter = node("label", "setting-field snapshot-source");
-  for (const [value, label] of [
-    ["", "All recorded changes"], ["safe", "Eligible changes"], ["conflict", "Conflicts"],
-    ["derived", "Derived values"], ["applied", "Applied"], ["skipped", "Failed or skipped"],
-  ]) {
-    const option = node("option", "", label);
-    option.value = value;
-    resolution.append(option);
-  }
-  filter.append(node("span", "", "Show"), resolution);
-  const tableHost = node("div", "snapshot-table");
-  const tableState = node("p", "settings-subcopy");
-  tableState.setAttribute("role", "status");
-  const diagnostics = node("p", "settings-subcopy");
-  const reportTools = node("div", "library-settings-actions");
-  reportTools.append(reloadReport);
-  reportBody.append(filter, tableState, tableHost, diagnostics, reportTools);
-  section.append(reportSection);
-
-  const {body: automation} = librarySettingsDetails(section, "Saved snapshot and automation");
-  automation.append(node("p", "settings-subcopy", "Save the selection and path mapping above for future use. Startup and scheduled comparisons use this saved snapshot. Save again when you want automation to use a newer file."));
-  const startup = node("fieldset", "startup-snap-options");
-  startup.append(node("legend", "", "When WebGUI starts"));
-  const startupRadios = new Map();
-  for (const [value, label] of [["off", "Off"], ["compare", "Compare only"], ["apply-safe", "Compare and apply eligible changes"]]) {
-    const input = node("input");
-    input.type = "radio";
-    input.name = "sqlite-startup-mode";
-    input.value = value;
-    const option = node("label", "setting-radio");
-    option.append(input, node("span", "", label));
-    startupRadios.set(value, input);
-    startup.append(option);
-  }
-  startupRadios.get("off").checked = true;
-  startup.append(node("p", "settings-subcopy", "Startup apply waits until Album processing is idle and skips source-only Artist, Album, and track records."));
-  const schedule = node("fieldset", "startup-snap-options"), enabled = node("input"), autoApply = node("input");
-  schedule.append(node("legend", "", "While WebGUI is running"));
-  enabled.type = autoApply.type = "checkbox";
-  const enabledLabel = node("label", "setting-checkbox"), autoLabel = node("label", "setting-checkbox");
-  enabledLabel.append(enabled, node("span", "", "Run scheduled comparisons"));
-  autoLabel.append(autoApply, node("span", "", "Apply eligible changes after each scheduled comparison"));
-  schedule.append(enabledLabel, autoLabel);
-  const interval = field(schedule, "Interval in minutes", "1440", "number");
-  interval.min = "15";
-  interval.max = "10080";
-  schedule.append(node("p", "settings-subcopy", "Scheduled runs leave conflicts and removals for manual review."));
-  const save = makeButton("Save snapshot and automation");
-  const saveActions = node("div", "library-settings-actions");
-  saveActions.append(save);
-  automation.append(startup, schedule, saveActions);
-
-  const {body: removal} = librarySettingsDetails(section, "Review WebGUI-only records for removal");
-  removal.append(node("p", "settings-subcopy", "Use a recent verified Windows snapshot to preview records present only in WebGUI. The preview shows which records can be removed and which are protected or need more evidence."));
-  const preview = makeButton("Preview WebGUI-only records"), purge = makeButton("Remove verified records", "danger-action");
-  const purgeReport = node("pre", "diagnostic-events reconciliation-events");
-  const purgeActions = node("div", "library-settings-actions");
-  purgeActions.append(preview, purge);
-  purgeReport.hidden = true;
-  removal.append(purgeActions, purgeReport);
-
-  let sourceItems = new Map(), lastRun = null, pending = 0, reviewedPurge = null;
-  let busy = false, settingsLoaded = false, started = false, rowRequest = 0;
-
-  const syncControls = () => {
-    compare.disabled = preview.disabled = busy || !sourceItems.has(source.value);
-    save.disabled = busy || !settingsLoaded;
-    apply.disabled = busy || !pending || !lastRun;
-    purge.disabled = busy || !reviewedPurge;
-    refreshSources.disabled = reloadReport.disabled = busy;
-    source.disabled = sourceRoot.disabled = busy || !started;
-  };
-  const run = action => () => runAction(async () => {
-    if (busy) return;
-    busy = true;
-    syncControls();
-    try {
-      await action();
-    } finally {
-      busy = false;
-      syncControls();
-    }
-  });
-  const clearPurge = () => {
-    reviewedPurge = null;
-    purgeReport.hidden = true;
-    syncControls();
-  };
-  const describeSource = () => {
-    const item = sourceItems.get(source.value);
-    sourceState.classList.toggle("snapshot-stale", Boolean(source.value && !item));
-    sourceState.textContent = item
-      ? "File modified " + new Date(item.modified_at).toLocaleString() + " · " + formatStorageBytes(item.bytes)
-      : source.value ? "This saved snapshot is unavailable. Choose another snapshot or refresh the list."
-      : sourceItems.size ? "Choose the snapshot created after the Windows work you want to bring into WebGUI."
-      : "No snapshots found in WebGUI’s authorized snapshot folder.";
-    syncControls();
-  };
-
-  async function loadSources(selected) {
-    try {
-      const items = await api("/api/reconciliation/sources");
-      sourceItems = new Map(items.map(item => [item.path, item]));
-      const blank = node("option", "", items.length ? "Choose a snapshot" : "No snapshots found");
-      blank.value = "";
-      source.replaceChildren(blank);
-      for (const item of [...items].sort((a, b) => new Date(b.modified_at) - new Date(a.modified_at))) {
-        const option = node("option", "", item.label);
-        option.value = item.path;
-        source.append(option);
-      }
-      if (selected && !sourceItems.has(selected)) {
-        const option = node("option", "", selected);
-        option.value = selected;
-        source.append(option);
-      }
-      source.value = selected;
-      describeSource();
-    } catch (error) {
-      sourceState.textContent = error.message;
-      sourceState.classList.add("snapshot-stale");
-    }
-  }
-
-  const loadRows = async () => {
-    const request = ++rowRequest;
-    const selectedRun = lastRun?.run_id;
-    tableHost.replaceChildren();
-    tableState.textContent = selectedRun ? "Loading recorded changes…" : "Compare a snapshot to see its changes here.";
-    if (!selectedRun) return;
-    try {
-      const query = new URLSearchParams({run_id: selectedRun, resolution: resolution.value});
-      const result = await api("/api/reconciliation?" + query);
-      if (request !== rowRequest) return;
-      const rows = result.differences || [];
-      tableState.textContent = rows.length === 500
-        ? "Showing the 500 most recent recorded changes for this filter."
-        : rows.length ? rows.length.toLocaleString() + " recorded changes" : "No recorded changes match this filter.";
-      if (!rows.length) return;
-      const recordName = {artists: "Artist", albums: "Album", tracks: "Track", cache_entries: "Track cache"};
-      const changeName = {insert: "Add", update: "Update", derived: "Derived value"};
-      const outcomeName = {safe: "Eligible", conflict: "Conflict", derived: "Derived", applied: "Applied", skipped: "Failed or skipped"};
-      const table = node("table"), head = node("thead"), header = node("tr");
-      for (const label of ["Record", "Change", "Status", "File or record key"]) {
-        const cell = node("th", "", label);
-        cell.scope = "col";
-        header.append(cell);
-      }
-      head.append(header);
-      const body = node("tbody");
-      for (const item of rows) {
-        const row = node("tr");
-        const outcome = item.application_outcome === "failed" ? "Failed"
-          : item.application_outcome === "skipped" ? "Skipped" : outcomeName[item.resolution] || item.resolution;
-        const key = String(item.entity_key || "");
-        row.append(
-          node("td", "", recordName[item.entity_table] || item.entity_table),
-          node("td", "", changeName[item.difference_type] || item.difference_type),
-          node("td", "", outcome),
-          node("td", "", key + (item.error ? " · " + item.error : "")),
-        );
-        body.append(row);
-      }
-      table.append(head, body);
-      tableHost.append(table);
-    } catch (error) {
-      if (request === rowRequest) tableState.textContent = error.message;
-    }
-  };
-
-  const loadReport = async (runId = "") => {
-    ++rowRequest;
-    lastRun = null;
-    pending = 0;
-    conflicts.hidden = true;
-    reportCounts.replaceChildren();
-    tableHost.replaceChildren();
-    diagnostics.textContent = "";
-    syncControls();
-    summary.classList.remove("operation-error");
-    summary.textContent = "Loading comparison results…";
-    try {
-      const query = new URLSearchParams({run_id: runId, limit: "1"});
-      const result = await api("/api/reconciliation?" + query);
-      lastRun = result.last_run;
-      pending = result.pending_safe || 0;
-      if (lastRun) {
-        const names = {compared: "Comparison complete", applied: "Apply complete", "applied-with-failures": "Apply completed with failures", failed: "Comparison failed", running: "Comparison in progress"};
-        summary.textContent = [
-          names[lastRun.status] || lastRun.status,
-          lastRun.source_label,
-          lastRun.started_at && new Date(lastRun.started_at).toLocaleString(),
-        ].filter(Boolean).join(" · ");
-        if (lastRun.error) summary.textContent += " · " + lastRun.error;
-        summary.classList.toggle("operation-error", Boolean(lastRun.failures));
-        const count = (label, value) => {
-          const stat = node("div");
-          stat.append(node("dt", "", label), node("dd", "", Number(value || 0).toLocaleString()));
-          reportCounts.append(stat);
-        };
-        count("Eligible to apply", pending);
-        count("Conflicts to review", lastRun.conflicts);
-        count("Applied", lastRun.applied);
-        if (lastRun.failures) count("Failures", lastRun.failures);
-        const totals = Object.values(lastRun.table_counts || {});
-        const total = key => totals.reduce((sum, table) => sum + (table[key] || 0), 0);
-        diagnostics.textContent = [
-          "Run " + lastRun.run_id,
-          total("informational").toLocaleString() + " informational",
-          total("derived").toLocaleString() + " derived",
-        ].join(" · ");
-        conflicts.href = "/api/reconciliation/conflicts/view?" + new URLSearchParams({run_id: lastRun.run_id});
-        conflicts.hidden = !lastRun.conflicts;
-      } else {
-        summary.textContent = "No comparison yet. Choose a snapshot and compare it to see what needs attention.";
-      }
-      if (reportDetails.open) await loadRows();
-      return result;
-    } catch (error) {
-      summary.textContent = error.message;
-      summary.classList.add("operation-error");
-    } finally {
-      syncControls();
-    }
-  };
-
-  compare.addEventListener("click", run(async () => {
-    if (!sourceItems.has(source.value)) return;
-    clearPurge();
-    const result = await post("/api/reconciliation/compare", mapping());
-    await loadReport(result.run_id);
-    setStatus("Windows snapshot compared");
-  }));
-  apply.addEventListener("click", run(async () => {
-    if (!pending || !lastRun) return;
-    const report = lastRun;
-    const name = report.source_label || "the snapshot in the last comparison";
-    if (!window.confirm("Apply eligible changes from " + name + " to the WebGUI catalog? Conflicts will remain for review.")) return;
-    const result = await post("/api/reconciliation/apply", {run_id: report.run_id});
-    await loadReport(report.run_id);
-    setStatus(result.failures
-      ? result.applied + " applied · " + result.failures + " failed. See change details."
-      : "Applied " + result.applied + " eligible catalog changes", result.failures ? "error" : "ready");
-    if (result.applied && state.libraryChanges?.windows_added) {
-      clearTimeout(libraryChangeProbeTimer);
-      libraryChangeProbeTimer = null;
-      scheduleLibraryChangeProbe(LIBRARY_CHANGE_STARTUP_MS);
-    }
-  }));
-  const restoreSettings = async result => {
-    const settings = result?.settings;
-    if (settings) {
-      sourceRoot.value = settings.source_root || "";
-      enabled.checked = Boolean(settings.enabled);
-      autoApply.checked = Boolean(settings.auto_apply_safe);
-      interval.value = String(settings.interval_minutes || 1440);
-      (startupRadios.get(settings.startup_mode) || startupRadios.get("off")).checked = true;
-      settingsLoaded = true;
-    }
-    await loadSources(settings?.source_path || "");
-  };
-  reloadReport.addEventListener("click", run(async () => {
-    const result = await loadReport();
-    if (!settingsLoaded && result) await restoreSettings(result);
-  }));
-  refreshSources.addEventListener("click", run(async () => {
-    clearPurge();
-    await loadSources(source.value);
-  }));
-  reportDetails.addEventListener("toggle", () => { if (reportDetails.open) void loadRows(); });
-  resolution.addEventListener("change", () => void loadRows());
-  source.addEventListener("change", () => { clearPurge(); describeSource(); });
-  sourceRoot.addEventListener("input", clearPurge);
-
-  save.addEventListener("click", run(async () => {
-    const mode = [...startupRadios.entries()].find(([, input]) => input.checked)?.[0] || "off";
-    if ((enabled.checked || mode !== "off") && !sourceRoot.value.trim()) {
-      paths.open = true;
-      sourceRoot.focus();
-      throw new Error("Enter the music folder on Windows to use automatic comparisons.");
-    }
-    await post("/api/reconciliation/settings", {
-      ...mapping(), enabled: enabled.checked, auto_apply_safe: autoApply.checked,
-      startup_mode: mode, interval_minutes: Number(interval.value),
-    });
-    setStatus("Saved the Windows snapshot, path mapping and automation settings");
-  }));
-  preview.addEventListener("click", run(async () => {
-    if (!sourceItems.has(source.value)) return;
-    clearPurge();
-    const selected = mapping();
-    const report = await post("/api/reconciliation/postgres-only/preview", selected);
-    if (selected.source_path !== source.value || selected.source_root !== sourceRoot.value) return;
-    const totals = report.summary;
-    const lines = [
-      (totals.excess_records || 0) + " WebGUI-only records · " + (totals.orphaned_caches || 0) + " orphaned track caches",
-    ];
-    for (const [group, label] of [["verified", "Verified for removal"], ["protected", "Protected"], ["unresolved", "Needs evidence"]]) {
-      const records = report[group];
-      lines.push("", label + " (" + (totals[group] || 0) + ")");
-      for (const row of records) {
-        const children = row.dependent_tracks ? " · " + row.dependent_tracks + " dependent tracks" : "";
-        lines.push(row.kind + " · " + (row.path || row.key) + " · " + row.reason + children);
-      }
-      if (records.length < (totals[group] || 0)) lines.push("Showing " + records.length + " of " + totals[group] + " records");
-    }
-    purgeReport.textContent = lines.join("\n");
-    purgeReport.hidden = false;
-    if (report.verified.length) reviewedPurge = {selected, revision: report.revision, count: report.verified.length};
-  }));
-  purge.addEventListener("click", run(async () => {
-    if (!reviewedPurge) return;
-    const {selected, revision, count} = reviewedPurge;
-    if (!window.confirm("Remove the " + count + " verified WebGUI catalog records and their listed dependent tracks?")) return;
-    clearPurge();
-    const result = await post("/api/reconciliation/postgres-only/purge", {
-      ...selected, revision, confirmation: "PURGE " + count + " VERIFIED RECORDS",
-    });
-    await loadLibrary();
-    setStatus("Removed " + result.purged + " verified WebGUI catalog records");
-  }));
-
-  syncControls();
-  details.addEventListener("toggle", async () => {
-    if (!details.open || started) return;
-    started = true;
-    busy = true;
-    syncControls();
-    try {
-      await restoreSettings(await loadReport());
-    } finally {
-      busy = false;
-      syncControls();
-    }
-  });
-}
-
 function renderCatalogMaintenance(host, advanced) {
   const maintenance = node("section", "catalog-maintenance");
   maintenance.append(node("h4", "settings-group-heading", "Library changes"));
@@ -4162,12 +3621,12 @@ function renderCatalogMaintenance(host, advanced) {
     await requestLibraryChangeProbe();
   }, actions);
   check.classList.add("library-primary-action");
-  actionButton("Library reviews", () => showWindowsLibraryChanges(), actions);
-  maintenance.append(actions);
+  const localMatches = node("a", "secondary", "Tracks and local matches");
+    localMatches.href = "/local-matches";
+    actions.append(localMatches);
+    maintenance.append(actions);
   host.append(maintenance);
 
-  if (advanced) renderSqliteReconciliation(host);
-  else maintenance.append(node("p", "settings-subcopy", "Turn on Advanced to compare a Windows catalog snapshot."));
   const {body: tools} = librarySettingsDetails(host, "Catalog maintenance");
   tools.append(node("h5", "", "Recheck the entire library"), node("p", "settings-subcopy", "Use this for full catalog revalidation. It scans the whole music folder and reuses unchanged index records."));
   const refresh = node("div", "library-settings-actions");
@@ -4180,18 +3639,6 @@ function renderCatalogMaintenance(host, advanced) {
   }, refresh);
   tools.append(refresh);
 
-  const {body: importTools} = librarySettingsDetails(tools, "Import a first catalog");
-  importTools.append(node("p", "settings-subcopy", "Use this once to populate an empty WebGUI catalog from a server-side Windows SQLite v2 or v3 snapshot. The import maps music paths and leaves conflicts for review."));
-  const path = field(importTools, "Snapshot path on the WebGUI server");
-  const importActions = node("div", "library-settings-actions");
-  actionButton("Import initial catalog", async () => {
-    setStatus("Importing the Windows catalog…");
-    const result = await post("/api/catalog/import", {path: path.value});
-    await loadLibrary(state.artistQuery || "");
-    const review = result.conflicts ? " · " + result.conflicts + " conflicts for review" : "";
-    setStatus("Imported " + result.albums + " albums and " + result.tracks + " tracks" + review);
-  }, importActions);
-  importTools.append(importActions);
 }
 function portableSettingsPicker(host, label) {
   const field = node("label", "settings-provider-picker");
@@ -4229,7 +3676,7 @@ function settingsAction(button, action) {
 function renderPortableSettings(host, onImported) {
   const settings = node("section", "backup-column");
   settings.append(node("h4", "", "Portable Settings (.SPL)"));
-  settings.append(node("p", "settings-subcopy backup-description", "Share compatible preferences with Windows or another WebGUI including classifications. Storage paths, connections, and credentials stay local."));
+  settings.append(node("p", "settings-subcopy backup-description", "Export interface and artwork preferences. Classifications, paths, connections and credentials stay local."));
   const download = node("a", "operation-button full-action centered-action", "EXPORT SETTINGS (.SPL)");
   download.href = "/api/settings/export";
   download.download = "";
@@ -4429,7 +3876,6 @@ function renderRuntimeSettings(host, section, draft, bindings, saved, advanced) 
   renderArtworkDirectory(logging, "Logging Path", saved.runtime_directories.logging, false);
   for (const descriptor of section.fields || []) {
     if (descriptor.runtimes && !descriptor.runtimes.includes("webgui") || descriptor.advanced && !advanced) continue;
-    if (["scan.sqlite_shared", "scan.windows_client_lock"].includes(descriptor.path)) continue;
     const target = descriptor.path === "scan.log_dir" || descriptor.path === "verbosity" || descriptor.path.startsWith("logging.") ? logging : processing;
     settingsInput(target, descriptor, descriptor.path, draft, bindings, saved);
   }
@@ -4495,14 +3941,6 @@ async function openSettings(resetDefault = false) {
   let active = resetDefault && !saved.setup_required ? "artwork-enhancement" : "library";
   let advanced = false, sourceProvider = contract.providers[0], credentialProvider = "navidrome", draft = null, bindings = [], setupFile = null;
   const available = contract.sections.filter(section => !section.runtimes || section.runtimes.includes("webgui"));
-  workspace.addEventListener("shared-classification-changed", event => {
-    const status = event.detail;
-    if (!saved.config.media_classification?.sharing_enabled) return;
-    if (active === "media-classification" && JSON.stringify(draft.media_classification) !== JSON.stringify(saved.config.media_classification)) return;
-    saved.media_classification_revision = status.media_classification_revision;
-    saved.config.media_classification = status.media_classification;
-    if (active === "media-classification") rerenderClassification(false);
-  });
 
   function rerenderClassification(preserveDraft) {
     const selector = ".settings-fields-media-classification";
@@ -4526,7 +3964,7 @@ async function openSettings(resetDefault = false) {
     }
     display?.addButton(nav);
     const helpLink = node("a", "settings-help-link", "Settings HELP");
-    helpLink.href = "https://github.com/scottia/S-P-L-I-N-E-D/blob/main/docs/config-v5-reference.md"; helpLink.target = "_blank"; helpLink.rel = "noopener"; nav.append(helpLink);
+    nav.append(externalLink(helpLink, "https://github.com/scottia/S-P-L-I-N-E-D/blob/main/docs/config-v5-reference.md"));
     const advancedButton = node("button", "settings-advanced" + (advanced ? " active" : ""), advanced ? "Advanced ON · All Sections" : "Advanced OFF · All Sections");
     advancedButton.type = "button"; advancedButton.addEventListener("click", () => { applySettingsInputs(draft, bindings, false); advanced = !advanced; renderSection(active, true); }); nav.append(advancedButton);
     if (state.server?.auth_required) {
@@ -4613,7 +4051,6 @@ async function openSettings(resetDefault = false) {
     const payload = {
       config,
       save_media_classification: section.id === "media-classification",
-      media_classification_revision: saved.media_classification_revision,
     };
     if (settingUp && setupFile) payload.portable_settings = await portableSettingsText(setupFile);
     saved = await post("/api/settings", payload);
@@ -4637,7 +4074,7 @@ async function openSettings(resetDefault = false) {
     draft.library ||= {};
     for (const key of ["various_artist_path", "soundtracks_path", "curated_compilations_path"])
       draft.library[key] ||= draft.library.music_library || "";
-    draft.scan ||= {}; draft.scan.artist_separator_regex ??= DEFAULT_ARTIST_SEPARATOR_REGEX; draft.scan.artist_separator_profile ??= "Navidrome default"; delete draft.scan.sqlite_shared; delete draft.scan.postgres_coordination; delete draft.scan.windows_client_lock;
+    draft.scan ||= {}; draft.scan.artist_separator_regex ??= DEFAULT_ARTIST_SEPARATOR_REGEX; draft.scan.artist_separator_profile ??= "Navidrome default";
     draft.samples ||= {}; draft.aisplined ||= {};
     const section = available.find(item => item.id === id); clear(content); renderNav();
     const header = node("header", "settings-content-header"), copy = node("div");
@@ -4657,7 +4094,7 @@ async function openSettings(resetDefault = false) {
     addSpecialSection(section, fields);
     if (saved.setup_required) {
       fields.append(node("p", "settings-subcopy", "Choose the server’s Music Library. Save Setup writes this installation’s config.toml."));
-      const file = portableSettingsPicker(fields, "Optional Settings file (.SPL) from Windows or WebGUI");
+      const file = portableSettingsPicker(fields, "Optional Settings file (.SPL)");
       const selected = node("p", "settings-subcopy", setupFile ? `Selected ${setupFile.name}` : "");
       file.addEventListener("change", () => {
         setupFile = file.files[0] || null;
@@ -4793,7 +4230,7 @@ async function editCredentials(provider) {
   if (provider==='musicbrainz') actionButton('Authorize MusicBrainz',async()=>{
     const flow=await post('/api/credentials/musicbrainz/authorize');
     const area=dialog('Authorize MusicBrainz');
-    const link=node('a','guide-link','Open MusicBrainz authorization');link.href=flow.url;link.target='_blank';link.rel='noopener';area.append(link);
+    area.append(externalLink(node("a", "guide-link", "Open MusicBrainz authorization"), flow.url));
     area.append(node('p','','Approve in MusicBrainz, then paste its authorization code below.'));
     const code=field(area,'Authorization code');
     actionButton('Complete authorization',async()=>{await post('/api/credentials/musicbrainz/complete',{code:code.value,state:flow.state});setStatus('MusicBrainz authorization saved');await editCredentials(provider);});
@@ -5123,6 +4560,84 @@ function chooseArtworkUpload({replaceCompTrack = false} = {}) {
   }));
   input.click();
 }
+async function refreshArtistFromNavidrome() {
+  const id = state.artist?.id, selection = state.selectionRequest;
+  if (!artistArtworkActive() || !id || state.refreshingArtist || state.artistArtSearch) return;
+  state.refreshingArtist = id;
+  renderCandidateLaunchControl();
+  setStatus("Refreshing " + state.artist.name + " from Navidrome…", "busy");
+  try {
+    const result = await post("/api/artist/navidrome", {id});
+    if (state.artist?.id !== id || state.selectionRequest !== selection || !artistArtworkActive()) return;
+    ++state.artistMetadataRequest;
+    state.artist.name = result.name;
+    state.artist.mbid = result.mbid;
+    const listed = state.artists.find(row => row.id === id);
+    if (listed) listed.name = result.name;
+    if (result.biography) state.artistMetadata = {...state.artistMetadata, biography: result.biography, source: "Navidrome"};
+    if (result.candidates.length) {
+      state.candidates = [...result.candidates, ...state.candidates.filter(item => item.source !== "Navidrome")];
+      state.quickCandidateSource = null;
+      resetCandidateFilters();
+      updateSourceCounts("artist", state.candidates);
+    }
+    renderArtistSelection(); renderHero(); renderSources(); renderCandidates();
+    setStatus(result.name + " refreshed from Navidrome" + (result.candidates.length ? " · portrait available" : ""));
+  } finally {
+    state.refreshingArtist = null;
+    renderCandidateLaunchControl();
+  }
+}
+
+async function editArtistQuery() {
+  const id = state.artist?.id, selection = state.selectionRequest;
+  const current = () => artistArtworkActive() && state.artist?.id === id && selection === state.selectionRequest;
+  if (!id || !current()) return;
+  const info = await api("/api/artist/query?id=" + encodeURIComponent(id));
+  if (!current()) return;
+  const body = dialog("Edit Artist");
+  const panel = node("div", "artist-query");
+  body.append(panel);
+  panel.append(node("h3", "", info.name));
+  const bio = info.biography || state.artistMetadata?.biography;
+  if (bio) panel.append(node("p", "artist-query-bio", bio));
+  panel.append(node("p", "settings-subcopy", "These fields are for artist searches in SPLINED. Your library and file tags stay unchanged."));
+  const name = field(panel, "Artist search name", info.search_name);
+  name.maxLength = 300;
+  const mbid = field(panel, "MusicBrainz Artist ID", info.search_mbid);
+  mbid.placeholder = "Paste an artist ID or MusicBrainz artist link";
+  const link = node("a", "artist-query-link", "Open MusicBrainz artist");
+  const updateLink = () => {
+    const value = mbid.value.trim();
+    const match = value.match(/^(?:https?:\/\/(?:www\.)?musicbrainz\.org\/artist\/)?([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})\/?(?:[?#].*)?$/i);
+    if (match && value.includes("/")) mbid.value = match[1];
+    mbid.setCustomValidity(value && !match ? "Use a MusicBrainz artist ID or artist link." : "");
+    link.textContent = match ? "Open MusicBrainz artist ↗" : "Find artist on MusicBrainz ↗";
+    externalLink(link, "https://musicbrainz.org/" + (match ? "artist/" + match[1] : "search?type=artist&query=" + encodeURIComponent(name.value.trim())));
+  };
+  name.addEventListener("input", updateLink);
+  mbid.addEventListener("input", updateLink);
+  updateLink(); panel.append(link);
+  const actions = node("div", "artist-query-actions"); panel.append(actions);
+  actionButton("Use library values", () => {
+    name.value = info.name; mbid.value = info.mbid; updateLink();
+  }, actions);
+  const save = async search => {
+    if (!current() || !mbid.reportValidity()) return;
+    if (!name.value.trim()) { name.focus(); return; }
+    const reset = name.value.trim() === info.name && mbid.value.trim() === info.mbid;
+    const result = await post("/api/artist/query", {id, reset, search_name: name.value, search_mbid: mbid.value});
+    if (!current() || !panel.isConnected) return;
+    $("workspaceDialog").close();
+    setStatus("Artist search saved for " + result.name);
+    if (search) await activateCandidateWork();
+  };
+  actionButton("Save", () => save(false), actions);
+  actionButton("Save & Find Images", () => save(true), actions);
+}
+
+$("refreshArtist").addEventListener("click", () => runAction(refreshArtistFromNavidrome));
+$("editArtist").addEventListener("click", () => runAction(editArtistQuery));
 $("uploadArtwork").addEventListener("click", chooseArtworkUpload);
 $("adminSetupForm").addEventListener("submit", event => {
   event.preventDefault();
@@ -5186,6 +4701,7 @@ async function repairFallback() {
   if (state.editorMode !== "fallback" || state.album?.id !== albumId) return;
   state.fallbackTracks = (await api('/api/fallback/tracks?id=' + encodeURIComponent(albumId))).map(retainVerifiedCompTrack).sort(compareCompTrackFiles);
   await probeFallbackStatuses();
+  if (!failed && repaired && state.album?.id === albumId && state.editorMode === 'fallback') displayProfiles.finishCompResults();
   setStatus(`COMP repair complete · ${repaired} green${failed ? ` · ${failed} failed · ${failures.join("; ")}` : ""}`, failed ? "error" : "ready");
 }
 const quickPreview=applyPreviewEffects;

@@ -28,8 +28,6 @@ pub struct BannerSettings {
 pub struct MediaClassificationSettings {
     #[serde(default = "default_settings_version")]
     pub version: u32,
-    #[serde(default)]
-    pub sharing_enabled: bool,
     #[serde(default = "default_true")]
     pub banner_sync_frame_letters: bool,
     #[serde(default)]
@@ -63,15 +61,11 @@ pub struct RuleDefinition {
     pub label: String,
     pub kind: String,
     #[serde(default)]
-    pub sharing_only: bool,
-    #[serde(default)]
     pub blinking: bool,
     #[serde(default)]
     pub webp_key: String,
     #[serde(default)]
     pub description: String,
-    #[serde(default)]
-    pub sharing_evidence: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -104,154 +98,11 @@ pub struct StatusKey {
     pub columns: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SharedSnapshot {
-    pub revision: i64,
-    pub settings: MediaClassificationSettings,
-    pub(crate) authority: [u8; 32],
-}
-
-/// Read, join, or update the presentation singleton through the existing coordination pool.
-pub async fn shared_snapshot(
-    pool: &sqlx::PgPool,
-    edit: Option<(&MediaClassificationSettings, Option<i64>)>,
-) -> Result<Option<SharedSnapshot>, String> {
-    use sqlx::Row;
-
-    let unavailable = |_| "Shared Media Classification is unavailable in PostgreSQL.".to_string();
-    let mut transaction = pool.begin().await.map_err(unavailable)?;
-    sqlx::query("SET LOCAL statement_timeout = '3s'")
-        .execute(&mut *transaction)
-        .await
-        .map_err(unavailable)?;
-    if let Some((settings, revision)) = edit {
-        settings.validate_portable()?;
-        let payload = serde_json::to_string(&settings.normalized()).map_err(|e| e.to_string())?;
-        if let Some(revision) = revision {
-            let update = sqlx::query(
-                "UPDATE media_classification_settings SET settings = $1::jsonb, revision = revision + 1 \
-                 WHERE singleton AND revision = $2",
-            )
-            .bind(&payload)
-            .bind(revision)
-            .execute(&mut *transaction)
-            .await
-            .map_err(unavailable)?;
-            if update.rows_affected() != 1 {
-                return Err(
-                    "Shared Media Classification changed. Reopen Settings and try again.".into(),
-                );
-            }
-        } else {
-            sqlx::query(
-                "INSERT INTO media_classification_settings (settings) VALUES ($1::jsonb) \
-                 ON CONFLICT (singleton) DO NOTHING",
-            )
-            .bind(&payload)
-            .execute(&mut *transaction)
-            .await
-            .map_err(unavailable)?;
-        }
-    }
-    let row = sqlx::query(
-        "SELECT settings::text AS settings, revision FROM media_classification_settings WHERE singleton",
-    )
-    .fetch_optional(&mut *transaction)
-    .await
-    .map_err(unavailable)?;
-    let snapshot = if let Some(row) = row {
-        let text: String = row.try_get("settings").map_err(unavailable)?;
-        let settings: MediaClassificationSettings = serde_json::from_str(&text)
-            .map_err(|_| "Invalid shared Media Classification record.".to_string())?;
-        settings.validate_portable()?;
-        if !settings.sharing_enabled {
-            return Err("Invalid shared Media Classification record.".into());
-        }
-        let mut revision: i64 = row.try_get("revision").map_err(unavailable)?;
-        let normalized = settings.normalized();
-        if settings.version == 1 {
-            let payload = serde_json::to_string(&normalized).map_err(|e| e.to_string())?;
-            revision = sqlx::query_scalar(
-                "UPDATE media_classification_settings SET settings=$1::jsonb,revision=revision+1 \
-                 WHERE singleton AND revision=$2 RETURNING revision",
-            )
-            .bind(payload)
-            .bind(revision)
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(unavailable)?
-            .ok_or("Shared Media Classification changed during the revision upgrade. Retry Settings.")?;
-        }
-        Some(SharedSnapshot {
-            revision,
-            settings: normalized,
-            authority: [0; 32],
-        })
-    } else {
-        None
-    };
-    transaction.commit().await.map_err(unavailable)?;
-    Ok(snapshot)
-}
-
-pub fn exchange_with_postgres(
-    config: &crate::config::Config,
-    edit: Option<(&MediaClassificationSettings, Option<&SharedSnapshot>)>,
-    importing: bool,
-) -> Result<SharedSnapshot, String> {
-    use sha2::{Digest, Sha256};
-
-    let url = crate::credential_store::load_album_coordination_database_url(config)?
-        .ok_or("Set the PostgreSQL credentials in Connections before enabling Settings sharing.")?;
-    let authority: [u8; 32] = Sha256::digest(url.as_bytes()).into();
-    let edit = edit.map(|(settings, previous)| {
-        (
-            settings,
-            previous
-                .filter(|snapshot| snapshot.authority == authority)
-                .map(|snapshot| snapshot.revision),
-        )
-    });
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| "Could not start the shared Settings connection.".to_string())?;
-    runtime.block_on(async {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            let pool = crate::override_coordination::connect_pool(&url)
-                .await
-                .map_err(|_| {
-                    "Shared Media Classification is unavailable in PostgreSQL.".to_string()
-                })?;
-            let result = match edit {
-                Some((settings, None)) if importing => {
-                    let current = shared_snapshot(&pool, None).await?;
-                    shared_snapshot(&pool, Some((settings, current.map(|value| value.revision))))
-                        .await
-                }
-                Some(edit) => shared_snapshot(&pool, Some(edit)).await,
-                None => match shared_snapshot(&pool, None).await? {
-                    Some(snapshot) => Ok(Some(snapshot)),
-                    None => {
-                        shared_snapshot(&pool, Some((&config.media_classification, None))).await
-                    }
-                },
-            };
-            let mut snapshot =
-                result?.ok_or("No valid shared Media Classification was returned.")?;
-            snapshot.authority = authority;
-            Ok(snapshot)
-        })
-        .await
-        .map_err(|_| "The shared Media Classification connection timed out.".to_string())?
-    })
-}
-
 pub fn contract() -> &'static Contract {
     static CONTRACT: OnceLock<Contract> = OnceLock::new();
     CONTRACT.get_or_init(|| {
         serde_json::from_str(include_str!(
-            "../../../schema/media-classification-settings.json"
+            "../defaults/media-classification-settings.json"
         ))
         .expect("embedded media classification settings contract must be valid")
     })
@@ -416,21 +267,14 @@ impl MediaClassificationSettings {
         Ok(())
     }
 
-    pub fn ranked_choice<'a, I>(&self, keys: I, override_key: Option<&str>) -> Option<String>
+    pub fn ranked_choice<'a, I>(&self, keys: I) -> Option<String>
     where
         I: IntoIterator<Item = &'a str>,
     {
         let applicable = keys.into_iter().collect::<BTreeSet<_>>();
-        if self.sharing_enabled {
-            if let Some(key) = override_key.filter(|key| applicable.contains(*key)) {
-                if self.enabled.get(key).copied().unwrap_or(true) {
-                    return Some(key.to_string());
-                }
-            }
-        }
         applicable
             .into_iter()
-            .filter(|key| self.ranks.contains_key(*key) && Some(*key) != override_key)
+            .filter(|key| self.ranks.contains_key(*key))
             .filter(|key| self.enabled.get(*key).copied().unwrap_or(true))
             .min_by_key(|key| self.ranks.get(*key).copied().unwrap_or(u8::MAX))
             .map(str::to_string)
@@ -453,8 +297,7 @@ impl MediaClassificationSettings {
     pub fn name_choice<'a>(&self, target: &str, keys: impl IntoIterator<Item = &'a str>) -> Option<String> {
         self.ranked_choice(keys.into_iter().filter(|key| {
             self.types.get(*key).is_some_and(|kind| kind == target)
-                && (*key != "album_name_override" || self.sharing_enabled)
-        }), None)
+        }))
     }
 }
 
@@ -482,7 +325,6 @@ pub const PORTABLE_CONFIG_PATHS: &[&str] = &[
     "aisplined.enabled",
     "aisplined.minimum_short_side",
     "aisplined.allow_below_minimum_override",
-    "media_classification",
 ];
 
 pub const PORTABLE_INTERFACE_PATHS: &[&str] = &[
@@ -882,12 +724,6 @@ pub fn import_spl(text: &str) -> Result<ImportedPortableSettings, String> {
     let _: PortableInterface = toml::Value::Table(portable.interface.clone())
         .try_into()
         .map_err(|error| format!("Unable to validate portable interface settings: {error}"))?;
-    if let Some(value) = value_at_path(&portable.config, "media_classification") {
-        let settings: MediaClassificationSettings = value.clone().try_into().map_err(|error| {
-            format!("Unable to validate portable Media Classification: {error}")
-        })?;
-        settings.validate_portable()?;
-    }
     Ok(ImportedPortableSettings {
         config: portable.config,
         interface: portable.interface,
@@ -989,13 +825,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn contract_has_exact_rev5_surface() {
+    fn contract_has_only_local_conditions() {
         let settings = MediaClassificationSettings::default();
         assert_eq!(settings.version, 2);
-        assert_eq!(settings.enabled.len(), 28);
-        assert_eq!(settings.banners.len(), 6);
+        assert_eq!(settings.enabled.len(), 24);
+        assert_eq!(settings.banners.len(), 5);
         assert_eq!(settings.disabled.len(), 4);
-        assert_eq!(settings.ranks["album_name_error"], 7);
+        assert_eq!(settings.ranks["album_name_error"], 6);
         assert_eq!(settings.types["album_name_comp_pending"], "COMP");
         assert_eq!(settings.ranks["comp_complete"], 4);
         assert!(!settings.ranks.contains_key("comp_override"));
@@ -1006,20 +842,17 @@ mod tests {
     }
 
     #[test]
-    fn migration_replaces_old_rules_and_keeps_banner_and_sharing() {
+    fn migration_replaces_old_rules_and_keeps_banner_locally() {
         let baseline = MediaClassificationSettings::default();
         let mut legacy = baseline.clone();
         legacy.version = 1;
-        legacy.sharing_enabled = true;
         legacy.ranks.insert("album_name_error".into(), 1);
-        legacy.colors.insert("dot_override".into(), vec!["#123ABC".into()]);
         legacy.colors.insert("artist_default".into(), vec!["#123ABC".into()]);
         legacy.banners.get_mut("compiled").unwrap().name = "CUSTOM".into();
         let migrated = legacy.normalized();
         assert_eq!(migrated.ranks, baseline.ranks);
         assert_eq!(migrated.colors, baseline.colors);
         assert_eq!(migrated.banners["compiled"].name, "CUSTOM");
-        assert!(migrated.sharing_enabled);
         assert_eq!(migrated.normalized(), migrated);
     }
 
@@ -1027,18 +860,16 @@ mod tests {
     fn comp_rank_change_changes_selection_without_code_change() {
         let mut settings = MediaClassificationSettings::default();
         let applicable = ["comp_complete", "comp_error"];
-        assert_eq!(settings.ranked_choice(applicable, Some("comp_override")).as_deref(), Some("comp_error"));
+        assert_eq!(settings.ranked_choice(applicable).as_deref(), Some("comp_error"));
         settings.move_rank("comp_complete", 3).unwrap();
-        assert_eq!(settings.ranked_choice(applicable, Some("comp_override")).as_deref(), Some("comp_complete"));
+        assert_eq!(settings.ranked_choice(applicable).as_deref(), Some("comp_complete"));
     }
 
     #[test]
-    fn key_indicator_uses_type_rank_and_sharing() {
+    fn key_indicator_uses_type_rank_locally() {
         let mut settings = MediaClassificationSettings::default();
-        let applicable = ["album_name_missing_art", "album_name_override"];
+        let applicable = ["album_name_missing_art"];
         assert_eq!(settings.name_choice("ALBUM", applicable).as_deref(), Some("album_name_missing_art"));
-        settings.sharing_enabled = true;
-        assert_eq!(settings.name_choice("ALBUM", applicable).as_deref(), Some("album_name_override"));
         settings.types.insert("album_name_missing_art".into(), "COMP".into());
         assert_eq!(settings.name_choice("COMP", applicable).as_deref(), Some("album_name_missing_art"));
         settings.types.insert("album_name_missing_art".into(), "OPTION".into());
@@ -1077,6 +908,7 @@ mod tests {
         assert!(!text.contains("private/samples"));
         assert!(!text.contains("private/logs"));
         assert!(!text.contains("configuration_path"));
+        assert!(!text.contains("media_classification"));
         let imported = import_spl(&text).unwrap();
         let merged = apply_import(&config, &imported).unwrap();
         assert_eq!(
@@ -1121,14 +953,14 @@ mod tests {
     }
 
     #[test]
-    fn portable_spl_rejects_unknown_classification_keys() {
+    fn portable_spl_rejects_local_classification_keys() {
         let text = format!(
             "{SPL_HEADER}\nconfig_version = 5\n[config.media_classification]\nversion = 2\n[config.media_classification.colors]\ninjected = ['#123456']\n"
         );
         assert!(
             import_spl(&text)
                 .unwrap_err()
-                .contains("unknown colors key")
+                .contains("local-only field: media_classification")
         );
     }
 

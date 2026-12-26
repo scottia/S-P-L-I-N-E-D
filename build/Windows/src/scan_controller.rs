@@ -112,10 +112,7 @@ struct TargetRunRequest<'a> {
 fn same_catalog_config(left: &Config, right: &Config) -> bool {
     left.library == right.library
         && left.scan.cache_dir == right.scan.cache_dir
-        && left.scan.sqlite_shared == right.scan.sqlite_shared
-        && left.scan.windows_client_lock == right.scan.windows_client_lock
         && left.scan.artist_separator_regex == right.scan.artist_separator_regex
-        && left.scan.postgres_coordination == right.scan.postgres_coordination
         && left.output.file_name == right.output.file_name
 }
 

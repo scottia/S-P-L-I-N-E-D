@@ -8,7 +8,7 @@ from typing import Any, Mapping
 
 from psycopg.types.json import Jsonb
 
-from webgui.database import Database
+from webgui.workspace_database import Database
 
 
 SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60

@@ -1,4 +1,4 @@
-"""Shared presentation cache. The existing native catalogs own Artist identity."""
+"""Local WebGUI presentation cache."""
 
 from contextlib import contextmanager
 from copy import deepcopy
@@ -184,7 +184,7 @@ class Store:
         self.storage = storage
         self.artist = artist.strip()
         self.identity = artist_art_name_key(artist)
-        self.path = storage.path("default_thumb_cache") / f"artist-{self.identity}-overview.json"
+        self.path = storage.path("cache") / "webgui/artist-overview" / f"artist-{self.identity}-overview.json"
 
     def read(self):
         try:
@@ -250,7 +250,7 @@ class Store:
     def _write(self, profile):
         data = json.dumps(profile, ensure_ascii=False, separators=(",", ":")).encode()
         if len(data) > MAX_BYTES:
-            raise ValueError("Artist Overview exceeds the shared cache limit")
+            raise ValueError("Artist Overview exceeds the cache limit")
         fd, name = tempfile.mkstemp(prefix=f".{self.path.stem}-", suffix=".tmp", dir=self.path.parent)
         try:
             with os.fdopen(fd, "wb") as output:

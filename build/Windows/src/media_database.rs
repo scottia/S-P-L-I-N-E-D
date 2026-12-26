@@ -18,10 +18,6 @@ use crate::embedded_artwork::{
 use crate::history::{AlbumHistoryState, album_history_status, load_completion_history, unix_now};
 use crate::index_batch_policy::{AdaptiveBatchController, checkpoint_payload_bytes};
 use crate::inspect::inspect_image;
-use crate::override_coordination::{
-    canonical_track_identity, ensure_sqlite_schema, queue_historical_windows_comp_track_write,
-    queue_windows_album_write, queue_windows_comp_track_write, relative_path,
-};
 use crate::scan::{
     AlbumDirectory, inventory_album_directories, walk_album_directories,
     walk_album_directories_prioritized,
@@ -52,26 +48,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::UnicodeNormalization;
 
-#[cfg(windows)]
-use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_ASSIGNED, ERROR_DEVICE_ALREADY_REMEMBERED, ERROR_SUCCESS,
-};
-#[cfg(windows)]
-use windows_sys::Win32::NetworkManagement::WNet::{
-    CONNECT_TEMPORARY, NETRESOURCEW, RESOURCETYPE_DISK, WNetAddConnection2W,
-    WNetCancelConnection2W, WNetGetConnectionW,
-};
 
-pub const DB_NAME: &str = "splined.db";
-pub const SCHEMA_VERSION: i64 = 3;
-const LEGACY_SCHEMA_VERSION: i64 = 2;
+pub const DB_NAME: &str = "workspace-v4.sqlite";
+pub const SCHEMA_VERSION: i64 = 4;
 const INVENTORY_KEY: &str = "splined-media-library";
 const TRACK_INVENTORY_PREFIX: &str = "tracks-v1:";
 const TRACK_CREDIT_INDEX_VERSION: i64 = 3;
 const CATALOG_INDEX_CANCELLED: &str = "Catalog index refresh cancelled by the operator.";
 const INDEX_DATABASE_WRITERS: usize = 1;
 const INDEX_REMOTE_PROVIDER_REQUESTS: usize = 0;
-const SCHEMA: &str = include_str!("../../../schema/media.sql");
+const SCHEMA: &str = include_str!("../defaults/catalog.sql");
 const SQL_TRACE_PATH_ENV: &str = "SPLINED_SQL_TRACE_PATH";
 static SQL_TRACE_CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -175,32 +161,6 @@ fn publication_test_interrupted() -> bool {
 fn publication_test_interrupted() -> bool {
     false
 }
-pub(crate) fn claim_shared_database(path: &Path) -> Result<fs::File, String> {
-    let lock_path = path.with_file_name(format!(
-        "{}.client-lock",
-        path.file_name().unwrap_or_default().to_string_lossy()
-    ));
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
-        .map_err(|error| {
-            format!(
-                "Cannot open shared database lock {}: {error}",
-                lock_path.display()
-            )
-        })?;
-    file.try_lock().map_err(|error| {
-        format!(
-            "The shared SPLINED database is in use by another client ({}): {error}",
-            path.display()
-        )
-    })?;
-    Ok(file)
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MediaSnapshot {
     pub schema_version: i64,
@@ -276,6 +236,7 @@ pub struct IndexedArtistCatalogProjection {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ArtistCatalogInventory {
+    pub(crate) directory: Option<std::sync::Arc<crate::navidrome_library::Directory>>,
     pub(crate) overrides: HashMap<String, String>,
     owners: BTreeMap<String, ArtistOwnerLabel>,
     tracks: Vec<ArtistTrackInput>,
@@ -589,8 +550,6 @@ pub fn indexed_artist_appearances(
     let db_path = database_path(&config.scan.cache_dir);
     let database_access = DatabasePathAccess::new(
         &db_path,
-        config.scan.sqlite_shared,
-        config.scan.windows_client_lock,
     )?;
     if !database_access.path().is_file() {
         return Ok(IndexedArtistAppearances::default());
@@ -739,6 +698,7 @@ fn read_artist_catalog_inventory(snapshot: &Connection) -> Result<ArtistCatalogI
         .collect::<Result<Vec<_>, _>>()
         .map_err(db_error("read indexed Artist catalog"))?;
     Ok(ArtistCatalogInventory {
+        directory: None,
         overrides: read_album_category_overrides(snapshot)?,
         owners,
         tracks,
@@ -746,6 +706,9 @@ fn read_artist_catalog_inventory(snapshot: &Connection) -> Result<ArtistCatalogI
 }
 
 impl ArtistCatalogInventory {
+    pub(crate) fn connected(directory: std::sync::Arc<crate::navidrome_library::Directory>) -> Self {
+        Self { directory: Some(directory), ..Default::default() }
+    }
     pub(crate) fn project(
         mut self,
         artist_separator_regex: &str,
@@ -920,8 +883,6 @@ pub fn find_media_index_changes(config: &Config) -> Result<MediaIndexChanges, St
     let db_path = database_path(&config.scan.cache_dir);
     let database_access = DatabasePathAccess::new(
         &db_path,
-        config.scan.sqlite_shared,
-        config.scan.windows_client_lock,
     )?;
     if !database_access.path().is_file() {
         return Ok(empty_media_index_changes());
@@ -1041,6 +1002,9 @@ fn collect_track_membership_changes(
 /// Probe Album paths plus track path/size/mtime manifests without opening
 /// tags.  The result is persisted for subsequent nonblocking UI reads.
 pub fn detect_media_index_changes(config: &Config) -> Result<MediaIndexChanges, String> {
+    if crate::navidrome_library::connected(config).map_err(|e| e.to_string())?.is_some() {
+        return find_media_index_changes(config);
+    }
     let local_root = config.library.music_library.trim();
     if local_root.is_empty() {
         return Ok(empty_media_index_changes());
@@ -1048,13 +1012,11 @@ pub fn detect_media_index_changes(config: &Config) -> Result<MediaIndexChanges, 
     let db_path = database_path(&config.scan.cache_dir);
     let database_access = DatabasePathAccess::new(
         &db_path,
-        config.scan.sqlite_shared,
-        config.scan.windows_client_lock,
     )?;
     if !database_access.path().exists() {
         return Ok(empty_media_index_changes());
     }
-    let mut connection = open_database(database_access.path(), config.scan.sqlite_shared)?;
+    let mut connection = open_database(database_access.path())?;
     let (catalog_state, cached_summary) = connection
         .query_row(
             "SELECT catalog_state,change_summary_json FROM catalog_index_state WHERE singleton=1",
@@ -1084,20 +1046,7 @@ pub fn detect_media_index_changes(config: &Config) -> Result<MediaIndexChanges, 
         .get("artist_separator_regex")
         .and_then(Value::as_str)
         .unwrap_or(&config.scan.artist_separator_regex);
-    let ignored = if config.scan.sqlite_shared {
-        signature
-            .get("ignored_subs")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "The shared inventory has no ignored-folder policy.".to_string())?
-            .iter()
-            .map(|value| value.as_str().map(str::to_string))
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| {
-                "The shared inventory has an invalid ignored-folder policy.".to_string()
-            })?
-    } else {
-        config.library.ignored_subs.clone()
-    };
+    let ignored = config.library.ignored_subs.clone();
     connection
         .execute_batch(
             "DROP TABLE IF EXISTS temp.catalog_probe_paths;
@@ -1511,7 +1460,6 @@ pub struct CompilationArtworkApplication<'a> {
     pub outcome: &'a str,
     pub total_tracks: usize,
     pub completed_tracks: usize,
-    pub publish_coordination: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1815,288 +1763,12 @@ pub struct DatabaseResetResult {
     pub removed_tracks: i64,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DatabaseSchemaUpgradeCounts {
-    pub artists: i64,
-    pub albums: i64,
-    pub tracks: i64,
-    pub history: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DatabaseSchemaUpgradePlan {
-    pub database_path: PathBuf,
-    pub backup_directory: PathBuf,
-    pub from_version: i64,
-    pub to_version: i64,
-    pub database_size_bytes: u64,
-    pub preserved: DatabaseSchemaUpgradeCounts,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DatabaseSchemaUpgradeReport {
-    pub database_path: PathBuf,
-    pub backup_path: PathBuf,
-    pub from_version: i64,
-    pub to_version: i64,
-    pub preserved: DatabaseSchemaUpgradeCounts,
-    pub catalog_state: String,
-    pub published_generation: String,
-}
-
-/// Inspect the configured SQLite catalog without changing it. A supported
-/// one-way migration is presented to the operator before the normal workspace
-/// is created; unsupported versions continue through the existing Setup/error
-/// path without being modified.
-pub fn pending_database_schema_upgrade(
-    config: &Config,
-) -> Result<Option<DatabaseSchemaUpgradePlan>, String> {
-    let db_path = database_path(&config.scan.cache_dir);
-    let database_access = DatabasePathAccess::new(
-        &db_path,
-        config.scan.sqlite_shared,
-        config.scan.windows_client_lock,
-    )?;
-    if !database_access.path().is_file() {
-        return Ok(None);
-    }
-    let (connection, current) = open_database_read_only(database_access.path())?;
-    if current == SCHEMA_VERSION || current == 0 {
-        return Ok(None);
-    }
-    if current != LEGACY_SCHEMA_VERSION {
-        return Err(incompatible_schema(current));
-    }
-    let preserved = schema_upgrade_counts(&connection)?;
-    let database_size_bytes = fs::metadata(database_access.path())
-        .map_err(|error| {
-            format!(
-                "Unable to inspect SPLINED database {}: {error}",
-                database_access.path().display()
-            )
-        })?
-        .len();
-    let backup_directory = config.storage().map(|storage| storage.path("schema_upgrades")).unwrap_or_else(|| db_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("schema-upgrade-backups"));
-    Ok(Some(DatabaseSchemaUpgradePlan {
-        database_path: db_path,
-        backup_directory,
-        from_version: current,
-        to_version: SCHEMA_VERSION,
-        database_size_bytes,
-        preserved,
-    }))
-}
-
-/// Create a verified pre-upgrade snapshot, acquire an exclusive SQLite write
-/// transaction, apply the additive schema, validate preserved records, and
-/// publish the legacy catalog marker. This function touches only the configured
-/// SQLite file; it has no PostgreSQL connection or coordination side effect.
-pub fn upgrade_database_schema(config: &Config) -> Result<DatabaseSchemaUpgradeReport, String> {
-    let configured_path = database_path(&config.scan.cache_dir);
-    let database_access = DatabasePathAccess::new(
-        &configured_path,
-        config.scan.sqlite_shared,
-        config.scan.windows_client_lock,
-    )?;
-    if !database_access.path().is_file() {
-        return Err(format!(
-            "The configured SPLINED database does not exist: {}",
-            configured_path.display()
-        ));
-    }
-    let mut connection = Connection::open(database_access.path()).map_err(|error| {
-        format!(
-            "Unable to open SPLINED database {} for schema upgrade: {error}",
-            database_access.path().display()
-        )
-    })?;
-    connection
-        .busy_timeout(Duration::from_secs(30))
-        .map_err(db_error("configure schema-upgrade timeout"))?;
-    let from_version: i64 = connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(db_error("read pre-upgrade SQLite schema version"))?;
-    if from_version == SCHEMA_VERSION {
-        return Err(format!(
-            "SPLINED database schema v{SCHEMA_VERSION} is already current; no conversion was performed."
-        ));
-    }
-    if from_version != LEGACY_SCHEMA_VERSION {
-        return Err(incompatible_schema(from_version));
-    }
-    let preserved = schema_upgrade_counts(&connection)?;
-    let backup_directory = config.storage().map(|storage| storage.path("schema_upgrades")).unwrap_or_else(|| configured_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("schema-upgrade-backups"));
-    fs::create_dir_all(&backup_directory).map_err(|error| {
-        format!(
-            "Unable to create schema-upgrade backup directory {}: {error}",
-            backup_directory.display()
-        )
-    })?;
-    let timestamp = unix_now().max(0.0).round() as u64;
-    let backup_path = backup_directory.join(format!(
-        "splined-v{from_version}-before-v{}-{timestamp}-{}.sqlite",
-        SCHEMA_VERSION,
-        std::process::id()
-    ));
-    create_schema_upgrade_backup(&connection, &backup_path, from_version, preserved)?;
-
-    connection
-        .pragma_update(None, "foreign_keys", "ON")
-        .map_err(db_error("enable schema-upgrade foreign keys"))?;
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Exclusive)
-        .map_err(db_error("lock SQLite for schema upgrade"))?;
-    let locked_version: i64 = transaction
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(db_error("verify locked SQLite schema version"))?;
-    if locked_version != from_version {
-        return Err(format!(
-            "SPLINED database schema changed from v{from_version} to v{locked_version} before conversion; the verified backup was kept and the database was not modified."
-        ));
-    }
-    transaction
-        .execute_batch(SCHEMA)
-        .map_err(db_error("apply additive SQLite schema upgrade"))?;
-    initialize_catalog_coordinator(&transaction)?;
-    transaction
-        .pragma_update(None, "user_version", SCHEMA_VERSION)
-        .map_err(db_error("advance SQLite schema version"))?;
-    let after = schema_upgrade_counts(&transaction)?;
-    if after != preserved {
-        return Err(format!(
-            "SQLite schema validation found changed catalog records (before={preserved:?}, after={after:?}); the conversion was rolled back and the verified backup was kept."
-        ));
-    }
-    transaction
-        .commit()
-        .map_err(db_error("commit SQLite schema upgrade"))?;
-
-    let quick_check: String = connection
-        .query_row("PRAGMA quick_check", [], |row| row.get(0))
-        .map_err(db_error("validate upgraded SQLite database"))?;
-    if !quick_check.eq_ignore_ascii_case("ok") {
-        return Err(format!(
-            "The upgraded SQLite database failed quick_check: {quick_check}. Restore {} before using an older build.",
-            backup_path.display()
-        ));
-    }
-    let to_version: i64 = connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(db_error("verify upgraded SQLite schema version"))?;
-    if to_version != SCHEMA_VERSION {
-        return Err(format!(
-            "SQLite conversion finished at schema v{to_version}, expected v{SCHEMA_VERSION}."
-        ));
-    }
-    let (catalog_state, published_generation) = connection
-        .query_row(
-            "SELECT catalog_state,active_generation_id FROM catalog_index_state WHERE singleton=1",
-            [],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )
-        .map_err(db_error("validate Catalog Index Coordinator migration"))?;
-    if preserved.albums > 0
-        && (catalog_state != "ready" || published_generation != "legacy-pre-coordinator")
-    {
-        return Err(format!(
-            "The catalog records were preserved, but coordinator publication validation failed (state={catalog_state}, generation={published_generation}). The pre-upgrade backup is {}.",
-            backup_path.display()
-        ));
-    }
-    Ok(DatabaseSchemaUpgradeReport {
-        database_path: configured_path,
-        backup_path,
-        from_version,
-        to_version,
-        preserved,
-        catalog_state,
-        published_generation,
-    })
-}
-
-fn schema_upgrade_counts(connection: &Connection) -> Result<DatabaseSchemaUpgradeCounts, String> {
-    let count = |table: &str| {
-        connection
-            .query_row(&format!("SELECT count(*) FROM \"{table}\""), [], |row| {
-                row.get::<_, i64>(0)
-            })
-            .map_err(db_error("count records for schema upgrade"))
-    };
-    Ok(DatabaseSchemaUpgradeCounts {
-        artists: count("artists")?,
-        albums: count("albums")?,
-        tracks: count("tracks")?,
-        history: count("cache_history")?,
-    })
-}
-
-fn create_schema_upgrade_backup(
-    source: &Connection,
-    backup_path: &Path,
-    expected_version: i64,
-    expected_counts: DatabaseSchemaUpgradeCounts,
-) -> Result<(), String> {
-    let result = (|| {
-        source
-            .backup(MAIN_DB, backup_path, None::<fn(rusqlite::backup::Progress)>)
-            .map_err(|error| format!("Unable to create pre-upgrade SQLite backup: {error}"))?;
-        let destination =
-            Connection::open_with_flags(backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(
-                |error| {
-                    format!(
-                        "Unable to reopen pre-upgrade SQLite backup {}: {error}",
-                        backup_path.display()
-                    )
-                },
-            )?;
-        let quick_check: String = destination
-            .query_row("PRAGMA quick_check", [], |row| row.get(0))
-            .map_err(db_error("validate pre-upgrade SQLite backup"))?;
-        if !quick_check.eq_ignore_ascii_case("ok") {
-            return Err(format!(
-                "Pre-upgrade SQLite backup failed quick_check: {quick_check}"
-            ));
-        }
-        let version: i64 = destination
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .map_err(db_error("verify pre-upgrade SQLite backup version"))?;
-        if version != expected_version {
-            return Err(format!(
-                "Pre-upgrade backup schema is v{version}, expected v{expected_version}."
-            ));
-        }
-        let backup_counts = schema_upgrade_counts(&destination)?;
-        if backup_counts != expected_counts {
-            return Err(format!(
-                "Pre-upgrade backup record counts differ (source={expected_counts:?}, backup={backup_counts:?})."
-            ));
-        }
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(backup_path);
-    }
-    result
-}
-
-/// Empty only the accepted Windows application tables while retaining the
-/// SQLite schema, indexes, and user_version. New or reserved tables are never
-/// discovered and cleared implicitly; a future foreign-key dependency fails
-/// this transaction for review instead of broadening the destructive scope.
 pub fn reset_media_database(config: &Config) -> Result<DatabaseResetResult, String> {
     let db_path = database_path(&config.scan.cache_dir);
     let database_access = DatabasePathAccess::new(
         &db_path,
-        config.scan.sqlite_shared,
-        config.scan.windows_client_lock,
     )?;
-    let mut connection = open_database(database_access.path(), config.scan.sqlite_shared)?;
+    let mut connection = open_database(database_access.path())?;
     let removed_artists = connection
         .query_row("SELECT count(*) FROM artists", [], |row| row.get(0))
         .map_err(db_error("count Artists before database reset"))?;
@@ -2109,17 +1781,22 @@ pub fn reset_media_database(config: &Config) -> Result<DatabaseResetResult, Stri
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error("start database reset transaction"))?;
+    let active: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM embed_jobs WHERE state IN ('staged','queued','running','paused'))",
+        [], |row| row.get(0),
+    ).map_err(db_error("check pending embeds before database reset"))?;
+    if active {
+        return Err("Finish or remove pending embedding jobs before resetting the Windows database.".into());
+    }
+    transaction.execute_batch("DROP TABLE IF EXISTS navidrome_import")
+        .map_err(db_error("clear the Navidrome import marker"))?;
     for table in [
+        "embed_jobs",
         "catalog_generation_albums",
         "catalog_index_events",
         "catalog_change_manifest",
         "catalog_index_state",
         "catalog_generations",
-        "comp_track_report_swap_state",
-        "comp_track_write_outbox",
-        "comp_track_write_state",
-        "album_artwork_write_outbox",
-        "album_artwork_write_state",
         "artist_art_profiles",
         "recording_release_candidates",
         "recording_release_lookups",
@@ -2167,15 +1844,10 @@ pub fn reset_media_database(config: &Config) -> Result<DatabaseResetResult, Stri
 
 struct DatabasePathAccess {
     sqlite_path: PathBuf,
-    _shared_lock: Option<fs::File>,
-    #[cfg(windows)]
-    _temporary_mapping: Option<TemporaryDriveMapping>,
 }
 
-// Keep both the network mapping and the shared client lock alive until the
-// SQLite connection has actually closed. Some runtime cache methods return a
-// connection to their caller rather than doing all work in one stack frame.
-struct RuntimeConnection {
+// Keep the resolved catalog path with the connection for its entire lifetime.
+pub(crate) struct RuntimeConnection {
     connection: Connection,
     _database_access: DatabasePathAccess,
 }
@@ -2195,185 +1867,15 @@ impl DerefMut for RuntimeConnection {
 }
 
 impl DatabasePathAccess {
-    fn new(path: &Path, shared: bool, client_lock: bool) -> Result<Self, String> {
-        let shared_lock = (shared && client_lock)
-            .then(|| claim_shared_database(path))
-            .transpose()?;
-        #[cfg(windows)]
-        if shared {
-            // Preserve the active network provider (including NFS) by
-            // discovering any current drive connection for this UNC prefix.
-            // The configured path remains independent of its drive letter.
-            if let Some(sqlite_path) = existing_mapped_path(path) {
-                return Ok(Self {
-                    sqlite_path,
-                    _shared_lock: shared_lock,
-                    _temporary_mapping: None,
-                });
-            }
-            if let Some((remote_root, relative_path)) = split_unc_path(path) {
-                let mapping = TemporaryDriveMapping::connect(&remote_root)?;
-                return Ok(Self {
-                    sqlite_path: PathBuf::from(format!(
-                        "{}\\{}",
-                        mapping.local_name, relative_path
-                    )),
-                    _shared_lock: shared_lock,
-                    _temporary_mapping: Some(mapping),
-                });
-            }
-        }
-
+    fn new(path: &Path) -> Result<Self, String> {
         Ok(Self {
             sqlite_path: path.to_path_buf(),
-            _shared_lock: shared_lock,
-            #[cfg(windows)]
-            _temporary_mapping: None,
         })
     }
 
     fn path(&self) -> &Path {
         &self.sqlite_path
     }
-}
-
-#[cfg(windows)]
-struct TemporaryDriveMapping {
-    local_name: String,
-}
-
-#[cfg(windows)]
-impl TemporaryDriveMapping {
-    fn connect(remote_root: &str) -> Result<Self, String> {
-        let mut remote = wide_null(remote_root);
-        for letter in (b'D'..=b'Z').rev() {
-            let local_name = format!("{}:", char::from(letter));
-            if Path::new(&format!("{local_name}\\")).exists() {
-                continue;
-            }
-            let mut local = wide_null(&local_name);
-            let resource = NETRESOURCEW {
-                dwType: RESOURCETYPE_DISK,
-                lpLocalName: local.as_mut_ptr(),
-                lpRemoteName: remote.as_mut_ptr(),
-                ..Default::default()
-            };
-            // SAFETY: NETRESOURCEW points to live, NUL-terminated UTF-16
-            // buffers for the duration of this call. Null credentials reuse
-            // the caller's existing Windows SMB/Tailscale session.
-            let result = unsafe {
-                WNetAddConnection2W(
-                    &resource,
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    CONNECT_TEMPORARY,
-                )
-            };
-            if result == ERROR_SUCCESS {
-                return Ok(Self { local_name });
-            }
-            if result != ERROR_ALREADY_ASSIGNED && result != ERROR_DEVICE_ALREADY_REMEMBERED {
-                return Err(format!(
-                    "Unable to create temporary SQLite drive adapter for {remote_root}: {} (Windows error {result}).",
-                    std::io::Error::from_raw_os_error(result as i32)
-                ));
-            }
-        }
-        Err(format!(
-            "Unable to create temporary SQLite drive adapter for {remote_root}: no drive letter is available."
-        ))
-    }
-}
-
-#[cfg(windows)]
-impl Drop for TemporaryDriveMapping {
-    fn drop(&mut self) {
-        let local = wide_null(&self.local_name);
-        // SAFETY: `local` is a live, NUL-terminated UTF-16 buffer. SQLite
-        // connections are declared after the mapping guard and have already
-        // been dropped before this guard is released.
-        let _ = unsafe { WNetCancelConnection2W(local.as_ptr(), 0, 0) };
-    }
-}
-
-#[cfg(windows)]
-fn wide_null(value: &str) -> Vec<u16> {
-    value.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-#[cfg(windows)]
-fn existing_mapped_path(path: &Path) -> Option<PathBuf> {
-    let unc_path = normalized_network_unc(path)?;
-    for letter in (b'D'..=b'Z').rev() {
-        let local_name = format!("{}:", char::from(letter));
-        let local = wide_null(&local_name);
-        let mut remote = vec![0_u16; 32_768];
-        let mut remote_len = u32::try_from(remote.len()).ok()?;
-        // SAFETY: all pointers reference live UTF-16 buffers and
-        // `remote_len` describes the writable destination capacity.
-        let result =
-            unsafe { WNetGetConnectionW(local.as_ptr(), remote.as_mut_ptr(), &mut remote_len) };
-        if result != ERROR_SUCCESS {
-            continue;
-        }
-        let end = remote
-            .iter()
-            .position(|value| *value == 0)
-            .unwrap_or(remote.len());
-        let remote_name = String::from_utf16_lossy(&remote[..end]);
-        if let Some(mapped) = translate_unc_to_drive(&unc_path, &local_name, &remote_name) {
-            return Some(PathBuf::from(mapped));
-        }
-    }
-    None
-}
-
-#[cfg(windows)]
-fn translate_unc_to_drive(unc_path: &str, local_name: &str, remote_name: &str) -> Option<String> {
-    let unc = unc_path.replace('/', "\\");
-    let remote = remote_name.replace('/', "\\");
-    let remote = remote.trim_end_matches('\\');
-    let unc_folded = unc.to_lowercase();
-    let remote_folded = remote.to_lowercase();
-    let boundary = format!("{remote_folded}\\");
-    let relative = if unc_folded == remote_folded {
-        ""
-    } else if unc_folded.starts_with(&boundary) {
-        &unc[remote.len() + 1..]
-    } else {
-        return None;
-    };
-    if relative.is_empty() {
-        Some(format!("{local_name}\\"))
-    } else {
-        Some(format!("{local_name}\\{relative}"))
-    }
-}
-
-#[cfg(windows)]
-fn split_unc_path(path: &Path) -> Option<(String, String)> {
-    let normalized = normalized_network_unc(path)?;
-    let remainder = normalized.strip_prefix("\\\\")?;
-    let mut parts = remainder.split('\\').filter(|part| !part.is_empty());
-    let server = parts.next()?;
-    let share = parts.next()?;
-    let relative = parts.collect::<Vec<_>>().join("\\");
-    if relative.is_empty() {
-        return None;
-    }
-    Some((format!("\\\\{server}\\{share}"), relative))
-}
-
-#[cfg(windows)]
-fn normalized_network_unc(path: &Path) -> Option<String> {
-    let normalized = path.to_string_lossy().replace('/', "\\");
-    if let Some(relative) = normalized.strip_prefix("\\\\?\\UNC\\") {
-        return Some(format!("\\\\{relative}"));
-    }
-    if normalized.starts_with("\\\\?\\") || normalized.starts_with("\\\\.\\") {
-        return None;
-    }
-    normalized.starts_with("\\\\").then_some(normalized)
 }
 
 pub fn media_snapshot(config: &Config, refresh: bool) -> Result<MediaSnapshot, String> {
@@ -2418,7 +1920,6 @@ pub(crate) struct CatalogSnapshotSource {
     // file for both comparisons. The Windows VFS denies delete-sharing on
     // that handle, so replacement cannot redirect this connection.
     _access: DatabasePathAccess,
-    client_lock_path: Option<PathBuf>,
     behavior: TransactionBehavior,
     version: i64,
     generation: Option<CatalogGeneration>,
@@ -2426,7 +1927,18 @@ pub(crate) struct CatalogSnapshotSource {
 
 pub(crate) struct CatalogPublicationGuard<'a> {
     _transaction: Transaction<'a>,
-    _client_lock: Option<fs::File>,
+}
+
+// SQLite uses a rollback journal on mapped drives for every workspace connection.
+fn catalog_journal(path: &Path) -> &'static str {
+    if crate::safe_write::is_remote_path(path) { "delete" } else { "wal" }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn network_catalog_uses_a_rollback_journal_without_opening_the_share() {
+    let remote = Path::new(r"\\server\music\v4_common\_db\sqlite\workspace-v4.sqlite");
+    assert_eq!(catalog_journal(remote), "delete");
 }
 
 impl CatalogSnapshotSource {
@@ -2434,35 +1946,32 @@ impl CatalogSnapshotSource {
         use CatalogPublicationError::Unavailable;
 
         let db_path = database_path(&config.scan.cache_dir);
-        let shared = config.scan.sqlite_shared;
-        let mut access = DatabasePathAccess::new(&db_path, shared, config.scan.windows_client_lock)
+        let access = DatabasePathAccess::new(&db_path)
             .map_err(Unavailable)?;
-        let flags = if shared {
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-        } else {
-            OpenFlags::SQLITE_OPEN_READ_WRITE
+        let expected_journal = catalog_journal(access.path());
+        let read_only = || {
+            Unavailable(format!(
+                "Windows needs write access to refresh the SQLite catalog ({} journal).",
+                expected_journal.to_ascii_uppercase()
+            ))
         };
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
         let mut connection =
             Connection::open_with_flags(access.path(), flags).map_err(|error| {
-                if !shared
-                    && matches!(
+                if matches!(
                         error.sqlite_error_code(),
                         Some(ErrorCode::CannotOpen | ErrorCode::ReadOnly)
                     )
                 {
-                    Unavailable(
-                        "A writable SQLite connection is required to guard WAL publication.".into(),
-                    )
+                    read_only()
                 } else {
                     error.into()
                 }
             })?;
         connection.busy_timeout(Duration::ZERO)?;
-        if !shared {
+        {
             if connection.is_readonly(MAIN_DB)? {
-                return Err(Unavailable(
-                    "A read-only WAL connection cannot guard catalog publication.".into(),
-                ));
+                return Err(read_only());
             }
             // This connection reserves a transaction but never writes. Leave
             // WAL checkpointing to connections that already own that work.
@@ -2481,11 +1990,16 @@ impl CatalogSnapshotSource {
         }
         let journal: String =
             transaction.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
-        if journal != if shared { "delete" } else { "wal" } {
+        if journal != expected_journal {
             return Err(Unavailable(format!(
                 "Unexpected SQLite journal mode for publication: {journal}."
             )));
         }
+        let connected = crate::navidrome_library::connected(config)
+            .map_err(|error| Unavailable(error.to_string()))?;
+        let directory = connected.as_ref().map(|setup|
+            crate::navidrome_library::cached_directory(setup, &transaction)
+                .map_err(|error| Unavailable(error.to_string()))).transpose()?;
         let signature = read_signature(&transaction).map_err(Unavailable)?;
         let check_separator =
             crate::artist_separator::ArtistSeparator::warning(&config.scan.artist_separator_regex)
@@ -2495,6 +2009,7 @@ impl CatalogSnapshotSource {
         let Some(canonical_root) = signature
             .as_ref()
             .and_then(|value| value["library_root"].as_str())
+            .or_else(|| connected.as_ref().and_then(|setup| setup.music.to_str()))
         else {
             return Err(Unavailable(
                 "No established SQLite catalog is available for publication.".into(),
@@ -2504,24 +2019,18 @@ impl CatalogSnapshotSource {
         let mapper = PathMapper::new(canonical_root, library_root).map_err(Unavailable)?;
         let generation = publication_generation(&transaction)?;
         let snapshot =
-            load_pinned_snapshot(&transaction, &db_path, &mapper).map_err(Unavailable)?;
+            load_pinned_snapshot(&transaction, &db_path, &mapper, directory).map_err(Unavailable)?;
         transaction.rollback()?;
         if snapshot.albums.is_empty() {
             return Err(Unavailable(
                 "No established SQLite catalog is available for publication.".into(),
             ));
         }
-        let client_lock_path = access._shared_lock.take().map(|_| db_path);
         Ok((
             Self {
                 connection,
                 _access: access,
-                client_lock_path,
-                behavior: if shared {
-                    TransactionBehavior::Deferred
-                } else {
-                    TransactionBehavior::Immediate
-                },
+                behavior: if journal == "delete" { TransactionBehavior::Deferred } else { TransactionBehavior::Immediate },
                 version,
                 generation,
             },
@@ -2532,12 +2041,6 @@ impl CatalogSnapshotSource {
     pub(crate) fn guard(
         &self,
     ) -> Result<Option<CatalogPublicationGuard<'_>>, CatalogPublicationError> {
-        let client_lock = self
-            .client_lock_path
-            .as_deref()
-            .map(claim_shared_database)
-            .transpose()
-            .map_err(|_| CatalogPublicationError::Busy)?;
         let transaction = Transaction::new_unchecked(&self.connection, self.behavior)?;
         // In DELETE this SELECT pins a new read transaction and prevents a
         // writer from committing. In WAL verify that BEGIN IMMEDIATE really
@@ -2559,16 +2062,11 @@ impl CatalogSnapshotSource {
         }
         Ok(Some(CatalogPublicationGuard {
             _transaction: transaction,
-            _client_lock: client_lock,
         }))
     }
 }
 
-/// Load the configured catalog while completing first-run Setup. Setup is an
-/// explicit publication boundary: when a shared database has no usable
-/// inventory yet, this client may create its first index using shared SQLite
-/// settings. Normal startup still requires Refresh DB for that operation and
-/// therefore remains read-only for an established shared configuration.
+/// Create a fresh index during first-run Windows Setup.
 pub fn media_snapshot_for_setup(config: &Config) -> Result<MediaSnapshot, String> {
     media_snapshot_inner(config, false, false, true, None)
 }
@@ -2599,6 +2097,9 @@ fn media_snapshot_inner(
     publish_missing_shared_inventory: bool,
     progress: Option<&mut dyn FnMut(CatalogIndexStatus) -> bool>,
 ) -> Result<MediaSnapshot, String> {
+    if let Some(setup) = crate::navidrome_library::connected(config).map_err(|e|e.to_string())? {
+        return crate::navidrome_library::snapshot(config, &setup).map_err(|e|e.to_string());
+    }
     let separator_warning =
         crate::artist_separator::ArtistSeparator::warning(&config.scan.artist_separator_regex);
     if refresh && let Some(warning) = separator_warning {
@@ -2613,8 +2114,6 @@ fn media_snapshot_inner(
     let db_path = database_path(&config.scan.cache_dir);
     let database_access = DatabasePathAccess::new(
         &db_path,
-        config.scan.sqlite_shared,
-        config.scan.windows_client_lock,
     )?;
 
     // A normal Select Media startup is a projection of an already-published
@@ -2648,8 +2147,6 @@ fn media_snapshot_inner(
                 let mapper = PathMapper::new(canonical_root, local_root)?;
                 return load_snapshot(&connection, &db_path, &mapper);
             }
-        } else if current == LEGACY_SCHEMA_VERSION {
-            return Err(schema_upgrade_required(current));
         } else if current != 0 {
             return Err(incompatible_schema(current));
         }
@@ -2658,14 +2155,8 @@ fn media_snapshot_inner(
     if let Some(warning) = separator_warning {
         return Err(warning.to_string());
     }
-    if config.scan.sqlite_shared && !refresh && !publish_missing_shared_inventory {
-        return Err(
-            "The shared SPLINED database has no usable inventory. Use Refresh DB to build it from this client's library view."
-                .to_string(),
-        );
-    }
 
-    let mut connection = open_database(database_access.path(), config.scan.sqlite_shared)?;
+    let mut connection = open_database(database_access.path())?;
     let saved_signature = read_signature(&connection)?;
     let canonical_root = saved_signature
         .as_ref()
@@ -2675,33 +2166,6 @@ fn media_snapshot_inner(
         .to_string();
     validate_signature(config, saved_signature.as_ref())?;
     let mapper = PathMapper::new(canonical_root, local_root)?;
-
-    // The first Windows publisher defines the shared folder policy and
-    // canonical path namespace. Later clients map their local library root
-    // onto that namespace and must preserve the published policy.
-    let mut shared_refresh_config = config.clone();
-    if config.scan.sqlite_shared
-        && let Some(signature) = saved_signature.as_ref()
-    {
-        shared_refresh_config.library.ignored_subs = signature
-            .get("ignored_subs")
-            .and_then(Value::as_array)
-            .ok_or_else(|| {
-                "The shared inventory is missing its ignored-folder policy.".to_string()
-            })?
-            .iter()
-            .map(|value| value.as_str().map(str::to_string))
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| {
-                "The shared inventory has an invalid ignored-folder policy.".to_string()
-            })?;
-        shared_refresh_config.output.file_name = signature
-            .get("cover_name")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| "The shared inventory is missing its cover-name policy.".to_string())?
-            .to_string();
-    }
 
     let usable = saved_signature.is_some()
         && connection
@@ -2713,7 +2177,7 @@ fn media_snapshot_inner(
     if refresh || !usable {
         rebuild_index(
             &mut connection,
-            &shared_refresh_config,
+            config,
             &mapper,
             if incremental {
                 "incremental-refresh"
@@ -2778,8 +2242,6 @@ pub fn clear_album_bypass_from_runtime(
     let db_path = database_path(&config.scan.cache_dir);
     let database_access = DatabasePathAccess::new(
         &db_path,
-        config.scan.sqlite_shared,
-        config.scan.windows_client_lock,
     )?;
     if !database_access.path().exists() {
         return Err(format!(
@@ -2787,7 +2249,7 @@ pub fn clear_album_bypass_from_runtime(
             db_path.display()
         ));
     }
-    let mut connection = open_database(database_access.path(), config.scan.sqlite_shared)?;
+    let mut connection = open_database(database_access.path())?;
     let Some(signature) = read_signature(&connection)? else {
         return Err("SPLINED database has no published media inventory.".to_string());
     };
@@ -2840,142 +2302,7 @@ pub fn clear_album_bypass_from_runtime(
     Ok(true)
 }
 
-/// Persist only the selected Album's artwork path and artwork inventory after
-/// a newer opposing-client write. Processing status, bypass authority,
-/// completion history, timeout, selected source, tracks, and ownership are not
-/// changed. COMP/fallback Albums are deliberately ignored because their
-/// artwork authority remains track-scoped.
-pub fn persist_opposing_album_artwork(
-    config: &Config,
-    album_key: &str,
-    local_album_path: &Path,
-    material: Option<&RuntimeArtworkMaterial>,
-) -> Result<bool, String> {
-    if album_key.trim().is_empty() {
-        return Err("Opposing Album artwork refresh requires an Album key.".to_string());
-    }
-    let (mut connection, mapper) = runtime_connection_and_mapper(config)?;
-    let canonical_album = mapper.to_canonical(&local_album_path.to_string_lossy())?;
-    let Some((stored_path, album_mbid, prior_cover, prior_update)) = connection
-        .query_row(
-            "SELECT path, COALESCE(musicbrainz_albumid,''), cover_path, updated_at \
-             FROM albums WHERE album_key=? COLLATE NOCASE",
-            [album_key],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
-                      row.get::<_, Option<String>>(2)?, row.get::<_, Option<String>>(3)?)),
-        )
-        .optional()
-        .map_err(db_error("read opposing Album artwork identity"))?
-    else {
-        return Ok(false);
-    };
-    if !stored_path.eq_ignore_ascii_case(&canonical_album) {
-        return Err(format!(
-            "Opposing Album artwork path does not match indexed Album identity: {canonical_album}"
-        ));
-    }
-    if album_mbid.trim().is_empty() {
-        return Ok(false);
-    }
-
-    let album = inventory_album_directories(local_album_path, &[])?
-        .albums
-        .into_iter()
-        .find(|album| album.path == local_album_path)
-        .ok_or_else(|| {
-            format!(
-                "Unable to inventory opposing Album artwork in {}",
-                local_album_path.display()
-            )
-        })?;
-    let mut cover = inspect_cover(&album, &config.output.file_name, &mapper, false)?;
-    match material {
-        Some(material) => {
-            if material.path.is_symlink() {
-                return Err("Opposing Album artwork cannot be a symbolic link.".to_string());
-            }
-            let verified_album = fs::canonicalize(local_album_path)
-                .map_err(|error| format!("Unable to verify opposing Album directory: {error}"))?;
-            let verified_material = fs::canonicalize(&material.path)
-                .map_err(|error| format!("Unable to verify opposing Album artwork: {error}"))?;
-            if verified_material.parent() != Some(verified_album.as_path()) {
-                return Err("Opposing Album artwork is outside the selected Album.".to_string());
-            }
-            let inspected = inspect_image(&verified_material)?;
-            if inspected.width != material.width || inspected.height != material.height {
-                return Err(
-                    "Opposing Album artwork dimensions changed before persistence.".to_string(),
-                );
-            }
-            cover.found = true;
-            cover.path = mapper.to_canonical(&material.path.to_string_lossy())?;
-            cover.name = verified_material
-                .file_name()
-                .and_then(|value| value.to_str())
-                .unwrap_or_default()
-                .to_string();
-            cover.format = material.format.clone();
-            cover.width = Some(material.width);
-            cover.height = Some(material.height);
-        }
-        None => {
-            cover.found = false;
-            cover.path.clear();
-            cover.name.clear();
-            cover.format.clear();
-            cover.width = None;
-            cover.height = None;
-        }
-    }
-
-    let transaction = connection
-        .transaction()
-        .map_err(db_error("begin opposing Album artwork transaction"))?;
-    let now = sqlite_now(&transaction)?;
-    let changed = transaction
-        .execute(
-            "UPDATE albums SET cover_found=?, cover_path=NULLIF(?,''), cover_name=NULLIF(?,''), \
-             cover_format=NULLIF(?,''), cover_width=?, cover_height=?, artwork_jpeg=?, artwork_png=?, \
-             artwork_webp=?, artwork_other=?, root_files=?, cover_files=?, cover_names_json=?, \
-             local_art_json=?, other_filenames_json=?, webp_found=?, webp_size_mb=?, \
-             webp_resolution=NULLIF(?,''), webp_conversion=?, updated_at=? \
-             WHERE album_key=? COLLATE NOCASE AND lower(path)=lower(?) \
-             AND COALESCE(musicbrainz_albumid,'')=? AND cover_path IS ? AND updated_at IS ?",
-            params![
-                i64::from(cover.found),
-                cover.path,
-                cover.name,
-                cover.format,
-                cover.width,
-                cover.height,
-                cover.jpeg,
-                cover.png,
-                cover.webp,
-                cover.other,
-                cover.root_files,
-                cover.cover_files,
-                serde_json::to_string(&cover.cover_names).unwrap_or_else(|_| "[]".to_string()),
-                serde_json::to_string(&cover.local_art).unwrap_or_else(|_| "[]".to_string()),
-                serde_json::to_string(&cover.other_filenames).unwrap_or_else(|_| "[]".to_string()),
-                i64::from(cover.webp > 0),
-                cover.webp_size_mb,
-                cover.webp_resolution,
-                i64::from(cover.webp_conversion),
-                now,
-                album_key,
-                canonical_album,
-                album_mbid,
-                prior_cover,
-                prior_update,
-            ],
-        )
-        .map_err(db_error("persist opposing Album artwork"))?;
-    transaction
-        .commit()
-        .map_err(db_error("commit opposing Album artwork transaction"))?;
-    Ok(changed == 1)
-}
-
+/// Record the local album result after processing.
 fn record_album_outcome_inner(
     config: &Config,
     local_album_path: &Path,
@@ -2993,8 +2320,6 @@ fn record_album_outcome_inner(
     let db_path = database_path(&config.scan.cache_dir);
     let database_access = DatabasePathAccess::new(
         &db_path,
-        config.scan.sqlite_shared,
-        config.scan.windows_client_lock,
     )?;
     if !database_access.path().exists() {
         return Err(format!(
@@ -3002,7 +2327,7 @@ fn record_album_outcome_inner(
             db_path.display()
         ));
     }
-    let mut connection = open_database(database_access.path(), config.scan.sqlite_shared)?;
+    let mut connection = open_database(database_access.path())?;
     let Some(signature) = read_signature(&connection)? else {
         return Err("SPLINED database has no published media inventory.".to_string());
     };
@@ -3231,23 +2556,6 @@ fn record_album_outcome_inner(
             params![canonical_album, album_key, outcome, json!({"source": selected_source}).to_string(), env!("CARGO_PKG_VERSION"), now],
         )
         .map_err(db_error("write Album audit"))?;
-    if outcome.eq_ignore_ascii_case("installed") {
-        let operation =
-            if selected_source.is_some_and(|source| source.eq_ignore_ascii_case("embed-queue")) {
-                "embed-album"
-            } else {
-                "write-cover"
-            };
-        queue_windows_album_write(
-            &transaction,
-            &album_key,
-            indexed_album_mbid.as_deref().unwrap_or_default(),
-            canonical_root,
-            &canonical_album,
-            operation,
-            &now,
-        )?;
-    }
     let audit_ms = elapsed_ms(audit_started);
     let commit_started = Instant::now();
     transaction
@@ -3517,14 +2825,23 @@ fn canonical_runtime_path(
     mapper.to_canonical(&local_material_path.to_string_lossy())
 }
 
-fn runtime_connection_and_mapper(
+pub(crate) fn workspace_mapper(connection: &Connection, config: &Config) -> Result<PathMapper, String> {
+    let signature = read_signature(connection)?;
+    validate_signature(config, signature.as_ref())?;
+    let canonical_root = signature
+        .as_ref()
+        .and_then(|value| value.get("library_root"))
+        .and_then(Value::as_str)
+        .unwrap_or(config.library.music_library.as_str());
+    PathMapper::new(canonical_root, &config.library.music_library)
+}
+
+pub(crate) fn runtime_connection_and_mapper(
     config: &Config,
 ) -> Result<(RuntimeConnection, PathMapper), String> {
     let db_path = database_path(&config.scan.cache_dir);
     let database_access = DatabasePathAccess::new(
         &db_path,
-        config.scan.sqlite_shared,
-        config.scan.windows_client_lock,
     )?;
     if !database_access.path().exists() {
         return Err(format!(
@@ -3532,15 +2849,8 @@ fn runtime_connection_and_mapper(
             db_path.display()
         ));
     }
-    let connection = open_database(database_access.path(), config.scan.sqlite_shared)?;
-    let signature = read_signature(&connection)?;
-    validate_signature(config, signature.as_ref())?;
-    let canonical_root = signature
-        .as_ref()
-        .and_then(|value| value.get("library_root"))
-        .and_then(Value::as_str)
-        .unwrap_or(config.library.music_library.as_str());
-    let mapper = PathMapper::new(canonical_root, &config.library.music_library)?;
+    let connection = open_database(database_access.path())?;
+    let mapper = workspace_mapper(&connection, config)?;
     Ok((
         RuntimeConnection {
             connection,
@@ -4349,7 +3659,7 @@ pub fn persist_track_musicbrainz_identity(
             .map_err(db_error("locate Album for validated track identity"))?
             .ok_or_else(|| {
                 format!(
-                    "The validated track Album is not present in splined.db: {}",
+                    "The validated track Album is not present in workspace-v4.sqlite: {}",
                     parent.display()
                 )
             })?;
@@ -4416,7 +3726,7 @@ pub fn completed_compilation_track_paths(
         else {
             continue;
         };
-        if source == "operator-accepted-existing-artwork" {
+        if matches!(source.as_str(), "operator-accepted-existing-artwork" | "navidrome-existing-artwork") {
             if embedded_front_sha256s(path).is_ok_and(|hashes| {
                 hashes.iter().any(|hash| hash.eq_ignore_ascii_case(saved_artwork_sha256))
             }) {
@@ -4527,127 +3837,6 @@ pub fn record_compilation_resume_track(
     }
     Ok(())
 }
-
-/// Publish verified Windows COMP writes that predate coordination setup.
-///
-/// SQLite remains the Windows library authority. This only rebuilds missing
-/// coordination outbox/state rows from its durable COMP ledger, using each
-/// historical completion time so a newer WebGUI write always wins.
-pub fn backfill_windows_comp_track_coordination(config: &Config) -> Result<usize, String> {
-    let (mut connection, mapper) = runtime_connection_and_mapper(config)?;
-    backfill_windows_comp_track_coordination_with(
-        &mut connection,
-        &mapper,
-        |track_path, expected_hash| {
-            embedded_front_sha256s(track_path).is_ok_and(|hashes| {
-                hashes
-                    .iter()
-                    .any(|hash| hash.eq_ignore_ascii_case(expected_hash))
-            })
-        },
-    )
-}
-
-fn backfill_windows_comp_track_coordination_with(
-    connection: &mut Connection,
-    mapper: &PathMapper,
-    mut artwork_matches: impl FnMut(&Path, &str) -> bool,
-) -> Result<usize, String> {
-    ensure_sqlite_schema(connection)?;
-    let mut statement = connection
-        .prepare(
-            "SELECT artwork.track_path,tracks.album_key,artwork.artwork_sha256,artwork.applied_at,\
-             COALESCE(CAST(strftime('%s',artwork.applied_at) AS INTEGER)*1000,0) \
-             FROM compilation_track_artwork AS artwork \
-             JOIN tracks ON lower(tracks.path)=lower(artwork.track_path) \
-             WHERE artwork.outcome IN ('embedded-replaced','embedded-existing') \
-             AND lower(COALESCE(artwork.source_kind,'')) NOT IN ('coordination-webgui','existing-embedded-artwork','operator-accepted-existing-artwork') \
-             AND trim(COALESCE(artwork.artwork_sha256,'')) <> '' \
-             ORDER BY artwork.applied_at,artwork.track_path",
-        )
-        .map_err(db_error("prepare historical COMP coordination backfill"))?;
-    let history = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, i64>(4)?,
-            ))
-        })
-        .map_err(db_error("query historical COMP coordination backfill"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(db_error("read historical COMP coordination backfill"))?;
-    drop(statement);
-
-    let mut pending = Vec::new();
-    for (canonical_track, album_key, artwork_sha256, applied_at, completed_ms) in history {
-        if completed_ms <= 0 {
-            continue;
-        }
-        let relative_track_path = relative_path(mapper.canonical_root(), &canonical_track);
-        let track_identity = canonical_track_identity(&album_key, &relative_track_path)?;
-        let queued_ms = connection
-            .query_row(
-                "SELECT MAX(source_completed_ms) FROM comp_track_write_outbox WHERE track_identity=?",
-                [&track_identity],
-                |row| row.get::<_, Option<i64>>(0),
-            )
-            .map_err(db_error("read historical COMP coordination outbox"))?
-            .unwrap_or_default();
-        // Durable local state proves what Windows last knew, not what a
-        // separately reset PostgreSQL coordination database still contains.
-        // Requeue a stable historical event whenever it is not already in the
-        // outbox. PostgreSQL treats the stable event ID and timestamp as an
-        // idempotent no-op when its row is already current.
-        if queued_ms >= completed_ms {
-            continue;
-        }
-        let Ok(local_track) = mapper.to_local(&canonical_track) else {
-            continue;
-        };
-        let local_track = PathBuf::from(local_track);
-        if !local_track.is_file() || !artwork_matches(&local_track, &artwork_sha256) {
-            continue;
-        }
-        pending.push((
-            canonical_track,
-            album_key,
-            artwork_sha256,
-            applied_at,
-            completed_ms,
-        ));
-    }
-
-    if pending.is_empty() {
-        return Ok(0);
-    }
-    let now = sqlite_now(connection)?;
-    let transaction = connection
-        .transaction()
-        .map_err(db_error("begin historical COMP coordination backfill"))?;
-    for (canonical_track, album_key, artwork_sha256, applied_at, completed_ms) in &pending {
-        queue_historical_windows_comp_track_write(
-            &transaction,
-            album_key,
-            mapper.canonical_root(),
-            canonical_track,
-            artwork_sha256,
-            *completed_ms,
-            if applied_at.trim().is_empty() {
-                &now
-            } else {
-                applied_at
-            },
-        )?;
-    }
-    transaction
-        .commit()
-        .map_err(db_error("commit historical COMP coordination backfill"))?;
-    Ok(pending.len())
-}
-
 fn compilation_resume_cache_key(canonical_album: &str) -> String {
     format!("compilation-resume:{}", short_hash(canonical_album))
 }
@@ -4669,7 +3858,7 @@ pub fn record_compilation_artwork_application(
         .map_err(db_error("commit compilation artwork transaction"))
 }
 
-fn record_compilation_artwork_in_transaction(
+pub(crate) fn record_compilation_artwork_in_transaction(
     connection: &rusqlite::Transaction<'_>,
     mapper: &PathMapper,
     application: CompilationArtworkApplication<'_>,
@@ -4695,17 +3884,6 @@ fn record_compilation_artwork_in_transaction(
         application.completed_tracks,
     )?;
     let (album_key, _) = resolve_outcome_identity(connection, None, &canonical_album)?;
-    if application.publish_coordination {
-        queue_windows_comp_track_write(
-            connection,
-            &album_key,
-            mapper.canonical_root(),
-            &track_path,
-            &artwork_sha256,
-            "embed-comp-track",
-            &now,
-        )?;
-    }
     Ok(())
 }
 
@@ -4758,8 +3936,6 @@ pub fn embed_compilation_report_artwork(
         album_path: &album_path, track_path: path, recording_mbid: recording, artist_mbids_key: artists,
         source_kind: "embedded-track-preview", source_locator: "comp-report", release_mbid: None,
         artwork, outcome, total_tracks: 1, completed_tracks: usize::from(completed),
-        publish_coordination: policy.coordination.publish_verified_artwork_write
-            && (completed || policy.coordination.publish_unresolved_identity_write),
     })?;
     install_verified_compilation_thumbnail(path, artwork, config.output.embedded_thumbnail_size, || {
         transaction.commit().map_err(db_error("commit COMP preview write"))
@@ -4775,11 +3951,23 @@ pub fn record_existing_compilation_artwork(
     identity: Option<(&str, &str)>,
     artwork: &[u8],
 ) -> Result<String, String> {
+    record_checked_compilation_artwork(config, album_key, album_path, track_path, identity, artwork, false)
+}
+
+pub fn record_checked_compilation_artwork(
+    config: &Config,
+    album_key: &str,
+    album_path: &Path,
+    track_path: &Path,
+    identity: Option<(&str, &str)>,
+    artwork: &[u8],
+    navidrome_match: bool,
+) -> Result<String, String> {
     let (recording, artist_mbids) = identity.unwrap_or(("", ""));
-    if identity.is_some() && (extract_mbids(recording).len() != 1 || extract_mbids(artist_mbids).is_empty()) {
+    if !navidrome_match && identity.is_some() && (extract_mbids(recording).len() != 1 || extract_mbids(artist_mbids).is_empty()) {
         return Err("Recording and Artist IDs could not be verified".into());
     }
-    let source = if identity.is_some() { "existing-embedded-artwork" } else { "operator-accepted-existing-artwork" };
+    let source = if navidrome_match { "navidrome-existing-artwork" } else if identity.is_some() { "existing-embedded-artwork" } else { "operator-accepted-existing-artwork" };
     let (mut connection, mapper) = runtime_connection_and_mapper(config)?;
     let track = mapper.to_canonical(&track_path.to_string_lossy())?;
     let album = mapper.to_canonical(&album_path.to_string_lossy())?;
@@ -4825,7 +4013,7 @@ pub fn verified_comp_recording_artists(config: &Config, recording: &str) -> Resu
     let mut statement = connection.prepare(
         "SELECT artist_mbid, artwork_sha256, '' FROM compilation_track_artwork \
          WHERE lower(recording_mbid)=?1 AND outcome IN ('embedded-existing','embedded-replaced') \
-           AND source_kind NOT IN ('coordination-windows','coordination-webgui','operator-accepted-existing-artwork') \
+           AND source_kind NOT IN ('operator-accepted-existing-artwork','navidrome-existing-artwork') \
          UNION ALL SELECT coalesce(t.musicbrainz_artistid,''), '', a.musicbrainz_albumid \
            FROM tracks t JOIN albums a USING(album_key) \
            WHERE lower(t.musicbrainz_recordingid)=?1 AND coalesce(a.musicbrainz_albumid,'') <> ''",
@@ -4844,7 +4032,7 @@ pub fn saved_existing_comp_artwork_matches(config: &Config, path: &Path, digest:
     let path = mapper.to_canonical(&path.to_string_lossy())?;
     connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM compilation_track_artwork WHERE lower(track_path)=lower(?1) \
-           AND source_kind IN ('existing-embedded-artwork','operator-accepted-existing-artwork') \
+           AND source_kind IN ('existing-embedded-artwork','operator-accepted-existing-artwork','navidrome-existing-artwork') \
            AND outcome='embedded-existing' AND artwork_sha256=?2)",
         params![path, digest], |row| row.get(0),
     ).map_err(db_error("verify saved existing COMP artwork"))
@@ -4855,17 +4043,12 @@ pub fn apply_compilation_thumbnail_repair(
     path: &Path,
     artwork: &[u8],
     side: u32,
-    read_postgres_album: impl FnOnce() -> Result<Option<String>, String>,
 ) -> Result<(), String> {
     if config.mode == crate::config::Mode::Read {
         return Err("Enable Live Write before repairing a COMP thumbnail.".into());
     }
-    let album_path = path
-        .parent()
-        .ok_or_else(|| "COMP track has no Album folder".to_string())?;
     let (mut connection, mapper) = runtime_connection_and_mapper(config)?;
     let track = mapper.to_canonical(&path.to_string_lossy())?;
-    let album = mapper.to_canonical(&album_path.to_string_lossy())?;
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error("begin COMP repair transaction"))?;
@@ -4877,28 +4060,13 @@ pub fn apply_compilation_thumbnail_repair(
             params![digest, track],
         )
         .map_err(db_error("record verified COMP repair thumbnail"))?;
-    let album_key = if updated == 1 {
-        resolve_outcome_identity(&transaction, None, &album)?.0
-    } else if config.scan.postgres_coordination {
-        read_postgres_album()?
-            .ok_or("No authoritative PostgreSQL completion record for this COMP track.")?
-    } else {
+    if updated != 1 {
         return Err(
             "Windows cannot repair this COMP thumbnail without an authoritative completion record."
                 .into(),
         );
     };
-    let now = sqlite_now(&transaction)?;
-    queue_windows_comp_track_write(
-        &transaction,
-        &album_key,
-        mapper.canonical_root(),
-        &track,
-        &digest,
-        "repair-comp-track",
-        &now,
-    )?;
-    // Reserve the ledger update and outbox entry before the file changes.
+    // Reserve the local ledger update before the file changes.
     // The file writer keeps its backup until readback and this commit succeed.
     install_verified_compilation_thumbnail(path, artwork, side, || {
         transaction.commit().map_err(db_error("commit COMP repair transaction"))
@@ -5090,8 +4258,6 @@ pub fn read_runtime_cache_payload(
     let db_path = database_path(&config.scan.cache_dir);
     let database_access = DatabasePathAccess::new(
         &db_path,
-        config.scan.sqlite_shared,
-        config.scan.windows_client_lock,
     )?;
     if !database_access.path().exists() {
         return Ok(None);
@@ -5122,8 +4288,6 @@ pub fn write_runtime_cache_payload(
     let db_path = database_path(&config.scan.cache_dir);
     let database_access = DatabasePathAccess::new(
         &db_path,
-        config.scan.sqlite_shared,
-        config.scan.windows_client_lock,
     )?;
     if !database_access.path().exists() {
         return Err(format!(
@@ -5131,7 +4295,7 @@ pub fn write_runtime_cache_payload(
             db_path.display()
         ));
     }
-    let connection = open_database(database_access.path(), config.scan.sqlite_shared)?;
+    let connection = open_database(database_access.path())?;
     let now = sqlite_now(&connection)?;
     connection
         .execute(
@@ -5266,8 +4430,6 @@ pub fn save_album_category_override(
     let db_path = database_path(&config.scan.cache_dir);
     let database_access = DatabasePathAccess::new(
         &db_path,
-        config.scan.sqlite_shared,
-        config.scan.windows_client_lock,
     )?;
     if !database_access.path().is_file() {
         return Err(format!(
@@ -5275,7 +4437,7 @@ pub fn save_album_category_override(
             db_path.display()
         ));
     }
-    let connection = open_database(database_access.path(), config.scan.sqlite_shared)?;
+    let connection = open_database(database_access.path())?;
     let exists = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM albums WHERE lower(album_key)=lower(?1))",
@@ -5318,64 +4480,6 @@ fn write_album_category_override(
     Ok(())
 }
 
-pub fn sync_album_category_overrides(
-    config: &Config,
-    categories: &[crate::override_coordination::SharedAlbumCategory],
-) -> Result<Vec<(String, String)>, String> {
-    if categories.is_empty() {
-        return Ok(Vec::new());
-    }
-    use crate::override_coordination::{matches_category_album, relative_category_folder};
-
-    let (mut db, mapper) = runtime_connection_and_mapper(config)?;
-    let tx = db.connection.transaction().map_err(db_error("start Album category sync"))?;
-    let mut statement = tx.prepare(
-        "SELECT a.album_key,a.path,COALESCE(a.musicbrainz_albumid,''),COALESCE(c.category,'')
-         FROM albums a LEFT JOIN album_category_overrides c ON c.album_key=a.album_key",
-    ).map_err(db_error("prepare the local Album category inventory"))?;
-    let local = statement.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?, row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?, row.get::<_, String>(3)?,
-        ))
-    }).map_err(db_error("read the local Album category inventory"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(db_error("decode the local Album category inventory"))?;
-    drop(statement);
-    let mut by_folder = HashMap::new();
-    let mut by_key = HashMap::new();
-    for row in &local {
-        by_key.insert(row.0.as_str(), row);
-        if let Some(folder) = relative_category_folder(mapper.canonical_root(), &row.1) {
-            by_folder.entry(folder.to_ascii_lowercase())
-                .and_modify(|entry| *entry = None).or_insert(Some(row));
-        }
-    }
-    let mut applied = Vec::new();
-    for entry in categories {
-        let matched = if entry.library_root.is_empty() {
-            by_key.get(entry.album_key.as_str()).copied()
-        } else {
-            relative_category_folder(&entry.library_root, &entry.path).and_then(|folder| {
-                by_folder.get(&folder.to_ascii_lowercase()).copied().flatten()
-            })
-        };
-        let Some((album_key, path, mbid, current)) = matched else {
-            continue;
-        };
-        if !matches_category_album(
-            mapper.canonical_root(), path, mbid, &entry.library_root, &entry.path, &entry.release_mbid,
-        ) {
-            continue;
-        }
-        if current != &entry.category {
-            write_album_category_override(&tx, album_key, &entry.category)?;
-        }
-        applied.push((album_key.clone(), entry.category.clone()));
-    }
-    tx.commit().map_err(db_error("commit Album category sync"))?;
-    Ok(applied)
-}
 
 fn has_artist_art_schema(connection: &Connection) -> Result<bool, String> {
     connection
@@ -5398,8 +4502,6 @@ pub fn load_artist_art_profile(
     let db_path = database_path(&config.scan.cache_dir);
     let database_access = DatabasePathAccess::new(
         &db_path,
-        config.scan.sqlite_shared,
-        config.scan.windows_client_lock,
     )?;
     if !database_access.path().is_file() {
         return Ok(None);
@@ -5438,190 +4540,6 @@ pub struct UnknownArtistBiography {
     pub related_artist: String,
     pub active: bool,
 }
-
-pub struct SharedArtistBiographies {
-    runtime: tokio::runtime::Runtime,
-    pool: sqlx::PgPool,
-}
-
-pub struct SharedArtistBiography {
-    pub profile: UnknownArtistBiography,
-    key: String,
-    revision: String,
-}
-
-impl SharedArtistBiographies {
-    pub fn connect(config: &Config) -> Result<Option<Self>, String> {
-        let Some(url) = crate::override_coordination::coordination_database_url(config)? else {
-            return Ok(None);
-        };
-        Self::connect_url(&url)
-    }
-
-    fn connect_url(url: &str) -> Result<Option<Self>, String> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| "Could not start shared Artist biography access.".to_string())?;
-        let pool = runtime
-            .block_on(async {
-                let pool = sqlx::postgres::PgPoolOptions::new()
-                    .max_connections(1)
-                    .acquire_timeout(Duration::from_secs(2))
-                    .connect(url)
-                    .await?;
-                let available: bool = sqlx::query_scalar(
-                    "SELECT to_regclass('unknown_artist_biographies') IS NOT NULL",
-                )
-                .fetch_one(&pool)
-                .await?;
-                Ok::<_, sqlx::Error>(available.then_some(pool))
-            })
-            .map_err(|_| "Shared Artist biography storage is unavailable.".to_string())?;
-        Ok(pool.map(|pool| Self { runtime, pool }))
-    }
-
-    pub fn load(
-        &self,
-        artist: &str,
-        mbid: &str,
-    ) -> Result<Option<SharedArtistBiography>, String> {
-        use sqlx::Row;
-
-        let identity = artist_projection_identity(artist);
-        let key = shared_artist_biography_key(artist);
-        let credit = projected_biography_credit_key(artist);
-        let owners = [artist_key(artist, mbid), artist_key(artist, "")];
-        let rows = self.runtime.block_on(
-            sqlx::query(
-                "SELECT b.selection_id,b.xmin::text AS revision,b.generated,b.original,b.related_artist_name,b.active,a.artist_name
-                 FROM unknown_artist_biographies b LEFT JOIN artists a ON a.artist_key=b.selection_id
-                 WHERE b.selection_id IN ($1,$2,$3,$4)
-                 ORDER BY CASE b.selection_id WHEN $1 THEN 0 WHEN $2 THEN 1 WHEN $3 THEN 2 ELSE 3 END",
-            ).bind(&key).bind(&credit).bind(&owners[0]).bind(&owners[1]).fetch_all(&self.pool),
-        ).map_err(|_| "Could not read the shared Artist biography.".to_string())?;
-        Ok(rows.into_iter().find_map(|row| {
-            let selection_id: String = row.get("selection_id");
-            let owner: Option<String> = row.get("artist_name");
-            (selection_id == key
-                || selection_id == credit
-                || owner.is_some_and(|owner| artist_projection_identity(&owner) == identity))
-            .then(|| {
-                SharedArtistBiography {
-                    key: selection_id,
-                    revision: row.get("revision"),
-                    profile: UnknownArtistBiography {
-                        generated: row.get("generated"),
-                        original: row.get("original"),
-                        related_artist: row.get("related_artist_name"),
-                        active: row.get("active"),
-                    },
-                }
-            })
-        }))
-    }
-
-    pub fn save(
-        &self,
-        artist: &str,
-        before: Option<&SharedArtistBiography>,
-        profile: &UnknownArtistBiography,
-        related_mbid: &str,
-    ) -> Result<bool, String> {
-        let related_id = if profile.related_artist.is_empty() {
-            String::new()
-        } else {
-            artist_key(&profile.related_artist, related_mbid)
-        };
-        let canonical = shared_artist_biography_key(artist);
-        let key = before.map_or(canonical.as_str(), |row| row.key.as_str());
-        self.runtime.block_on(async {
-            let mut transaction = self.pool.begin().await?;
-            lock_shared_biography(&mut transaction, &canonical).await?;
-            let saved = if let Some(before) = before {
-                sqlx::query(
-                    "UPDATE unknown_artist_biographies SET generated=$2,
-                     original=CASE WHEN active THEN original ELSE $3 END,
-                     related_artist_id=$4,related_artist_name=$5,active=TRUE
-                     WHERE selection_id=$1 AND xmin::text=$6
-                     AND ($1=$7 OR NOT EXISTS(
-                         SELECT 1 FROM unknown_artist_biographies WHERE selection_id=$7
-                     ))",
-                ).bind(key).bind(&profile.generated).bind(&profile.original).bind(&related_id)
-                    .bind(&profile.related_artist).bind(&before.revision).bind(&canonical)
-                    .execute(&mut *transaction).await?
-            } else {
-                sqlx::query(
-            "INSERT INTO unknown_artist_biographies(selection_id,generated,original,related_artist_id,related_artist_name)
-             VALUES($1,$2,$3,$4,$5)
-             ON CONFLICT(selection_id) DO NOTHING",
-                ).bind(key).bind(&profile.generated).bind(&profile.original).bind(&related_id)
-                    .bind(&profile.related_artist).execute(&mut *transaction).await?
-            };
-            transaction.commit().await?;
-            Ok::<_, sqlx::Error>(saved.rows_affected() == 1)
-        }).map_err(|_| "Could not save the shared Artist biography.".to_string())
-    }
-
-    pub fn restore(
-        &self,
-        artist: &str,
-        before: &SharedArtistBiography,
-        replacement: &str,
-    ) -> Result<Option<UnknownArtistBiography>, String> {
-        let profile = &before.profile;
-        let biography = if !profile.active || profile.original.trim().is_empty() {
-            replacement
-        } else {
-            &profile.original
-        };
-        if biography.trim().is_empty() {
-            return Ok(None);
-        }
-        let canonical = shared_artist_biography_key(artist);
-        let updated = self.runtime.block_on(async {
-                let mut transaction = self.pool.begin().await?;
-                lock_shared_biography(&mut transaction, &canonical).await?;
-                let updated =
-                sqlx::query(
-                    "UPDATE unknown_artist_biographies SET active=FALSE,original=$1
-                     WHERE selection_id=$2 AND xmin::text=$3
-                     AND ($2=$4 OR NOT EXISTS(
-                         SELECT 1 FROM unknown_artist_biographies WHERE selection_id=$4
-                     ))",
-                )
-                .bind(biography)
-                .bind(&before.key)
-                .bind(&before.revision)
-                .bind(&canonical)
-                .execute(&mut *transaction).await?;
-                transaction.commit().await?;
-                Ok::<_, sqlx::Error>(updated)
-            })
-            .map_err(|_| "Could not restore the shared Artist biography.".to_string())?;
-        Ok(
-            (updated.rows_affected() == 1).then(|| UnknownArtistBiography {
-                original: biography.to_string(),
-                active: false,
-                ..profile.clone()
-            }),
-        )
-    }
-}
-
-// Share the same short transaction lock with WebGUI to serialize absent rows
-// and legacy aliases. Never hold it across a provider request.
-async fn lock_shared_biography(
-    connection: &mut sqlx::PgConnection,
-    canonical: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(canonical)
-        .execute(connection)
-        .await?;
-    Ok(())
-}
-
 pub fn shared_artist_biography_key(artist: &str) -> String {
     format!("biography:{}", artist_projection_identity(artist))
 }
@@ -5634,8 +4552,6 @@ fn projected_biography_credit_key(artist: &str) -> String {
 fn biography_database_access(config: &Config) -> Result<DatabasePathAccess, String> {
     DatabasePathAccess::new(
         &database_path(&config.scan.cache_dir),
-        config.scan.sqlite_shared,
-        config.scan.windows_client_lock,
     )
 }
 
@@ -5648,8 +4564,6 @@ pub(crate) fn with_storage_maintenance_database<T>(
 ) -> Result<T, String> {
     let database = DatabasePathAccess::new(
         &database_path(&config.scan.cache_dir),
-        config.scan.sqlite_shared,
-        write && config.scan.windows_client_lock,
     )?;
     let flags = if write {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -5695,7 +4609,7 @@ pub fn save_unknown_artist_biography(
     profile: &UnknownArtistBiography,
 ) -> Result<(), String> {
     let access = biography_database_access(config)?;
-    let connection = open_database(access.path(), config.scan.sqlite_shared)?;
+    let connection = open_database(access.path())?;
     connection.execute(
         "INSERT INTO unknown_artist_biographies(artist_identity,generated,original,related_artist)
          VALUES(?1,?2,?3,?4)
@@ -5722,7 +4636,7 @@ pub fn restore_unknown_artist_biography(
         return Ok(None);
     }
     let access = biography_database_access(config)?;
-    let connection = open_database(access.path(), config.scan.sqlite_shared)?;
+    let connection = open_database(access.path())?;
     let updated = connection
         .execute(
             "UPDATE unknown_artist_biographies SET active=0,original=?1
@@ -5756,10 +4670,8 @@ pub fn save_artist_art_identity(
     let db_path = database_path(&config.scan.cache_dir);
     let database_access = DatabasePathAccess::new(
         &db_path,
-        config.scan.sqlite_shared,
-        config.scan.windows_client_lock,
     )?;
-    let connection = open_database(database_access.path(), config.scan.sqlite_shared)?;
+    let connection = open_database(database_access.path())?;
     let now = sqlite_now(&connection)?;
     connection
         .execute(
@@ -5787,7 +4699,17 @@ pub fn save_artist_art_identity(
     Ok(())
 }
 
-fn open_database(path: &Path, shared: bool) -> Result<Connection, String> {
+fn open_database(path: &Path) -> Result<Connection, String> {
+    let connection = open_workspace_database(path)?;
+    ensure_artist_art_schema(&connection)?;
+    ensure_album_category_schema(&connection)?;
+    repair_cover_only_processed_statuses(&connection)?;
+    Ok(connection)
+}
+
+// Queue polling and local review use the catalog's connection rules without
+// triggering catalog repairs, a scan or a fresh transaction on every poll.
+pub(crate) fn open_workspace_database(path: &Path) -> Result<Connection, String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| {
             format!(
@@ -5810,16 +4732,34 @@ fn open_database(path: &Path, shared: bool) -> Result<Connection, String> {
     let current: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(db_error("read SQLite schema version"))?;
-    if current == LEGACY_SCHEMA_VERSION {
-        return Err(schema_upgrade_required(current));
-    }
-    if current != 0 && current != SCHEMA_VERSION {
+    let unified = if current == 0 {
+        if connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%')", [],
+            |row| row.get::<_, bool>(0),
+        ).map_err(db_error("check empty Windows database"))? {
+            return Err("Choose a new Windows v4 database. This file already contains data.".into());
+        }
+        false
+    } else if current != SCHEMA_VERSION {
         return Err(incompatible_schema(current));
-    }
+    } else {
+        let (catalog, unified): (bool, bool) = connection.query_row(
+            "SELECT (SELECT count(*) FROM sqlite_schema WHERE type='table'
+                     AND name IN ('catalog_index_state','tracks','albums','compilation_track_artwork'))=4,
+                    (SELECT count(*) FROM sqlite_schema WHERE type='table'
+                     AND name IN ('installation','embed_jobs','navidrome_links'))=3
+                     AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='idx_nav_song_title')",
+            [], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).map_err(db_error("verify Windows workspace"))?;
+        if !catalog {
+            return Err("This is not a Windows v4 catalog. Choose its original database folder.".into());
+        }
+        unified
+    };
     connection
         .pragma_update(None, "foreign_keys", "ON")
         .map_err(db_error("enable SQLite foreign keys"))?;
-    let journal = if shared { "delete" } else { "wal" };
+    let journal = catalog_journal(path);
     let mut actual_journal: String = connection
         .pragma_query_value(None, "journal_mode", |row| row.get(0))
         .map_err(db_error("read SQLite journal mode"))?;
@@ -5837,63 +4777,39 @@ fn open_database(path: &Path, shared: bool) -> Result<Connection, String> {
         ));
     }
     connection
-        .pragma_update(None, "synchronous", if shared { "FULL" } else { "NORMAL" })
+        .pragma_update(None, "synchronous", if journal == "delete" { "FULL" } else { "NORMAL" })
         .map_err(db_error("configure SQLite synchronization"))?;
-    if current == 0 {
-        connection
-            .execute_batch(SCHEMA)
-            .map_err(db_error("apply shared schema"))?;
-        initialize_catalog_coordinator(&connection)?;
-        connection
-            .pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(db_error("set SQLite schema version"))?;
+    if !unified {
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error("start Windows workspace setup"))?;
+        if current == 0 {
+            tx.execute_batch(SCHEMA).map_err(db_error("apply local schema"))?;
+            initialize_catalog_coordinator(&tx)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(db_error("set SQLite schema version"))?;
+        }
+        // A v4 catalog already on disk keeps its published rows and generation.
+        tx.execute_batch(include_str!("../defaults/workspace.sql"))
+            .map_err(db_error("add Windows workspace tables"))?;
+        if current != 0 {
+            tx.execute_batch("DROP INDEX IF EXISTS idx_nav_song")
+                .map_err(db_error("retire duration lookup"))?;
+            crate::navidrome_library::rebuild_song_keys(&tx)
+                .map_err(|e| format!("Rebuild Navidrome title matches: {e}"))?;
+        }
+        tx.commit().map_err(db_error("commit Windows workspace setup"))?;
     }
-    ensure_sqlite_schema(&connection)?;
-    ensure_artist_art_schema(&connection)?;
-    ensure_album_category_schema(&connection)?;
-    repair_cover_only_processed_statuses(&connection)?;
     Ok(connection)
 }
 
 fn initialize_catalog_coordinator(connection: &Connection) -> Result<(), String> {
     let now = sqlite_now(connection)?;
-    let album_count = connection
-        .query_row("SELECT count(*) FROM albums", [], |row| {
-            row.get::<_, i64>(0)
-        })
-        .map_err(db_error("count Albums for coordinator migration"))?;
     connection
         .execute(
             "INSERT OR IGNORE INTO catalog_index_state(singleton,catalog_state,updated_at) VALUES(1,?1,?2)",
-            params![if album_count > 0 { "ready" } else { "initializing" }, now],
+            params!["initializing", now],
         )
         .map_err(db_error("initialize Catalog Index Coordinator state"))?;
-    if album_count > 0 {
-        let library_root = read_signature(connection)?
-            .and_then(|value| {
-                value
-                    .get("library_root")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .unwrap_or_default();
-        connection
-            .execute(
-                "INSERT OR IGNORE INTO catalog_generations(
-                     generation_id,backend,mode,state,library_root,owner_token,lease_expires_at,
-                     discovered_albums,completed_albums,changed_albums,unchanged_albums,
-                     phase,created_at,updated_at,published_at
-                 ) VALUES('legacy-pre-coordinator','sqlite','initial','published',?1,'','',?2,?2,?2,0,'published',?3,?3,?3)",
-                params![library_root, album_count, now],
-            )
-            .map_err(db_error("record pre-coordinator published generation"))?;
-        connection
-            .execute(
-                "UPDATE catalog_index_state SET active_generation_id='legacy-pre-coordinator',catalog_state='ready',updated_at=?1 WHERE singleton=1 AND active_generation_id=''",
-                [&now],
-            )
-            .map_err(db_error("publish pre-coordinator generation marker"))?;
-    }
     Ok(())
 }
 
@@ -5971,11 +4887,6 @@ fn incompatible_schema(current: i64) -> String {
     )
 }
 
-fn schema_upgrade_required(current: i64) -> String {
-    format!(
-        "SPLINED database schema v{current} requires the prepared one-way upgrade to v{SCHEMA_VERSION}; restart SPLINED and use the Back Up & Upgrade screen. The database was not changed."
-    )
-}
 
 fn read_signature(connection: &Connection) -> Result<Option<Value>, String> {
     let text = connection
@@ -6027,12 +4938,7 @@ fn validate_signature_fields(
         .and_then(Value::as_str)
         .ok_or_else(|| "SPLINED database signature is missing library_root.".to_string())?;
     let expected = expected_signature(config, canonical_root);
-    // A shared database's first publisher defines its inventory. Another
-    // client maps its local library root onto that canonical inventory and
-    // must not impose its own scan exclusions or cover filename.
-    let fields: &[&str] = if config.scan.sqlite_shared {
-        &["schema_version", "artist_separator_regex"]
-    } else {
+    let fields: &[&str] = {
         &[
             "schema_version",
             "ignored_subs",
@@ -6049,7 +4955,7 @@ fn validate_signature_fields(
                 .get(field)
                 .and_then(Value::as_i64)
                 .is_some_and(|version| {
-                    version == SCHEMA_VERSION || version == LEGACY_SCHEMA_VERSION
+                    version == SCHEMA_VERSION
                 })
         } else if *field == "artist_separator_regex" {
             saved
@@ -6070,11 +4976,7 @@ fn validate_signature_fields(
                         .to_string(),
                 );
             }
-            let authority = if config.scan.sqlite_shared {
-                "shared"
-            } else {
-                "local"
-            };
+            let authority = "local";
             return Err(format!(
                 "SPLINED {authority} database is incompatible for {field}; the database was not rebuilt or modified. Use Refresh DB from the Windows client that owns this media view."
             ));
@@ -6106,6 +5008,11 @@ fn report_catalog_progress(
         return Ok(true);
     };
     Ok(callback(catalog_index_status(connection)?))
+}
+
+pub(crate) fn refresh_workspace(connection: &mut Connection, config: &Config) -> Result<(), String> {
+    let mapper = workspace_mapper(connection, config)?;
+    rebuild_index(connection, config, &mapper, "local-matches", None)
 }
 
 fn rebuild_index(
@@ -6883,6 +5790,15 @@ fn publish_index_generation(
     prepublication_duration: Duration,
     now: &str,
 ) -> Result<(), String> {
+    if reason == "local-matches" && !connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM catalog_generation_albums WHERE generation_id=?1 AND scan_token=?2)",
+        params![lease.generation_id,lease.scan_token], |row| row.get::<_,bool>(0),
+    ).map_err(db_error("check local match inventory"))? {
+        return Err("No supported tracks. Previous library retained.".into());
+    }
+    // Parse the optional export before taking the catalog write lock.
+    let projection = crate::library::stage_projection(connection, config, mapper)
+        .map_err(|error| format!("Prepare Navidrome relationships: {error}"))?;
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error("start atomic catalog publication"))?;
@@ -7126,6 +6042,8 @@ fn publish_index_generation(
             .map_err(db_error("restore saved category for reindexed Album"))?;
     }
 
+    crate::library::publish_projection(&transaction, projection)
+        .map_err(|error| format!("Publish Navidrome relationships: {error}"))?;
     remove_orphaned_artist_credits(&transaction)?;
     transaction
         .execute(
@@ -8057,7 +6975,8 @@ fn load_compilation_track_snapshots(
     let mut folders = HashMap::<String, Vec<String>>::new();
     let mut albums = connection
         .prepare(
-            "SELECT album_key,path FROM albums WHERE trim(COALESCE(musicbrainz_albumid,''))=''",
+            "SELECT album_key,path FROM albums WHERE substr(album_key,1,3)<>'nd:'
+             AND trim(COALESCE(musicbrainz_albumid,''))=''",
         )
         .map_err(db_error("prepare COMP Album paths"))?;
     for row in albums
@@ -8077,7 +6996,8 @@ fn load_compilation_track_snapshots(
         .prepare(
             "SELECT tracks.album_key,tracks.path,tracks.title,tracks.artist_name
          FROM tracks JOIN albums ON tracks.album_key=albums.album_key
-         WHERE trim(COALESCE(albums.musicbrainz_albumid,''))=''
+         WHERE CASE WHEN substr(albums.album_key,1,3)='nd:' THEN albums.compilation=1
+                    ELSE trim(COALESCE(albums.musicbrainz_albumid,''))='' END
          ORDER BY tracks.path COLLATE NOCASE,tracks.path",
         )
         .map_err(db_error("prepare cached compilation tracks"))?;
@@ -8142,7 +7062,7 @@ fn load_compilation_track_snapshots(
         .collect())
 }
 
-fn load_snapshot(
+pub(crate) fn load_snapshot(
     connection: &Connection,
     db_path: &Path,
     mapper: &PathMapper,
@@ -8150,13 +7070,22 @@ fn load_snapshot(
     let transaction = connection
         .unchecked_transaction()
         .map_err(db_error("pin Select Media inventory"))?;
-    load_pinned_snapshot(&transaction, db_path, mapper)
+    load_pinned_snapshot(&transaction, db_path, mapper, None)
+}
+
+pub(crate) fn connected_snapshot(
+    db: &Connection, path: &Path, mapper: &PathMapper,
+    directory: std::sync::Arc<crate::navidrome_library::Directory>,
+) -> Result<MediaSnapshot, String> {
+    let tx = db.unchecked_transaction().map_err(db_error("pin Navidrome inventory"))?;
+    load_pinned_snapshot(&tx, path, mapper, Some(directory))
 }
 
 fn load_pinned_snapshot(
     connection: &Connection,
     db_path: &Path,
     mapper: &PathMapper,
+    directory: Option<std::sync::Arc<crate::navidrome_library::Directory>>,
 ) -> Result<MediaSnapshot, String> {
     let compilation_tracks = load_compilation_track_snapshots(connection, mapper)?;
 
@@ -8178,7 +7107,7 @@ fn load_pinned_snapshot(
             let stored_status: String = row.get(5)?;
             let compilation = row.get::<_, i64>(6)? != 0;
             let album_mbid: String = row.get(21)?;
-            let fallback_album = album_mbid.trim().is_empty();
+            let fallback_album = if directory.is_some() { compilation } else { album_mbid.trim().is_empty() };
             let indexed_root_files = row.get::<_, i64>(16)?;
             let indexed_cover_files = row.get::<_, i64>(17)?;
             let mut status = if stored_status.eq_ignore_ascii_case("processed")
@@ -8226,7 +7155,7 @@ fn load_pinned_snapshot(
                 representative_file: mapper.to_local(&representative).unwrap_or_default(),
                 status,
                 compilation,
-                compilation_track_art_eligible: album_mbid.trim().is_empty(),
+                compilation_track_art_eligible: fallback_album,
                 compilation_tracks: cached_tracks,
                 track_count,
                 compilation_completed_tracks: completed_tracks.min(track_count.max(0)),
@@ -8283,7 +7212,10 @@ fn load_pinned_snapshot(
         canonical_root: mapper.canonical_root().to_string(),
         local_root: mapper.local_root().to_string(),
         albums,
-        artist_catalog: Some(read_artist_catalog_inventory(connection)?),
+        artist_catalog: Some(match directory {
+            Some(directory) => ArtistCatalogInventory::connected(directory),
+            None => read_artist_catalog_inventory(connection)?,
+        }),
     })
 }
 
@@ -9121,7 +8053,7 @@ mod tests {
     #[test]
     fn read_only_wal_transaction_cannot_guard_catalog_publication() {
         let fixture = tempfile::tempdir().unwrap();
-        let db = fixture.path().join("splined.db");
+        let db = fixture.path().join("workspace-v4.sqlite");
         let writer = Connection::open(&db).unwrap();
         writer.pragma_update(None, "journal_mode", "wal").unwrap();
         writer.execute_batch(
@@ -9134,8 +8066,7 @@ mod tests {
         let generation = publication_generation(&connection).unwrap();
         let source = CatalogSnapshotSource {
             connection,
-            _access: DatabasePathAccess::new(&db, false, false).unwrap(),
-            client_lock_path: None,
+            _access: DatabasePathAccess::new(&db).unwrap(),
             behavior: TransactionBehavior::Immediate,
             version,
             generation,
@@ -9646,7 +8577,7 @@ mod tests {
         let mut config = Config::default();
         config.scan.cache_dir = root.path().join("database").to_string_lossy().into_owned();
         let path = database_path(&config.scan.cache_dir);
-        let connection = open_database(&path, false).unwrap();
+        let connection = open_database(&path).unwrap();
         connection
             .execute_batch("DROP TABLE artist_art_profiles;")
             .unwrap();
@@ -9751,50 +8682,6 @@ mod tests {
         assert_eq!(artist_count, 0);
     }
 
-    #[test]
-    #[ignore = "requires the disposable WebGUI PostgreSQL biography table"]
-    fn shared_biography_reads_legacy_web_credits_and_preserves_the_original() {
-        let url = std::env::var("SPLINED_TEST_ARTIST_BIOGRAPHY_URL").unwrap();
-        let store = SharedArtistBiographies::connect_url(&url).unwrap().unwrap();
-        let artist = "Andrés McKenzie";
-        let legacy_key = "credit:1571f7ce31e6e33ee66eb425a63c2414";
-        let key = projected_biography_credit_key(artist);
-        assert_eq!(key, legacy_key);
-        let profile = UnknownArtistBiography {
-            generated: "Generated biography from WebGUI.".into(),
-            original: "Original credit biography.".into(),
-            related_artist: "Release Owner".into(),
-            active: true,
-        };
-        store.runtime.block_on(sqlx::query(
-            "INSERT INTO unknown_artist_biographies(selection_id,generated,original,related_artist_name)
-             VALUES ($1,$2,$3,$4)",
-        ).bind(legacy_key).bind(&profile.generated).bind(&profile.original)
-            .bind(&profile.related_artist).execute(&store.pool)).unwrap();
-        let loaded = store.load(artist, "").unwrap().unwrap();
-        assert_eq!(loaded.key, legacy_key);
-        assert_eq!(loaded.profile, profile);
-        let replacement = UnknownArtistBiography {
-            generated: "Updated in Windows.".into(),
-            original: profile.generated.clone(),
-            ..profile.clone()
-        };
-        assert!(store.save(artist, Some(&loaded), &replacement, "").unwrap());
-        let saved = store.load(artist, "").unwrap().unwrap();
-        assert_eq!(saved.profile.original, profile.original);
-        assert_eq!(saved.profile.generated, replacement.generated);
-        let peer = SharedArtistBiographies::connect_url(&url).unwrap().unwrap();
-        let identical_save = peer.load(artist, "").unwrap().unwrap();
-        assert!(peer.save(artist, Some(&identical_save), &saved.profile, "").unwrap());
-        assert!(store.restore(artist, &saved, "Late provider").unwrap().is_none());
-        assert!(!store.save(artist, Some(&saved), &replacement, "").unwrap());
-        let current = store.load(artist, "").unwrap().unwrap();
-        assert!(current.profile.active);
-        assert_ne!(current.revision, saved.revision);
-        let restored = store.restore(artist, &current, "").unwrap().unwrap();
-        assert!(!restored.active);
-        assert_eq!(restored.original, profile.original);
-    }
 
     #[test]
     fn album_category_override_round_trips_without_rescanning() {
@@ -9802,7 +8689,7 @@ mod tests {
         let mut config = Config::default();
         config.scan.cache_dir = root.path().join("database").to_string_lossy().into_owned();
         let path = database_path(&config.scan.cache_dir);
-        let connection = open_database(&path, false).unwrap();
+        let connection = open_database(&path).unwrap();
         let now = sqlite_now(&connection).unwrap();
         connection
             .execute(
@@ -9845,85 +8732,6 @@ mod tests {
         assert!(save_album_category_override(&config, "gold", "invalid").is_err());
     }
 
-    #[test]
-    fn shared_album_category_and_automatic_are_saved_in_the_windows_catalog() {
-        use crate::override_coordination::SharedAlbumCategory;
-
-        let root = tempfile::tempdir().unwrap();
-        let library = root.path().join("music");
-        let folder = library.join("Artist").join("Album");
-        fs::create_dir_all(&folder).unwrap();
-        File::create(folder.join("01.mp3")).unwrap();
-        let mut config = Config::default();
-        config.library.music_library = library.to_string_lossy().into_owned();
-        config.scan.cache_dir = root.path().join("cache").to_string_lossy().into_owned();
-        let snapshot = media_snapshot(&config, false).unwrap();
-        let key = &snapshot.albums[0].album_key;
-        let mut choice = SharedAlbumCategory {
-            album_key: "webgui-album-key".into(),
-            path: "/music/Artist/Album".into(),
-            library_root: "/music".into(),
-            release_mbid: String::new(),
-            category: "soundtracks".into(),
-        };
-        assert_eq!(
-            sync_album_category_overrides(&config, std::slice::from_ref(&choice)).unwrap(),
-            vec![(key.clone(), "soundtracks".into())],
-        );
-        assert_eq!(load_album_category_overrides(&snapshot.database_path).unwrap()[key], "soundtracks");
-        choice.category.clear();
-        choice.path = "/music/Other Artist/Album".into();
-        assert!(sync_album_category_overrides(&config, std::slice::from_ref(&choice)).unwrap().is_empty());
-        assert_eq!(load_album_category_overrides(&snapshot.database_path).unwrap()[key], "soundtracks");
-        choice.path = "/music/Artist/Album".into();
-        assert_eq!(sync_album_category_overrides(&config, &[choice]).unwrap(), vec![(key.clone(), String::new())]);
-        assert!(load_album_category_overrides(&snapshot.database_path).unwrap().is_empty());
-
-        let Ok(url) = std::env::var("SPLINED_TEST_DATABASE_URL") else {
-            return;
-        };
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        runtime.block_on(async {
-            use crate::override_coordination::{read_shared_album_categories, save_shared_album_category};
-            // A single disposable connection keeps these fixture tables isolated.
-            let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await.unwrap();
-            sqlx::raw_sql(
-                "CREATE TEMP TABLE albums(album_key TEXT PRIMARY KEY,path TEXT,musicbrainz_albumid TEXT);
-                 CREATE TEMP TABLE catalog_index_state(singleton BOOLEAN,active_generation_id TEXT);
-                 CREATE TEMP TABLE catalog_generations(generation_id TEXT,library_root TEXT);
-                 CREATE TEMP TABLE sqlite_reconciliation_settings(singleton BOOLEAN,target_root TEXT);
-                 INSERT INTO sqlite_reconciliation_settings VALUES(TRUE,'/music');
-                 CREATE TEMP TABLE album_category_overrides(
-                     album_key TEXT PRIMARY KEY,category TEXT NOT NULL CHECK(category IN ('fallback')),
-                     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-                 )",
-            ).execute(&pool).await.unwrap();
-            sqlx::raw_sql(include_str!("../../WEBGui/webgui/migrations/030_shared_album_categories.sql"))
-                .execute(&pool).await.unwrap();
-            sqlx::query("INSERT INTO albums(album_key,path) VALUES($1,'/music/Artist/Album')")
-                .bind("webgui-album-key").execute(&pool).await.unwrap();
-            let album = &snapshot.albums[0];
-            let current_root = &config.library.music_library;
-            let mut other = album.clone();
-            other.path = folder.with_file_name("Unrelated").to_string_lossy().into_owned();
-            assert!(save_shared_album_category(&pool, current_root, &other, "fallback").await.is_err());
-            assert!(read_shared_album_categories(&pool).await.unwrap().is_empty());
-            save_shared_album_category(&pool, current_root, album, "fallback").await.unwrap();
-            let shared = read_shared_album_categories(&pool).await.unwrap();
-            assert_eq!(shared[0].category, "fallback");
-            assert_eq!(shared[0].album_key, "webgui-album-key");
-            assert_eq!(sync_album_category_overrides(&config, &shared).unwrap()[0].1, "fallback");
-            save_shared_album_category(&pool, current_root, album, "").await.unwrap();
-            let reset = read_shared_album_categories(&pool).await.unwrap();
-            assert_eq!(reset[0].category, "");
-            sync_album_category_overrides(&config, &reset).unwrap();
-            assert!(load_album_category_overrides(&snapshot.database_path).unwrap().is_empty());
-            sqlx::query("INSERT INTO albums(album_key,path) VALUES('duplicate','/music/Artist/Album')")
-                .execute(&pool).await.unwrap();
-            assert!(save_shared_album_category(&pool, current_root, album, "fallback").await.is_err());
-            assert!(read_shared_album_categories(&pool).await.unwrap().is_empty());
-        });
-    }
 
     #[test]
     fn full_refresh_preserves_a_saved_album_category_and_its_metadata() {
@@ -9978,7 +8786,7 @@ mod tests {
         fs::create_dir_all(&config.library.music_library).unwrap();
         config.scan.cache_dir = root.path().join("cache").to_string_lossy().into_owned();
         fs::create_dir_all(&config.scan.cache_dir).unwrap();
-        let connection = open_database(&database_path(&config.scan.cache_dir), false).unwrap();
+        let connection = open_database(&database_path(&config.scan.cache_dir)).unwrap();
         let now = sqlite_now(&connection).unwrap();
         let artist = "291dcfb8-b31c-496a-905b-9955509d75b6";
         connection.execute(
@@ -10021,7 +8829,7 @@ mod tests {
         let mut config = Config::default();
         config.scan.cache_dir = root.path().join("cache").to_string_lossy().into_owned();
         let path = database_path(&config.scan.cache_dir);
-        let connection = open_database(&path, false).unwrap();
+        let connection = open_database(&path).unwrap();
         connection.execute(
             "INSERT INTO artists(artist_key,artist_name,primary_path,created_at,updated_at,last_seen_at,splined_version) VALUES('artist','Artist','/music/Artist','now','now','now','test')",
             [],
@@ -10070,357 +8878,39 @@ mod tests {
         assert_eq!(index, 1);
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn unc_database_path_splits_into_share_root_and_relative_path() {
-        let (remote_root, relative_path) = split_unc_path(Path::new(
-            r"\\100.105.181.116\volume2\data\downloads\splined\_cache\splined.db",
-        ))
-        .unwrap();
-        assert_eq!(remote_root, r"\\100.105.181.116\volume2");
-        assert_eq!(relative_path, r"data\downloads\splined\_cache\splined.db");
-    }
 
-    #[cfg(windows)]
-    #[test]
-    fn extended_local_paths_are_not_treated_as_network_shares() {
-        assert_eq!(
-            split_unc_path(Path::new(r"\\?\E:\apps\SPLINED\_cache\splined.db")),
-            None
-        );
-        assert_eq!(
-            normalized_network_unc(Path::new(r"\\.\E:\apps\SPLINED\_cache\splined.db")),
-            None
-        );
-    }
 
-    #[cfg(windows)]
-    #[test]
-    fn extended_unc_paths_are_normalized_for_network_mapping() {
-        assert_eq!(
-            split_unc_path(Path::new(r"\\?\UNC\server\share\cache\splined.db")),
-            Some((
-                r"\\server\share".to_string(),
-                r"cache\splined.db".to_string()
-            ))
-        );
-    }
 
-    #[cfg(windows)]
+
+
     #[test]
-    fn unc_path_translates_through_any_matching_drive_connection() {
-        assert_eq!(
-            translate_unc_to_drive(
-                r"\\100.105.181.116\volume2\data\downloads\splined.db",
-                "Q:",
-                r"\\100.105.181.116\volume2\data",
-            ),
-            Some(r"Q:\downloads\splined.db".to_string())
-        );
-        assert_eq!(
-            translate_unc_to_drive(r"\\server\share-two\file", "Q:", r"\\server\share"),
-            None
-        );
+    fn fresh_workspace_refuses_other_databases() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join(DB_NAME);
+        let connection = Connection::open(&file).unwrap();
+        connection.execute_batch("CREATE TABLE previous(id INTEGER); INSERT INTO previous VALUES (99);").unwrap();
+        for version in [0, 2, 3] {
+            connection.pragma_update(None, "user_version", version).unwrap();
+            assert!(open_database(&file).is_err());
+            assert_eq!(connection.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
+        }
     }
 
     #[test]
-    fn shared_signature_accepts_independent_windows_scan_and_output_policy() {
-        let mut config = Config::default();
-        config.scan.sqlite_shared = true;
-        config.library.ignored_subs = vec!["windows-only".to_string()];
-        config.output.file_name = "folder".to_string();
-        let python_signature = json!({
-            "schema_version": SCHEMA_VERSION,
-            "library_root": "/music",
-            "ignored_subs": ["python-only"],
-            "cover_name": "cover",
-        });
-
-        validate_signature(&config, Some(&python_signature)).unwrap();
-
-        config.scan.sqlite_shared = false;
-        assert!(validate_signature(&config, Some(&python_signature)).is_err());
+    fn local_schema_has_no_transfer_tables() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join(DB_NAME);
+        drop(open_database(&file).unwrap());
+        let connection = open_database(&file).unwrap();
+        assert_eq!(connection.query_row("SELECT count(*) FROM sqlite_schema WHERE name LIKE '%outbox%' OR name LIKE '%coordination%' OR name LIKE '%mirror%'", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
     }
 
-    #[test]
-    fn migrated_catalog_accepts_legacy_inventory_signature() {
-        let config = Config::default();
-        let legacy_signature = json!({
-            "schema_version": LEGACY_SCHEMA_VERSION,
-            "library_root": config.library.music_library,
-            "ignored_subs": config.library.ignored_subs,
-            "cover_name": config.output.file_name,
-        });
 
-        validate_signature(&config, Some(&legacy_signature)).unwrap();
 
-        let incompatible = json!({
-            "schema_version": LEGACY_SCHEMA_VERSION - 1,
-            "library_root": config.library.music_library,
-            "ignored_subs": config.library.ignored_subs,
-            "cover_name": config.output.file_name,
-        });
-        assert!(validate_signature(&config, Some(&incompatible)).is_err());
-    }
 
-    #[test]
-    fn migrated_catalog_with_legacy_signature_loads_without_reindex() {
-        let temp = tempfile::tempdir().unwrap();
-        let library = temp.path().join("music");
-        let album = library.join("Artist").join("Album");
-        fs::create_dir_all(&album).unwrap();
-        File::create(album.join("01.mp3")).unwrap();
-        let mut config = Config::default();
-        config.library.music_library = library.to_string_lossy().into_owned();
-        config.scan.cache_dir = temp.path().join("cache").to_string_lossy().into_owned();
 
-        let baseline = media_snapshot(&config, false).unwrap();
-        assert_eq!(baseline.albums.len(), 1);
-        let db = database_path(&config.scan.cache_dir);
-        let connection = Connection::open(&db).unwrap();
-        let mut signature = read_signature(&connection).unwrap().unwrap();
-        signature["schema_version"] = json!(LEGACY_SCHEMA_VERSION);
-        connection
-            .execute(
-                "UPDATE picker_inventory SET signature_json=?1 WHERE inventory_key=?2",
-                params![signature.to_string(), INVENTORY_KEY],
-            )
-            .unwrap();
-        let album_updated_at: String = connection
-            .query_row("SELECT updated_at FROM albums", [], |row| row.get(0))
-            .unwrap();
-        drop(connection);
 
-        let reopened = media_snapshot(&config, false).unwrap();
-        assert_eq!(reopened.albums.len(), 1);
-        let connection = Connection::open(&db).unwrap();
-        assert_eq!(
-            connection
-                .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
-                .unwrap(),
-            SCHEMA_VERSION
-        );
-        assert_eq!(
-            connection
-                .query_row("SELECT updated_at FROM albums", [], |row| row
-                    .get::<_, String>(0))
-                .unwrap(),
-            album_updated_at
-        );
-    }
 
-    #[test]
-    fn prepared_v2_upgrade_requires_confirmation_and_preserves_catalog() {
-        let temp = tempfile::tempdir().unwrap();
-        let library = temp.path().join("music");
-        let album = library.join("Artist").join("Album");
-        fs::create_dir_all(&album).unwrap();
-        File::create(album.join("01.mp3")).unwrap();
-        let mut config = Config::default();
-        config.library.music_library = library.to_string_lossy().into_owned();
-        config.scan.cache_dir = temp.path().join("cache").to_string_lossy().into_owned();
-
-        let baseline = media_snapshot(&config, false).unwrap();
-        assert_eq!(baseline.albums.len(), 1);
-        let db = database_path(&config.scan.cache_dir);
-        let connection = Connection::open(&db).unwrap();
-        connection
-            .execute(
-                "INSERT INTO cache_history(cache_key,cache_type,album_key,action,payload_json,splined_version,event_at) VALUES('upgrade-test','album',NULL,'preserve','{}','2.0.35','2026-11-10T00:00:00Z')",
-                [],
-            )
-            .unwrap();
-        let mut signature = read_signature(&connection).unwrap().unwrap();
-        signature["schema_version"] = json!(LEGACY_SCHEMA_VERSION);
-        connection
-            .execute(
-                "UPDATE picker_inventory SET signature_json=?1 WHERE inventory_key=?2",
-                params![signature.to_string(), INVENTORY_KEY],
-            )
-            .unwrap();
-        connection
-            .execute_batch(
-                "DROP TABLE catalog_index_events;
-                 DROP TABLE catalog_generation_albums;
-                 DROP TABLE catalog_change_manifest;
-                 DROP TABLE catalog_index_state;
-                 DROP TABLE catalog_generations;",
-            )
-            .unwrap();
-        connection
-            .pragma_update(None, "user_version", LEGACY_SCHEMA_VERSION)
-            .unwrap();
-        drop(connection);
-
-        let error = media_snapshot(&config, false).unwrap_err();
-        assert!(error.contains("Back Up & Upgrade"));
-        let connection = Connection::open(&db).unwrap();
-        assert_eq!(
-            connection
-                .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
-                .unwrap(),
-            LEGACY_SCHEMA_VERSION
-        );
-        drop(connection);
-
-        let plan = pending_database_schema_upgrade(&config).unwrap().unwrap();
-        assert_eq!(plan.from_version, LEGACY_SCHEMA_VERSION);
-        assert_eq!(plan.to_version, SCHEMA_VERSION);
-        assert_eq!(plan.preserved.albums, 1);
-        assert_eq!(plan.preserved.tracks, 1);
-        assert!(plan.preserved.history >= 1);
-
-        let report = upgrade_database_schema(&config).unwrap();
-        assert_eq!(report.preserved, plan.preserved);
-        assert_eq!(report.catalog_state, "ready");
-        assert_eq!(report.published_generation, "legacy-pre-coordinator");
-        assert!(report.backup_path.is_file());
-        let backup =
-            Connection::open_with_flags(&report.backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .unwrap();
-        assert_eq!(
-            backup
-                .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
-                .unwrap(),
-            LEGACY_SCHEMA_VERSION
-        );
-        assert_eq!(schema_upgrade_counts(&backup).unwrap(), plan.preserved);
-        assert_eq!(
-            backup
-                .query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))
-                .unwrap(),
-            "ok"
-        );
-        drop(backup);
-
-        let reopened = media_snapshot(&config, false).unwrap();
-        assert_eq!(reopened.albums.len(), 1);
-        let connection = Connection::open(&db).unwrap();
-        assert_eq!(
-            connection
-                .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
-                .unwrap(),
-            SCHEMA_VERSION
-        );
-        assert_eq!(schema_upgrade_counts(&connection).unwrap(), plan.preserved);
-        assert_eq!(
-            read_signature(&connection).unwrap().unwrap()["schema_version"],
-            json!(LEGACY_SCHEMA_VERSION)
-        );
-    }
-
-    #[test]
-    fn unsupported_schema_is_not_prepared_or_modified() {
-        let temp = tempfile::tempdir().unwrap();
-        let cache = temp.path().join("cache");
-        fs::create_dir_all(&cache).unwrap();
-        let mut config = Config::default();
-        config.scan.cache_dir = cache.to_string_lossy().into_owned();
-        let db = database_path(&config.scan.cache_dir);
-        let connection = Connection::open(&db).unwrap();
-        connection.execute_batch(SCHEMA).unwrap();
-        connection.pragma_update(None, "user_version", 1).unwrap();
-        drop(connection);
-
-        assert!(pending_database_schema_upgrade(&config).is_err());
-        assert!(upgrade_database_schema(&config).is_err());
-        let connection = Connection::open(&db).unwrap();
-        assert_eq!(
-            connection
-                .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
-                .unwrap(),
-            1
-        );
-        assert!(!cache.join("schema-upgrade-backups").exists());
-    }
-
-    #[test]
-    fn shared_database_client_lock_rejects_another_handle() {
-        let temp = tempfile::tempdir().unwrap();
-        let db = temp.path().join(DB_NAME);
-        let held = claim_shared_database(&db).unwrap();
-        assert!(claim_shared_database(&db).is_err());
-        drop(held);
-        assert!(claim_shared_database(&db).is_ok());
-    }
-
-    #[test]
-    fn optional_client_lock_does_not_gate_shared_database_access() {
-        let temp = tempfile::tempdir().unwrap();
-        let db = temp.path().join(DB_NAME);
-        let access = DatabasePathAccess::new(&db, true, false).unwrap();
-        assert!(access._shared_lock.is_none());
-        assert!(!db.with_file_name("splined.db.client-lock").exists());
-        drop(access);
-
-        let _held = claim_shared_database(&db).unwrap();
-        assert!(DatabasePathAccess::new(&db, true, true).is_err());
-        assert!(DatabasePathAccess::new(&db, true, false).is_ok());
-    }
-
-    #[test]
-    fn setup_publishes_only_a_missing_shared_inventory_in_delete_journal_mode() {
-        let temp = tempfile::tempdir().unwrap();
-        let library = temp.path().join("music");
-        let original = library.join("Artist").join("Album");
-        fs::create_dir_all(&original).unwrap();
-        File::create(original.join("01.mp3")).unwrap();
-        let mut config = Config::default();
-        config.library.music_library = library.to_string_lossy().into_owned();
-        config.scan.cache_dir = temp.path().join("cache").to_string_lossy().into_owned();
-        config.scan.sqlite_shared = true;
-        let db = database_path(&config.scan.cache_dir);
-
-        // This is the state Setup can encounter after schema preparation: the
-        // database is current, but no client has published its inventory.
-        drop(open_database(&db, true).unwrap());
-        let startup_error = media_snapshot(&config, false).unwrap_err();
-        assert!(startup_error.contains("Use Refresh DB"));
-
-        let mut progress = Vec::new();
-        let published = media_snapshot_for_setup_with_progress(&config, &mut |status| {
-            progress.push(status);
-            true
-        })
-        .unwrap();
-        assert_eq!(published.albums.len(), 1);
-        assert!(!progress.is_empty());
-        assert!(progress.iter().any(|status| status.completed_albums > 0));
-        assert!(progress.iter().any(|status| status.phase == "publishing"));
-        let connection = Connection::open(&db).unwrap();
-        let journal: String = connection
-            .pragma_query_value(None, "journal_mode", |row| row.get(0))
-            .unwrap();
-        assert_eq!(journal.to_ascii_lowercase(), "delete");
-        drop(connection);
-
-        // Re-entering Setup with a usable shared catalog must remain a warm
-        // read; publishing a newly added folder still requires an explicit
-        // Apply Library Changes or Refresh DB action.
-        let added = library.join("Artist").join("Second Album");
-        fs::create_dir_all(&added).unwrap();
-        File::create(added.join("01.mp3")).unwrap();
-        let warm = media_snapshot_for_setup(&config).unwrap();
-        assert_eq!(warm.albums.len(), 1);
-    }
-
-    #[test]
-    fn runtime_connection_keeps_shared_lock_until_closed() {
-        let temp = tempfile::tempdir().unwrap();
-        let library = temp.path().join("music");
-        fs::create_dir_all(&library).unwrap();
-        let mut config = Config::default();
-        config.library.music_library = library.to_string_lossy().into_owned();
-        config.scan.cache_dir = temp.path().join("cache").to_string_lossy().into_owned();
-        config.scan.sqlite_shared = true;
-        config.scan.windows_client_lock = true;
-        let db = database_path(&config.scan.cache_dir);
-        drop(open_database(&db, true).unwrap());
-        let (connection, _) = runtime_connection_and_mapper(&config).unwrap();
-        assert!(claim_shared_database(&db).is_err());
-        drop(connection);
-        assert!(claim_shared_database(&db).is_ok());
-    }
 
     #[test]
     fn canonical_posix_paths_round_trip_through_windows_namespace() {
@@ -10445,32 +8935,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn python_created_database_loads_without_rewriting_canonical_paths() {
-        let temp = tempfile::tempdir().unwrap();
-        let db = temp.path().join(DB_NAME);
-        let connection = open_database(&db, false).unwrap();
-        let now = sqlite_now(&connection).unwrap();
-        connection.execute("INSERT INTO artists(artist_key, artist_name, primary_path, created_at, updated_at, last_seen_at, splined_version) VALUES('tag:artist','10,000 Maniacs','/music/10,000 Maniacs',?,?,?,'python')", params![now, now, now]).unwrap();
-        connection.execute("INSERT INTO albums(album_key,artist_key,album_name,path,representative_file,tag_signature,created_at,updated_at,last_seen_at,splined_version) VALUES('tag:album','tag:artist','Love Among the Ruins','/music/10,000 Maniacs/Love Among the Ruins','/music/10,000 Maniacs/Love Among the Ruins/1-01 - 10,000 Maniacs - Rainy Day.mp3','tags',?,?,?,'python')", params![now, now, now]).unwrap();
-        connection.execute("INSERT INTO picker_inventory(inventory_key,signature_json,folders_json,generated_at,splined_version) VALUES(?,?, '{}',?,'python')", params![INVENTORY_KEY, json!({"schema_version":2,"library_root":"/music","ignored_subs":[],"cover_name":"cover"}).to_string(), now]).unwrap();
-        let mapper = PathMapper::new("/music", r"\\server\share\media\music").unwrap();
-        let snapshot = load_snapshot(&connection, &db, &mapper).unwrap();
-        assert!(
-            snapshot.albums[0]
-                .path
-                .starts_with(r"\\server\share\media\music")
-        );
-        let stored: String = connection
-            .query_row("SELECT path FROM albums", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(stored, "/music/10,000 Maniacs/Love Among the Ruins");
-    }
 
     #[test]
     fn independent_database_uses_schema_v2() {
         let temp = tempfile::tempdir().unwrap();
-        let connection = open_database(&database_path(temp.path()), false).unwrap();
+        let connection = open_database(&database_path(temp.path())).unwrap();
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
@@ -10481,7 +8950,7 @@ mod tests {
     fn indexed_artist_appearances_distinguish_shared_and_featured_releases() {
         let temp = tempfile::tempdir().unwrap();
         let db = database_path(temp.path());
-        let connection = open_database(&db, false).unwrap();
+        let connection = open_database(&db).unwrap();
         let now = sqlite_now(&connection).unwrap();
         for (key, name) in [
             ("target", "Target Artist"),
@@ -10586,7 +9055,7 @@ mod tests {
             ["featured"].into_iter().map(str::to_string).collect()
         );
 
-        let connection = open_database(&db, false).unwrap();
+        let connection = open_database(&db).unwrap();
         connection
             .execute(
                 "UPDATE tracks SET artist_name=?1,musicbrainz_artistid=?2 WHERE track_key='featured-track'",
@@ -10644,7 +9113,7 @@ mod tests {
     fn projected_featured_artist_keeps_its_positionally_paired_musicbrainz_id() {
         let temp = tempfile::tempdir().unwrap();
         let db = database_path(temp.path());
-        let connection = open_database(&db, false).unwrap();
+        let connection = open_database(&db).unwrap();
         let now = sqlite_now(&connection).unwrap();
         let rob = "77b5f0ca-5c13-4348-8d4d-d6b15440e3ec";
         let aaron = "2f53411b-ec29-4979-aa46-62786a2bb377";
@@ -10691,7 +9160,7 @@ mod tests {
     fn id3v23_slash_credits_use_musicbrainz_cardinality_without_splitting_bands() {
         let temp = tempfile::tempdir().unwrap();
         let db = database_path(temp.path());
-        let connection = open_database(&db, false).unwrap();
+        let connection = open_database(&db).unwrap();
         let now = sqlite_now(&connection).unwrap();
         let tupac = "382f1005-e9ab-4684-afd4-0bdae4ee37f2";
         let symmetry = "11111111-2222-4333-8444-555555555555";
@@ -10827,7 +9296,7 @@ mod tests {
     fn numbered_duet_title_recovers_guest_without_manufacturing_combined_artist() {
         let temp = tempfile::tempdir().unwrap();
         let db = database_path(temp.path());
-        let connection = open_database(&db, false).unwrap();
+        let connection = open_database(&db).unwrap();
         let now = sqlite_now(&connection).unwrap();
         connection.execute(
             "INSERT INTO artists(artist_key,artist_name,primary_path,created_at,updated_at,last_seen_at,splined_version) \
@@ -10871,7 +9340,7 @@ mod tests {
     fn numbered_collaboration_preserves_ampersand_band_owner_and_projects_guest() {
         let temp = tempfile::tempdir().unwrap();
         let db = database_path(temp.path());
-        let connection = open_database(&db, false).unwrap();
+        let connection = open_database(&db).unwrap();
         let now = sqlite_now(&connection).unwrap();
         connection.execute(
             "INSERT INTO artists(artist_key,artist_name,primary_path,created_at,updated_at,last_seen_at,splined_version) \
@@ -10911,7 +9380,7 @@ mod tests {
     fn projected_filename_alias_does_not_duplicate_tagged_artist_owner() {
         let temp = tempfile::tempdir().unwrap();
         let db = database_path(temp.path());
-        let connection = open_database(&db, false).unwrap();
+        let connection = open_database(&db).unwrap();
         let now = sqlite_now(&connection).unwrap();
         let acdc = "66c662b6-6e2f-4930-8610-912e24c63ed1";
         connection.execute(
@@ -10968,7 +9437,7 @@ mod tests {
     fn established_database_warm_connection_is_read_only() {
         let temp = tempfile::tempdir().unwrap();
         let db = database_path(temp.path());
-        drop(open_database(&db, true).unwrap());
+        drop(open_database(&db).unwrap());
 
         let (connection, version) = open_database_read_only(&db).unwrap();
         assert_eq!(version, SCHEMA_VERSION);
@@ -10984,7 +9453,7 @@ mod tests {
         let mut config = Config::default();
         config.mode = crate::config::Mode::Write;
         config.scan.cache_dir = temp.path().to_string_lossy().into_owned();
-        drop(open_database(&database_path(temp.path()), false).unwrap());
+        drop(open_database(&database_path(temp.path())).unwrap());
 
         write_runtime_cache_payload(
             &config,
@@ -11011,7 +9480,7 @@ mod tests {
         config.mode = crate::config::Mode::Write;
         config.library.music_library = library.to_string_lossy().into_owned();
         config.scan.cache_dir = temp.path().join("cache").to_string_lossy().into_owned();
-        let connection = open_database(&database_path(&config.scan.cache_dir), false).unwrap();
+        let connection = open_database(&database_path(&config.scan.cache_dir)).unwrap();
         let now = sqlite_now(&connection).unwrap();
         connection.execute(
             "INSERT INTO picker_inventory(inventory_key,signature_json,folders_json,generated_at,splined_version) VALUES(?,?, '{}',?,'test')",
@@ -11510,14 +9979,10 @@ mod tests {
         assert_eq!(changed_artwork.membership_counts(), (0, 0, 0));
         media_snapshot_incremental(&config).unwrap();
 
-        config.media_classification.sharing_enabled = true;
-        config.scan.postgres_coordination = true;
         assert_eq!(
             detect_media_index_changes(&config).unwrap().membership_counts(),
             (0, 0, 0),
         );
-        config.media_classification.sharing_enabled = false;
-        config.scan.postgres_coordination = false;
 
         let moved = library.join("Artist").join("Moved");
         fs::rename(&original, &moved).unwrap();
@@ -12201,7 +10666,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_refresh_keeps_published_folder_policy_and_adds_new_audio_album() {
+    fn local_refresh_keeps_published_folder_policy_and_adds_new_audio_album() {
         let temp = tempfile::tempdir().unwrap();
         let library = temp.path().join("music");
         let original = library.join("Artist").join("Album");
@@ -12210,13 +10675,14 @@ mod tests {
         let mut config = Config::default();
         config.library.music_library = library.to_string_lossy().into_owned();
         config.scan.cache_dir = temp.path().join("cache").to_string_lossy().into_owned();
-        config.scan.sqlite_shared = true;
+        config.library.ignored_subs = vec!["ignore-me".into()];
+        config.output.file_name = "folder".into();
         let db = database_path(&config.scan.cache_dir);
-        let connection = open_database(&db, true).unwrap();
+        let connection = open_database(&db).unwrap();
         let now = sqlite_now(&connection).unwrap();
         let published_signature = json!({
             "schema_version": SCHEMA_VERSION,
-            "library_root": "/music",
+            "library_root": config.library.music_library,
             "ignored_subs": ["ignore-me"],
             "cover_name": "folder",
         });
@@ -12252,7 +10718,7 @@ mod tests {
             serde_json::from_str::<Value>(&saved).unwrap(),
             json!({
                 "schema_version": SCHEMA_VERSION,
-                "library_root": "/music",
+                "library_root": config.library.music_library,
                 "ignored_subs": ["ignore-me"],
                 "cover_name": "folder",
                 "artist_separator_regex": crate::config::DEFAULT_ARTIST_SEPARATOR_REGEX,
@@ -12347,7 +10813,7 @@ mod tests {
             File::create(track).unwrap();
         }
         let db = temp.path().join("existing.db");
-        let connection = open_database(&db, false).unwrap();
+        let connection = open_database(&db).unwrap();
         let root_text = root.to_string_lossy().into_owned();
         let mapper = PathMapper::new(&root_text, &root_text).unwrap();
         let recording = "11111111-1111-4111-8111-111111111111";
@@ -12511,7 +10977,7 @@ mod tests {
         let mut config = Config::default();
         config.library.music_library = library.to_string_lossy().into_owned();
         config.scan.cache_dir = root.path().join("cache").to_string_lossy().into_owned();
-        let connection = open_database(&database_path(&config.scan.cache_dir), false).unwrap();
+        let connection = open_database(&database_path(&config.scan.cache_dir)).unwrap();
         let now = sqlite_now(&connection).unwrap();
         connection.execute("INSERT INTO artists(artist_key,artist_name,primary_path,musicbrainz_artistid,created_at,updated_at,last_seen_at,splined_version) VALUES('artist','Artist',?,?,?, ?,?,'test')",
             params![artist_album.parent().unwrap().to_string_lossy(), artist, now, now, now]).unwrap();
@@ -12551,7 +11017,7 @@ mod tests {
         assert!(choices[0].recording_match);
         assert_eq!(choices[1].cover_path, related_cover);
         assert!(!choices[1].recording_match);
-        let connection = open_database(&database_path(&config.scan.cache_dir), false).unwrap();
+        let connection = open_database(&database_path(&config.scan.cache_dir)).unwrap();
         let cached_related_recording: String = connection
             .query_row(
                 "SELECT musicbrainz_recordingid FROM tracks WHERE lower(path)=lower(?)",
@@ -12577,7 +11043,7 @@ mod tests {
         assert_eq!(live_exact.len(), 1);
         assert!(live_exact[0].recording_match);
 
-        let connection = open_database(&database_path(&config.scan.cache_dir), false).unwrap();
+        let connection = open_database(&database_path(&config.scan.cache_dir)).unwrap();
         connection
             .execute(
                 "UPDATE albums SET musicbrainz_albumid=NULL, cover_found=0, cover_path=NULL, cover_format=NULL, cover_width=NULL, cover_height=NULL WHERE album_key='album'",
@@ -12600,7 +11066,7 @@ mod tests {
         assert_eq!(rediscovered[0].cover_width, 64);
         assert_eq!(rediscovered[0].cover_height, 64);
         assert_eq!(rediscovered[0].release_mbid, release);
-        let connection = open_database(&database_path(&config.scan.cache_dir), false).unwrap();
+        let connection = open_database(&database_path(&config.scan.cache_dir)).unwrap();
         let album_authority: (Option<String>, i64, Option<String>) = connection
             .query_row(
                 "SELECT musicbrainz_albumid, cover_found, cover_path FROM albums WHERE album_key='album'",
@@ -12649,7 +11115,7 @@ mod tests {
         File::create(&track).unwrap();
         File::create(&legacy_track).unwrap();
         let db = temp.path().join("snapshot.db");
-        let connection = open_database(&db, false).unwrap();
+        let connection = open_database(&db).unwrap();
         let now = sqlite_now(&connection).unwrap();
         let root = library.to_string_lossy().into_owned();
         let album_path = album.to_string_lossy().into_owned();
@@ -12679,130 +11145,7 @@ mod tests {
         assert!(snapshot.albums[0].compilation_tracks[1].embedded_artwork_recorded);
     }
 
-    #[test]
-    fn historical_windows_comp_ledger_is_backfilled_once_with_original_time() {
-        let temp = tempfile::tempdir().unwrap();
-        let library = temp.path().join("music");
-        let album = library.join("Various Artists").join("Compilation");
-        let track = album.join("01 - Fixture.mp3");
-        fs::create_dir_all(&album).unwrap();
-        File::create(&track).unwrap();
-        let db = temp.path().join("backfill.db");
-        let mut connection = open_database(&db, false).unwrap();
-        let now = sqlite_now(&connection).unwrap();
-        let root = library.to_string_lossy().into_owned();
-        let album_path = album.to_string_lossy().into_owned();
-        let track_path = track.to_string_lossy().into_owned();
-        connection.execute(
-            "INSERT INTO artists(artist_key,artist_name,primary_path,created_at,updated_at,last_seen_at,splined_version) VALUES('artist','Various Artists',?,?,?,?,'test')",
-            params![library.join("Various Artists").to_string_lossy(), now, now, now],
-        ).unwrap();
-        connection.execute(
-            "INSERT INTO albums(album_key,artist_key,album_name,compilation,path,representative_file,tag_signature,track_count,status,created_at,updated_at,last_seen_at,splined_version) VALUES('album','artist','Compilation',1,?,?,'tags',1,'processed',?,?,?,'test')",
-            params![album_path, track_path, now, now, now],
-        ).unwrap();
-        connection.execute(
-            "INSERT INTO tracks(track_key,album_key,path,title,artist_name,file_size,file_mtime_ns,updated_at,splined_version) VALUES('track','album',?,'Fixture','Artist',0,0,?,'test')",
-            params![track_path, now],
-        ).unwrap();
-        connection.execute(
-            "INSERT INTO compilation_track_artwork(track_path,recording_mbid,artist_mbid,source_kind,source_locator,artwork_sha256,outcome,applied_at,splined_version) VALUES(?,'recording','artist','local','fixture','abc123','embedded-replaced','2026-11-08T21:33:07Z','test')",
-            params![track_path],
-        ).unwrap();
-        let mapper = PathMapper::new(&root, &root).unwrap();
 
-        let queued = backfill_windows_comp_track_coordination_with(
-            &mut connection,
-            &mapper,
-            |path, hash| path == track && hash == "abc123",
-        )
-        .unwrap();
-
-        assert_eq!(queued, 1);
-        let event = connection.query_row(
-            "SELECT relative_track_path,artwork_sha256,source_completed_ms,completed_at FROM comp_track_write_outbox",
-            [],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, String>(3)?)),
-        ).unwrap();
-        assert_eq!(event.0, "various artists/compilation/01 - fixture.mp3");
-        assert_eq!(event.1, "abc123");
-        assert_eq!(event.2, 1_794_173_587_000);
-        assert_eq!(event.3, "2026-11-08T21:33:07Z");
-        assert_eq!(
-            backfill_windows_comp_track_coordination_with(&mut connection, &mapper, |_, _| true,)
-                .unwrap(),
-            0,
-            "an already queued historical write must not be duplicated",
-        );
-        connection
-            .execute("DELETE FROM comp_track_write_outbox", [])
-            .unwrap();
-        assert_eq!(
-            backfill_windows_comp_track_coordination_with(&mut connection, &mapper, |_, _| true,)
-                .unwrap(),
-            1,
-            "a PostgreSQL reset must be recoverable after the prior outbox was acknowledged",
-        );
-        assert_eq!(
-            connection
-                .query_row("SELECT event_id FROM comp_track_write_outbox", [], |row| {
-                    row.get::<_, String>(0)
-                },)
-                .unwrap(),
-            connection
-                .query_row("SELECT event_id FROM comp_track_write_state", [], |row| row
-                    .get::<_, String>(0),)
-                .unwrap(),
-            "historical replay must retain one stable event identity",
-        );
-    }
-
-    #[test]
-    fn opposing_webgui_comp_ledger_is_never_republished_as_windows() {
-        let temp = tempfile::tempdir().unwrap();
-        let library = temp.path().join("music");
-        let album = library.join("Various Artists").join("Compilation");
-        let track = album.join("01 - Fixture.mp3");
-        fs::create_dir_all(&album).unwrap();
-        File::create(&track).unwrap();
-        let db = temp.path().join("opposing.db");
-        let mut connection = open_database(&db, false).unwrap();
-        let now = sqlite_now(&connection).unwrap();
-        let root = library.to_string_lossy().into_owned();
-        let album_path = album.to_string_lossy().into_owned();
-        let track_path = track.to_string_lossy().into_owned();
-        connection.execute(
-            "INSERT INTO artists(artist_key,artist_name,primary_path,created_at,updated_at,last_seen_at,splined_version) VALUES('artist','Various Artists',?,?,?,?,'test')",
-            params![library.join("Various Artists").to_string_lossy(), now, now, now],
-        ).unwrap();
-        connection.execute(
-            "INSERT INTO albums(album_key,artist_key,album_name,compilation,path,representative_file,tag_signature,track_count,status,created_at,updated_at,last_seen_at,splined_version) VALUES('album','artist','Compilation',1,?,?,'tags',1,'processed',?,?,?,'test')",
-            params![album_path, track_path, now, now, now],
-        ).unwrap();
-        connection.execute(
-            "INSERT INTO tracks(track_key,album_key,path,title,artist_name,file_size,file_mtime_ns,updated_at,splined_version) VALUES('track','album',?,'Fixture','Artist',0,0,?,'test')",
-            params![track_path, now],
-        ).unwrap();
-        connection.execute(
-            "INSERT INTO compilation_track_artwork(track_path,recording_mbid,artist_mbid,source_kind,source_locator,artwork_sha256,outcome,applied_at,splined_version) VALUES(?,'recording','artist','coordination-webgui','comp-track-write-coordination','abc123','embedded-existing','2026-11-08T21:33:07Z','test')",
-            params![track_path],
-        ).unwrap();
-        let mapper = PathMapper::new(&root, &root).unwrap();
-
-        assert_eq!(
-            backfill_windows_comp_track_coordination_with(&mut connection, &mapper, |_, _| true,)
-                .unwrap(),
-            0,
-        );
-        assert_eq!(
-            connection
-                .query_row("SELECT count(*) FROM comp_track_write_outbox", [], |row| {
-                    row.get::<_, i64>(0)
-                },)
-                .unwrap(),
-            0,
-        );
-    }
 
     #[test]
     fn save_existing_comp_artwork_records_completion_without_publishing_a_write() {
@@ -12817,7 +11160,7 @@ mod tests {
         config.scan.cache_dir = temp.path().to_string_lossy().into_owned();
         config.library.music_library = root.to_string_lossy().into_owned();
         let db = database_path(&config.scan.cache_dir);
-        let connection = open_database(&db, false).unwrap();
+        let connection = open_database(&db).unwrap();
         let mapper = PathMapper::new(&config.library.music_library, &config.library.music_library).unwrap();
         let album_path = mapper.to_canonical(&album.to_string_lossy()).unwrap();
         let track_path = mapper.to_canonical(&track.to_string_lossy()).unwrap();
@@ -12851,15 +11194,12 @@ mod tests {
         assert!(record("album").is_err());
         assert!(saved_existing_comp_artwork_matches(&config, &track, &digest).unwrap());
         assert_eq!(fs::read(&track).unwrap(), b"original audio");
-        assert_eq!(backfill_windows_comp_track_coordination(&config).unwrap(), 0);
-        let connection = open_database(&db, false).unwrap();
+        let connection = open_database(&db).unwrap();
         let progress: (i64, i64) = connection.query_row(
             "SELECT total_tracks,completed_tracks FROM compilation_album_progress", [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
         assert_eq!(progress, (2, 1));
-        assert_eq!(connection.query_row("SELECT COUNT(*) FROM comp_track_write_outbox", [],
-            |row| row.get::<_, i64>(0)).unwrap(), 0);
         let manual = album.join("Manual.mp3");
         let manual_path = mapper.to_canonical(&manual.to_string_lossy()).unwrap();
         connection.execute(
@@ -12883,7 +11223,7 @@ mod tests {
         let root = temp.path().join("music");
         let album = root.join("Various Artists").join("Compilation");
         fs::create_dir_all(&album).unwrap();
-        let connection = open_database(&temp.path().join("progress.db"), false).unwrap();
+        let connection = open_database(&temp.path().join("progress.db")).unwrap();
         let root_text = root.to_string_lossy().into_owned();
         let mapper = PathMapper::new(&root_text, &root_text).unwrap();
         let album_path = mapper.to_canonical(&album.to_string_lossy()).unwrap();
@@ -12949,7 +11289,7 @@ mod tests {
         let album = root.join("AC-DC").join("Back in Black");
         fs::create_dir_all(&album).unwrap();
         let database = temp.path().join("artists.db");
-        let connection = open_database(&database, false).unwrap();
+        let connection = open_database(&database).unwrap();
         let root_text = root.to_string_lossy().into_owned();
         let mapper = PathMapper::new(&root_text, &root_text).unwrap();
         let album_path = mapper.to_canonical(&album.to_string_lossy()).unwrap();
@@ -13035,7 +11375,7 @@ mod tests {
         assert_eq!(snapshot.albums[0].status, "unprocessed");
 
         // The stored index also excludes fallback cover files.
-        let repaired = open_database(&db, false).unwrap();
+        let repaired = open_database(&db).unwrap();
         let values: (String, i64) = repaired
             .query_row("SELECT status, cover_found FROM albums", [], |row| {
                 Ok((row.get(0)?, row.get(1)?))
@@ -13048,13 +11388,13 @@ mod tests {
     fn recorded_processed_authority_survives_database_reopen() {
         let temp = tempfile::tempdir().unwrap();
         let db = database_path(temp.path());
-        let connection = open_database(&db, false).unwrap();
+        let connection = open_database(&db).unwrap();
         let now = sqlite_now(&connection).unwrap();
         connection.execute("INSERT INTO artists(artist_key, artist_name, primary_path, created_at, updated_at, last_seen_at, splined_version) VALUES('tag:artist','Artist','/music/Artist',?,?,?,'test')", params![now, now, now]).unwrap();
         connection.execute("INSERT INTO albums(album_key,artist_key,album_name,path,tag_signature,status,cover_found,processed_at,selected_source,created_at,updated_at,last_seen_at,splined_version) VALUES('tag:album','tag:artist','Album','/music/Artist/Album','tags','processed',1,?,'itunes',?,?,?,'test')", params![now, now, now, now]).unwrap();
         drop(connection);
 
-        let reopened = open_database(&db, false).unwrap();
+        let reopened = open_database(&db).unwrap();
         let status: String = reopened
             .query_row("SELECT status FROM albums", [], |row| row.get(0))
             .unwrap();
@@ -13062,7 +11402,7 @@ mod tests {
     }
 
     #[test]
-    fn incompatible_shared_database_is_not_rebuilt() {
+    fn incompatible_database_is_not_rebuilt() {
         let temp = tempfile::tempdir().unwrap();
         let db = database_path(temp.path());
         let connection = Connection::open(&db).unwrap();
@@ -13070,7 +11410,7 @@ mod tests {
         drop(connection);
 
         assert!(
-            open_database(&db, true)
+            open_database(&db)
                 .unwrap_err()
                 .contains("incompatible")
         );
@@ -13143,7 +11483,7 @@ mod tests {
         config.library.music_library = library.to_string_lossy().into_owned();
         config.scan.cache_dir = temp.path().join("cache").to_string_lossy().into_owned();
         let db = database_path(&config.scan.cache_dir);
-        let connection = open_database(&db, false).unwrap();
+        let connection = open_database(&db).unwrap();
         let now = sqlite_now(&connection).unwrap();
         connection.execute("INSERT INTO artists(artist_key, artist_name, primary_path, created_at, updated_at, last_seen_at, splined_version) VALUES('tag:artist','Artist',?,?,?,?,'test')", params![library.join("Artist").to_string_lossy(), now, now, now]).unwrap();
         connection.execute("INSERT INTO albums(album_key,artist_key,album_name,musicbrainz_albumid,path,tag_signature,created_at,updated_at,last_seen_at,splined_version) VALUES('tag:album','tag:artist','Album','identified-release',?,'tags',?,?,?,'test')", params![album.to_string_lossy(), now, now, now]).unwrap();
@@ -13206,7 +11546,7 @@ mod tests {
         config.library.music_library = library.to_string_lossy().into_owned();
         config.scan.cache_dir = temp.path().join("cache").to_string_lossy().into_owned();
         let db = database_path(&config.scan.cache_dir);
-        let connection = open_database(&db, false).unwrap();
+        let connection = open_database(&db).unwrap();
         let now = sqlite_now(&connection).unwrap();
         connection.execute("INSERT INTO artists(artist_key,artist_name,primary_path,created_at,updated_at,last_seen_at,splined_version) VALUES('artist','Artist',?,?,?,?,'test')", params![library.join("Artist").to_string_lossy(), now, now, now]).unwrap();
         connection.execute("INSERT INTO albums(album_key,artist_key,album_name,path,tag_signature,created_at,updated_at,last_seen_at,splined_version) VALUES('album','artist','Fallback Album',?,'tags',?,?,?,'test')", params![album.to_string_lossy(), now, now, now]).unwrap();
@@ -13253,7 +11593,7 @@ mod tests {
         config.library.music_library = library.to_string_lossy().into_owned();
         config.scan.cache_dir = temp.path().join("cache").to_string_lossy().into_owned();
         let db = database_path(&config.scan.cache_dir);
-        let connection = open_database(&db, false).unwrap();
+        let connection = open_database(&db).unwrap();
         let now = sqlite_now(&connection).unwrap();
         connection.execute("INSERT INTO artists(artist_key, artist_name, primary_path, status, bypassed_count, created_at, updated_at, last_seen_at, splined_version) VALUES('tag:artist','Artist',?,'contains-bypass',1,?,?,?,'test')", params![library.join("Artist").to_string_lossy(), now, now, now]).unwrap();
         connection.execute("INSERT INTO albums(album_key,artist_key,album_name,path,tag_signature,status,cover_found,cover_path,bypassed,processed_at,selected_source,created_at,updated_at,last_seen_at,splined_version) VALUES('tag:album','tag:artist','Album',?,'tags','bypassed',1,?,1,?,'local',?,?,?,'test')", params![album.to_string_lossy(), album.join("cover.jpg").to_string_lossy(), now, now, now, now]).unwrap();
@@ -13318,7 +11658,7 @@ mod tests {
         config.library.music_library = library.to_string_lossy().into_owned();
         config.scan.cache_dir = temp.path().join("cache").to_string_lossy().into_owned();
         let db = database_path(&config.scan.cache_dir);
-        let connection = open_database(&db, false).unwrap();
+        let connection = open_database(&db).unwrap();
         let now = sqlite_now(&connection).unwrap();
         connection.execute("INSERT INTO artists(artist_key, artist_name, primary_path, created_at, updated_at, last_seen_at, splined_version) VALUES('tag:cheech','Cheech & Chong',?,?,?,?,'test')", params![library.join("Cheech & Chong").to_string_lossy(), now, now, now]).unwrap();
         connection.execute("INSERT INTO albums(album_key,artist_key,album_name,musicbrainz_albumid,path,tag_signature,created_at,updated_at,last_seen_at,splined_version) VALUES('tag:bambu','tag:cheech','Big Bambú','identified-release',?,'tags',?,?,?,'test')", params![indexed.to_string_lossy(), now, now, now]).unwrap();
@@ -13358,173 +11698,5 @@ mod tests {
         );
     }
 
-    #[test]
-    fn opposing_artwork_persistence_updates_only_target_artwork_fields() {
-        let temp = tempfile::tempdir().unwrap();
-        let library = temp.path().join("music");
-        let album = library.join("ABBA").join("Gold");
-        let other = library.join("ACDC").join("Back in Black");
-        fs::create_dir_all(&album).unwrap();
-        fs::create_dir_all(&other).unwrap();
-        File::create(album.join("01.mp3")).unwrap();
-        File::create(other.join("01.mp3")).unwrap();
-        let stale = album.join("cover.jpg");
-        image::RgbImage::from_pixel(24, 24, image::Rgb([20, 40, 60]))
-            .save_with_format(&stale, image::ImageFormat::Jpeg)
-            .unwrap();
-        let current = album.join("cover.png");
-        image::RgbImage::from_pixel(32, 28, image::Rgb([80, 40, 20]))
-            .save_with_format(&current, image::ImageFormat::Png)
-            .unwrap();
-        let other_cover = other.join("cover.jpg");
-        image::RgbImage::from_pixel(16, 16, image::Rgb([10, 20, 30]))
-            .save_with_format(&other_cover, image::ImageFormat::Jpeg)
-            .unwrap();
 
-        let mut config = Config::default();
-        config.library.music_library = library.to_string_lossy().into_owned();
-        config.scan.cache_dir = temp.path().join("cache").to_string_lossy().into_owned();
-        let db = database_path(&config.scan.cache_dir);
-        let connection = open_database(&db, false).unwrap();
-        let now = sqlite_now(&connection).unwrap();
-        connection.execute("INSERT INTO artists(artist_key,artist_name,primary_path,created_at,updated_at,last_seen_at,splined_version) VALUES('abba','ABBA',?,?,?,?,'test')", params![library.join("ABBA").to_string_lossy(), now, now, now]).unwrap();
-        connection.execute("INSERT INTO artists(artist_key,artist_name,primary_path,created_at,updated_at,last_seen_at,splined_version) VALUES('acdc','AC/DC',?,?,?,?,'test')", params![library.join("ACDC").to_string_lossy(), now, now, now]).unwrap();
-        connection.execute("INSERT INTO albums(album_key,artist_key,album_name,musicbrainz_albumid,path,tag_signature,status,cover_found,cover_path,cover_name,cover_format,cover_width,cover_height,bypassed,processed_at,timeout_until,selected_source,created_at,updated_at,last_seen_at,splined_version) VALUES('gold','abba','Gold','gold-release',?,'tags','bypassed',1,?,'cover.jpg','JPEG',24,24,1,'2026-11-01T00:00:00Z','2026-12-01T00:00:00Z','amazon',?,?,?,'test')", params![album.to_string_lossy(), stale.to_string_lossy(), now, now, now]).unwrap();
-        connection.execute("INSERT INTO albums(album_key,artist_key,album_name,musicbrainz_albumid,path,tag_signature,status,cover_found,cover_path,cover_name,cover_format,cover_width,cover_height,created_at,updated_at,last_seen_at,splined_version) VALUES('back','acdc','Back in Black','back-release',?,'tags','processed',1,?,'cover.jpg','JPEG',16,16,?,?,?,'test')", params![other.to_string_lossy(), other_cover.to_string_lossy(), now, now, now]).unwrap();
-        connection
-            .execute(
-                "UPDATE albums SET representative_file=? WHERE album_key='gold'",
-                [album.join("01.mp3").to_string_lossy()],
-            )
-            .unwrap();
-        connection
-            .execute(
-                "UPDATE albums SET representative_file=? WHERE album_key='back'",
-                [other.join("01.mp3").to_string_lossy()],
-            )
-            .unwrap();
-        connection.execute("INSERT INTO picker_inventory(inventory_key,signature_json,folders_json,generated_at,splined_version) VALUES(?,?, '{}',?,'test')", params![INVENTORY_KEY, expected_signature(&config, &config.library.music_library).to_string(), now]).unwrap();
-        drop(connection);
-
-        assert!(
-            persist_opposing_album_artwork(
-                &config,
-                "gold",
-                &album,
-                Some(&RuntimeArtworkMaterial {
-                    path: current.clone(),
-                    format: "PNG".to_string(),
-                    width: 32,
-                    height: 28,
-                }),
-            )
-            .unwrap()
-        );
-
-        let connection = Connection::open(&db).unwrap();
-        let target: (String, i64, String, String, String, String, i64, String, String, i64, i64) =
-            connection
-                .query_row(
-                    "SELECT status,bypassed,processed_at,timeout_until,selected_source,cover_path,cover_found,cover_name,cover_format,cover_width,cover_height FROM albums WHERE album_key='gold'",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?)),
-                )
-                .unwrap();
-        assert_eq!(target.0, "bypassed");
-        assert_eq!(target.1, 1);
-        assert_eq!(target.2, "2026-11-01T00:00:00Z");
-        assert_eq!(target.3, "2026-12-01T00:00:00Z");
-        assert_eq!(target.4, "amazon");
-        assert_eq!(target.5, current.to_string_lossy());
-        assert_eq!(target.6, 1);
-        assert_eq!(target.7, "cover.png");
-        assert_eq!(target.8, "PNG");
-        assert_eq!((target.9, target.10), (32, 28));
-        assert_eq!(
-            connection
-                .query_row(
-                    "SELECT cover_path FROM albums WHERE album_key='back'",
-                    [],
-                    |row| row.get::<_, String>(0)
-                )
-                .unwrap(),
-            other_cover.to_string_lossy()
-        );
-        drop(connection);
-
-        let restarted = media_snapshot(&config, false).unwrap();
-        let restarted_gold = restarted
-            .albums
-            .iter()
-            .find(|item| item.album_key == "gold")
-            .unwrap();
-        assert_eq!(restarted_gold.cover_path, current.to_string_lossy());
-        assert_eq!(restarted_gold.status, "bypassed");
-
-        fs::remove_file(&current).unwrap();
-        fs::remove_file(&stale).unwrap();
-        fs::write(album.join("cover.png"), b"corrupt artwork").unwrap();
-        assert!(persist_opposing_album_artwork(&config, "gold", &album, None).unwrap());
-        let connection = Connection::open(&db).unwrap();
-        let missing: (i64, Option<String>, String, i64, String) = connection
-            .query_row(
-                "SELECT cover_found,cover_path,status,bypassed,selected_source FROM albums WHERE album_key='gold'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-            )
-            .unwrap();
-        assert_eq!(
-            missing,
-            (0, None, "bypassed".to_string(), 1, "amazon".to_string())
-        );
-    }
-
-    #[test]
-    fn opposing_artwork_persistence_ignores_comp_album_authority() {
-        let temp = tempfile::tempdir().unwrap();
-        let library = temp.path().join("music");
-        let album = library.join("Various Artists").join("COMP");
-        fs::create_dir_all(&album).unwrap();
-        File::create(album.join("01.mp3")).unwrap();
-        let cover = album.join("cover.jpg");
-        image::RgbImage::from_pixel(16, 16, image::Rgb([10, 20, 30]))
-            .save_with_format(&cover, image::ImageFormat::Jpeg)
-            .unwrap();
-        let mut config = Config::default();
-        config.library.music_library = library.to_string_lossy().into_owned();
-        config.scan.cache_dir = temp.path().join("cache").to_string_lossy().into_owned();
-        let db = database_path(&config.scan.cache_dir);
-        let connection = open_database(&db, false).unwrap();
-        let now = sqlite_now(&connection).unwrap();
-        connection.execute("INSERT INTO artists(artist_key,artist_name,primary_path,created_at,updated_at,last_seen_at,splined_version) VALUES('va','Various Artists',?,?,?,?,'test')", params![library.join("Various Artists").to_string_lossy(), now, now, now]).unwrap();
-        connection.execute("INSERT INTO albums(album_key,artist_key,album_name,path,tag_signature,status,cover_found,created_at,updated_at,last_seen_at,splined_version) VALUES('comp','va','COMP',?,'tags','processed',0,?,?,?,'test')", params![album.to_string_lossy(), now, now, now]).unwrap();
-        connection.execute("INSERT INTO picker_inventory(inventory_key,signature_json,folders_json,generated_at,splined_version) VALUES(?,?, '{}',?,'test')", params![INVENTORY_KEY, expected_signature(&config, &config.library.music_library).to_string(), now]).unwrap();
-        drop(connection);
-
-        assert!(
-            !persist_opposing_album_artwork(
-                &config,
-                "comp",
-                &album,
-                Some(&RuntimeArtworkMaterial {
-                    path: cover,
-                    format: "JPEG".to_string(),
-                    width: 16,
-                    height: 16,
-                }),
-            )
-            .unwrap()
-        );
-        let connection = Connection::open(db).unwrap();
-        assert_eq!(
-            connection
-                .query_row(
-                    "SELECT cover_found FROM albums WHERE album_key='comp'",
-                    [],
-                    |row| row.get::<_, i64>(0)
-                )
-                .unwrap(),
-            0
-        );
-    }
 }

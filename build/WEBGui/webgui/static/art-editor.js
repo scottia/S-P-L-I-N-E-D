@@ -567,14 +567,36 @@ const artEditor = (() => {
     if (!art) clearArtistPreviewStyle("#selectedFrame .selected-image");
     setStatus("File preview ready", "ready");
   }
-  function saveLabel() {
+  function canSaveAlbum() {
+    const album = state.album, decision = activeArtworkDecision();
+    if (state.editorMode !== "album" || !album?.embedded_meta?.save_existing_sha256 ||
+        !album.static_cover_found || album.fallback || albumArtworkIsComplete(album) ||
+        albumEmbedIsStaged(album.id) || state.reviewCleared || $("compareCovers").checked) return false;
+    // Save accepts the files on disk. Never silently discard a new choice or an edit.
+    return (!decision || decision.jobKind === "scan" && decision.context?.album_id === album.id &&
+        decision.kind !== "musicbrainz-results" && !decision.selected) &&
+      !state.selectedCover && !squareEdited("album") && editableArtworkSource() === album.cover;
+  }
+  function saveLabel(accept = canSaveAlbum()) {
+    $("saveAlbum").hidden = !accept;
+    $("saveAlbum").disabled = !accept || state.writePending || state.queuedDecisionPending;
+    $("previewFiles").hidden = accept;
+    const evidence = $("albumEvidence");
+    evidence.hidden = !accept;
+    if (accept) {
+      const count = state.album.tracks;
+      const message = state.writePending ? "Verifying covers…" :
+        (count === 1 ? "1 track" : count + " tracks") + " · Save Album leaves files unchanged";
+      if (evidence.textContent !== message) evidence.textContent = message;
+    }
     const art = active(), kind = activeFxTarget();
     if (!art && !["album", "comp"].includes(kind)) return;
     const decision = activeArtworkDecision();
     const changed = art ? dirty() : squareEdited(kind) || !!(decision?.selected ||
       Number.isInteger(decision?.selectedResult) || Number.isInteger(decision?.selectedExisting) ||
       (kind === "album" ? state.selectedCover : uploadedCompArtwork()));
-    const status = art ? state.artistArtWritePending ? "Writing" : changed ? "Unsaved" : "Saved"
+    const status = accept ? state.writePending ? "Verifying" : "Ready to save"
+      : art ? state.artistArtWritePending ? "Writing" : changed ? "Unsaved" : "Saved"
       : state.writePending || state.pendingCompWrite ? "Writing" : changed ? "Unsaved"
       : kind === "album" && albumEmbedIsStaged(state.album?.id) ? "Staged"
       : editableArtworkSource() || kind === "comp" && $("selectedFrame").querySelector("img") ? "Saved" : "Choose artwork";
@@ -611,7 +633,8 @@ const artEditor = (() => {
       if (part !== "package") component = part;
       if (part === "package") book().themed = state.themedPackaging;
     }
-    saveLabel(); sizes();
+    const accept = album && canSaveAlbum();
+    saveLabel(accept); sizes();
     root.dataset.subject = part;
     root.dataset.panel = tool;
     const canFit = art || album || comp;
@@ -643,7 +666,7 @@ const artEditor = (() => {
     $("artTools").hidden = !art && !album && tool === "images" && !results;
     $("partTabs").hidden = !art;
     $("individualFiles").hidden = part !== "package";
-    $("previewFiles").hidden = !canFit;
+    $("previewFiles").hidden = !canFit || accept;
     $("previewFiles").disabled = busy || (compare ? state.compare.size < 2 : !available);
     const label = compare ? "Compare Files" : "Preview Files";
     if ($("previewFiles").textContent !== label) $("previewFiles").textContent = label;
@@ -714,6 +737,9 @@ const artEditor = (() => {
       renderCandidates();
       sync("album");
     };
+    $("saveAlbum").onclick = () => {
+      if (canSaveAlbum()) runAction(() => runProcessingCommand("Verifying existing album covers…", saveExistingAlbum));
+    };
     $("previewFiles").onclick = () => {
       if (document.documentElement.dataset.task === "album" && $("compareCovers").checked &&
           activeArtworkDecision()?.kind !== "musicbrainz-results") showCandidateComparison();
@@ -742,7 +768,7 @@ const artEditor = (() => {
       if ($("fileSizes") && event.target.matches(".selected-image")) sizes();
     }, true);
   }
-  return {sync, open, bind, prepare, beforeCandidate, afterCandidate, active,
+  return {sync, open, bind, canSaveAlbum, prepare, beforeCandidate, afterCandidate, active,
     refreshFit, rasterPng, outputFit, fitCover, gestureTarget, placement, squareEdited,
     target: () => component, currentFiles};
 })();

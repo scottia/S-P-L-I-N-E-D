@@ -105,13 +105,13 @@ reuse of the v2 directory count, mounts or legacy thumbnail registry.
 2. **WebGUI.** [Storage](../build/WEBGui/webgui/storage.py) reads the same
    registry. Replace the `installation_storage` v2 fallback, align
    `configured_storage` with `_config/webgui/config.toml`, retain path containment
-   and the default/provider cache choice. Align the [example](../build/WEBGui/docker/config.example.toml),
+   and the default/provider cache choice. Align the [example](../build/WEBGui/webgui/config.example.toml),
    [credentials](../build/WEBGui/webgui/credentials.py) and [image](../build/WEBGui/Dockerfile).
    Setup requires only the new PostgreSQL connection and the user's media
    mapping. Navidrome and provider credentials remain optional and local.
-3. **Docker.** Align [Compose](../build/WEBGui/docker/compose.yaml),
-   [evaluation Compose](../build/WEBGui/docker/compose.splined-dev.yaml) and
-   [environment example](../build/WEBGui/docker/.env.example).
+3. **Docker.** Align [Compose](../build/WEBGui/compose.yaml),
+   [evaluation Compose](https://github.com/scottia/S-P-L-I-N-E-D/blob/d4b0192c77f0b8b3d275fe5660e874986d8cea9b/build/WEBGui/docker/compose.splined-dev.yaml) and
+   [environment example](https://github.com/scottia/S-P-L-I-N-E-D/blob/d4b0192c77f0b8b3d275fe5660e874986d8cea9b/build/WEBGui/docker/.env.example).
    Map the selected host `v4_common` subdirectories to corresponding
    `/v4_common` container paths. Align `SPLINED_STORAGE_DIRECTORY` where used,
    `SPLINED_STORAGE_ROOT`, config, service identity and writable permissions.
@@ -120,7 +120,7 @@ reuse of the v2 directory count, mounts or legacy thumbnail registry.
    Keep applicable log, cache, settings, credential, managed art and staging
    mounts. Verify both rendered variants before running a disposable install.
 4. **Maintenance.** Audit [Windows](../build/Windows/src/storage_maintenance.rs)
-   and [WebGUI](../build/WEBGui/webgui/storage_maintenance.py) cleanup by
+   and [WebGUI](https://github.com/scottia/S-P-L-I-N-E-D/blob/d4b0192c77f0b8b3d275fe5660e874986d8cea9b/build/WEBGui/webgui/storage_maintenance.py) cleanup by
    purpose. Preserve active work, queues, original art, config and credential
    boundaries. Remove legacy discovery, backup restoration and SNAP tasks.
    Retain directory choices within v4 and applicable settings-only backups.

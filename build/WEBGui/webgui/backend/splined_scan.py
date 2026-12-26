@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -1027,9 +1028,14 @@ def _manual_emit_existing_artwork(
             cover_width=int(candidate.width),
             cover_height=int(candidate.height),
         )
-        identity = str(row.get("album_path") or cover).casefold()
+        identity = row.get("source_album_key") or str(row.get("album_path") or cover).casefold()
         if not identity or identity in seen or not cover.is_file():
             continue
+        if row.get("match_keys"):
+            try:
+                row["cover_sha256"] = hashlib.sha256(cover.read_bytes()).hexdigest()
+            except OSError:
+                continue
         seen.add(identity)
         eligible_rows.append(row)
         items.append(
@@ -1042,7 +1048,12 @@ def _manual_emit_existing_artwork(
                     row.get("musicbrainz_releasegroupid") or ""
                 ),
                 "kind": kind,
-                "album_ref": hashlib.sha256(identity.encode("utf-8")).hexdigest() if artist_album else "",
+                "comp_match": row.get("comp_match", ""),
+                "related": row.get("related", ""),
+                "year": row.get("year", ""),
+                "match_keys": row.get("match_keys", []),
+                "album_ref": hashlib.sha256(identity.encode("utf-8")).hexdigest()
+                             if artist_album and not row.get("related") else "",
                 "width": int(row.get("cover_width") or 0),
                 "height": int(row.get("cover_height") or 0),
                 "bytes": cover.stat().st_size,
@@ -1296,7 +1307,7 @@ def _manual_choose_release(
             return "requery", None, fields
         if (
             isinstance(payload, dict)
-            and payload.get("action") in {"use-existing", "webgui-embed-existing"}
+            and payload.get("action") in {"use-existing", "webgui-embed-existing", "webgui-embed-matches"}
         ):
             try:
                 existing_number = int(payload.get("number", 0))
@@ -1304,6 +1315,8 @@ def _manual_choose_release(
                 existing_number = 0
             rows = list(existing_rows or [])
             if 1 <= existing_number <= len(rows):
+                if payload["action"] == "webgui-embed-matches":
+                    return "embed-matches", rows[existing_number - 1], payload
                 changes = {}
                 artwork = payload.get("artwork")
                 if payload.get("action") == "webgui-embed-existing" and isinstance(artwork, dict):
@@ -1479,6 +1492,7 @@ def _manual_track_authority(
         recording_id,
         getattr(track, "compilation", None),
         artist_id,
+        getattr(track, "isrc", None),
     )
 
 
@@ -1556,8 +1570,10 @@ def run_manual_compilation_album(
     prepare_selected_artwork: Any | None = None,
     persist_track_authority: Any | None = None,
     verify_embedded_artwork: Any | None = None,
-    publish_verified_write: Any | None = None,
+    refresh_verified_track: Any | None = None,
+    embed_matching_tracks: Any | None = None,
     local_artwork_lookup: Any | None = None,
+    verify_comp_identity: Any | None = None,
     musicbrainz_results_first: bool = False,
     selected_artist_name: str = "",
     selected_artist_id: str = "",
@@ -1630,8 +1646,10 @@ def run_manual_compilation_album(
                 f"{core.gray('not explicitly selected')} · skipped"
             )
             continue
-        if track_context is not None:
-            track_context(track)
+        if track_context is not None and track_context(track) is False:
+            # Already written and verified by an earlier choice in this review.
+            completed_paths.add(str(track.path))
+            continue
         if str(track.path) in completed_paths and str(track.path) not in explicit_targets:
             print(
                 f"    {core.cyan('Progress:'):11} "
@@ -1731,10 +1749,6 @@ def run_manual_compilation_album(
                 discovery_cache = state.setdefault("mb_discovery_results", {})
                 identity_cache = state.setdefault("mb_discovery_identity", {})
                 used_discovery_cache = False
-                if advanced_search is None and not discovery_results and cache_key in discovery_cache:
-                    discovery_results = list(discovery_cache[cache_key])
-                    discovery_identity = identity_cache.get(cache_key)
-                    used_discovery_cache = True
                 authority_track = _manual_track_authority(
                     track,
                     artist_id=discovery_artist_ids,
@@ -1748,6 +1762,9 @@ def run_manual_compilation_album(
                     current_album_path=album.path,
                     release_mbid="",
                     include_artist_albums=True,
+                    # MusicBrainz focuses the selected artist. Navidrome must
+                    # compare the actual file's entire credit, including guests.
+                    original_track=track if not remote_search_requested else None,
                     album_tracks=state.setdefault("comp_local_album_tracks", {}),
                 )
                 discovery_existing_rows = _manual_emit_existing_artwork(
@@ -1755,14 +1772,23 @@ def run_manual_compilation_album(
                     cache,
                     str(cfg.get("output", {}).get("file_name") or "cover"),
                 )
-                local_album_found = any(row.get("kind", "").startswith("artist-album-cover")
-                                        for row in discovery_existing_rows)
+                comp_matches = sum(bool(row.get("comp_match")) for row in discovery_existing_rows)
+                local_match_found = comp_matches > 0 or any(
+                    row.get("kind", "").startswith("artist-album-cover") and not row.get("related")
+                    for row in discovery_existing_rows
+                )
+                # Keep suggestions on screen while looking up a different version or credit.
+                related_only = not local_match_found and any(row.get("related") for row in discovery_existing_rows)
                 local_first = (
-                    musicbrainz_results_first and not remote_search_requested
-                    and (target_track_paths is None or local_album_found)
+                    (musicbrainz_results_first or local_match_found) and not remote_search_requested
+                    and not related_only and (target_track_paths is None or local_match_found)
                     and not discovery_results and bool(discovery_existing_rows)
                     and comp_report_policy()["existing_artwork"]["show_before_remote_search"]
                 )
+                if not local_first and advanced_search is None and not discovery_results and cache_key in discovery_cache:
+                    discovery_results = list(discovery_cache[cache_key])
+                    discovery_identity = identity_cache.get(cache_key)
+                    used_discovery_cache = True
                 if advanced_search is not None and options is not None:
                     if discovery_identity is None:
                         discovery_identity = core.compilation_resolve_advanced_interactive(
@@ -1831,11 +1857,14 @@ def run_manual_compilation_album(
                             cache,
                             str(cfg.get("output", {}).get("file_name") or "cover"),
                         )
+                diagnostics = [search_error, *(getattr(discovery_identity, "warnings", ()) or ())]
+                http_codes = sorted(set(re.findall(r"\bHTTP\s+(\d{3})\b", " ".join(map(str, diagnostics)))))
                 core.debug_log(
                     "compilation.manual.discovery "
                     f"file={str(track.path)!r} results={len(discovery_results)} "
                     f"local_artwork={len(discovery_existing_rows)} local_first={local_first} "
-                    f"cached={used_discovery_cache} "
+                    f"comp_matches={comp_matches} cached={used_discovery_cache} "
+                    f"mb_http={','.join(http_codes) or '-'} "
                     f"elapsed_ms={int((core.time.perf_counter() - discovery_started) * 1000)}"
                 )
                 if (
@@ -1930,6 +1959,17 @@ def run_manual_compilation_album(
                         discovery_results = []
                         remote_search_requested = True
                         continue
+                    if decision == "embed-matches":
+                        if mode != "write" or embed_matching_tracks is None:
+                            raise ValueError("Matching tracks require a writable COMP report")
+                        paths = embed_matching_tracks(discovered_item, changes)
+                        completed_paths.update(str(t.path) for t in tracks if str(t.path) in paths)
+                        summary.installed += len(paths)
+                        summary.resolved += len(paths)
+                        summary.selected += len(paths)
+                        resolved_tracks += 1
+                        leave_track_unchanged = True
+                        break
                     if decision == "uploaded":
                         selected = discovered_item
                         selected_artwork_request = changes["webgui_artwork"]
@@ -2024,12 +2064,19 @@ def run_manual_compilation_album(
                         selected_release_item = None
                         # Exact local matches corroborate the current track's own tags.
                         # A title suggestion never supplies completion authority.
-                        authority_completion_validated |= (
-                            selected_local_row.get("kind") == "artist-album-cover"
-                            and len(recording_ids) == 1
+                        original_ids = (
+                            len(recording_ids) == 1
                             and authority["recording_id"] == recording_ids[0]
                             and authority["artist_id"] in artist_ids
                         )
+                        if original_ids and (selected_local_row.get("kind") == "artist-album-cover"
+                                             or selected_local_row.get("comp_match") == "navidrome"):
+                            authority_completion_validated = True
+                        # Reuse the finished image independently of the destination
+                        # Recording ID. Check the destination just as Save COMP does.
+                        if (original_ids and selected_local_row.get("comp_match") and verify_comp_identity
+                                and not authority_completion_validated):
+                            authority_completion_validated = verify_comp_identity(recording_ids[0], set(artist_ids))
                         direct_existing_embed = decision == "existing-embed"
                         selected_artwork_request = changes.get("webgui_artwork")
                         authority["release_id"] = str(
@@ -2572,16 +2619,8 @@ def run_manual_compilation_album(
                         "Recording and Artist authority remains unresolved; the track remains pending",
                         unresolved_items,
                     )
-                coordination_policy = comp_report_policy()["coordination"]
-                if (
-                    publish_verified_write is not None
-                    and coordination_policy["publish_verified_artwork_write"]
-                    and (
-                        completion_recorded
-                        or coordination_policy["publish_unresolved_identity_write"]
-                    )
-                ):
-                    publish_verified_write(track, artwork)
+                if refresh_verified_track is not None:
+                    refresh_verified_track(track, artwork)
                 summary.installed += 1
                 action = (
                     "EMBEDDED ART REPLACED"
@@ -2682,7 +2721,7 @@ _BYPASS_OVERRIDE = False
 
 
 def bypass_history_path(cache_dir: Path) -> Path:
-    return Path(cache_dir) / "splined.db"
+    return Path(cache_dir) / "workspace"
 
 
 def load_bypass_history(path: Path) -> dict[str, Any]:

@@ -619,11 +619,11 @@ jobs:
                         --cache-from type=gha,version=2,timeout=1m,scope=splined-official-release-webgui)
           fi
           docker buildx build --progress=plain "${cache_args[@]}" --load \
-            --build-arg SPLINED_BUILD_CHANNEL=dev \
+            --build-arg SOURCE_COMMIT="$RELEASE_COMMIT" \
             --label "org.opencontainers.image.source=https://github.com/scottia/S-P-L-I-N-E-D" \
             --label "org.opencontainers.image.version=$RELEASE_VERSION" \
             --label "org.opencontainers.image.revision=$RELEASE_COMMIT" \
-            --file build/WEBGui/Dockerfile --tag splined-webgui:evaluation-test .
+            --file build/WEBGui/Dockerfile --tag splined-webgui:evaluation-test build/WEBGui
           image=splined-webgui:evaluation-test
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$RELEASE_COMMIT"
           # Read the packaged version without starting the application or a database.
@@ -643,7 +643,7 @@ jobs:
           set -euo pipefail
           mkdir -p webgui-evaluation/release-assets
           git archive --format=tar "$CANDIDATE_COMMIT" -- \
-            build/WEBGui schema docs .dockerignore README.md LICENSE PRIVACY.md SECURITY.md SUPPORT.md |
+            build/WEBGui build/navidrome_export.py build/navidrome_inventory.py schema docs .dockerignore README.md LICENSE PRIVACY.md SECURITY.md SUPPORT.md |
             gzip -n > webgui-evaluation/release-assets/splined-webgui-python.tar.gz
       - name: Create non-publishable WebGUI evaluation provenance
         if: ${{ steps.reuse.outputs.reused != 'true' }}

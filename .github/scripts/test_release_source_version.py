@@ -24,10 +24,15 @@ from source_version import (
 
 
 class ReleaseSourceVersionTests(unittest.TestCase):
-    def test_current_windows_and_webgui_sources_match(self) -> None:
+    def test_source_versions_and_release_line(self) -> None:
         versions = source_versions(ROOT)
-        self.assertEqual(len(set(versions.values())), 1, versions)
-        self.assertEqual(current_source_version(ROOT), next(iter(versions.values())))
+        if versions["webgui_version"] == "4.0.0-dev":
+            self.assertEqual(versions["webgui_user_agent"], "3.0.56")
+            self.assertEqual(current_source_version(ROOT), "3.0.55")
+            self.assertEqual({v for k, v in versions.items() if k.startswith("windows_")}, {"3.0.55"})
+        else:
+            self.assertEqual(len(set(versions.values())), 1, versions)
+            self.assertEqual(current_source_version(ROOT), next(iter(versions.values())))
 
     def test_source_preparation_advances_one_patch_and_stamps_every_field(self) -> None:
         current = current_source_version(ROOT)
@@ -86,6 +91,7 @@ class ReleaseSourceVersionTests(unittest.TestCase):
                 (test_root / "schema" / "sentinel.json").write_text("{}\n")
             stamp_release_version(stamped_root, release_version)
             self.assertEqual(current_source_version(stamped_root), release_version)
+            self.assertEqual(set(source_versions(stamped_root).values()), {release_version})
             self.assertEqual(
                 release_product_digest(source_root),
                 release_product_digest(stamped_root),
