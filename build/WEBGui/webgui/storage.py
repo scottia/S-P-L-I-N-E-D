@@ -1,4 +1,4 @@
-"""Installation storage paths shared by the server and its processing backend."""
+"""Installation storage paths shared by the WebGUI and the artwork worker."""
 
 import json
 import os
@@ -6,6 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 
 PATHS = json.loads(Path(__file__).with_name("storage-paths.json").read_text(encoding="utf-8"))
+WEB_PATHS = {key for key in PATHS if "sqlite" not in key and not key.endswith("_windows") and key != "diagnostics"}
 WORKSPACES = {
     "web-candidates": "album_art_candidates",
     "artist-candidates": "artist_art_candidates",
@@ -15,20 +16,6 @@ WORKSPACES = {
     "uploads": "uploads",
     "web-images": "web_images",
 }
-OLD_SETTINGS = {
-    "scan": ("cache_dir", "temporary_cache_dir", "shared_artist_art_dir", "log_dir", "history_dir"),
-    "credentials": ("credential_dir",),
-    "samples": ("sample_dir",),
-    "fanarttv": ("credential_file",),
-    "lastfm": ("credential_file",),
-    "musicbrainz": ("token_file",),
-}
-
-
-def artist_art_name_key(name):
-    from splined_artist_unicode import search_literal
-
-    return "name-" + sha256(search_literal(name).encode()).hexdigest()[:32]
 
 
 def navidrome_artwork_filename(server, cover_id, size):
@@ -49,29 +36,75 @@ def sample_path(root, artist, album, provider, extension):
     return root / sample_component(artist) / sample_component(album) / f"{sample_component(provider)}.sample.{extension}"
 
 
+
+def local_path(path):
+    """Reject aliases before opening or creating anything in the installation."""
+    path = Path(path)
+    if not path.is_absolute() or ".." in path.parts or any(
+            p.casefold() == "v2_common" for p in path.parts):
+        raise ValueError("Choose a dedicated absolute v4_common location")
+    for entry in [*reversed(path.parents), path]:
+        if entry.is_symlink() or entry.is_junction():
+            raise ValueError(f"Redirected path: {entry}")
+    if path.is_file() and path.stat().st_nlink != 1:
+        raise ValueError("Linked file is outside the installation")
+    return path
+
+
+OLD_SETTINGS = {
+    "scan": ("cache_dir", "temporary_cache_dir", "shared_artist_art_dir", "log_dir", "history_dir"),
+    "credentials": ("credential_dir",),
+    "samples": ("sample_dir",),
+    "fanarttv": ("credential_file",),
+    "lastfm": ("credential_file",),
+    "musicbrainz": ("token_file",),
+}
+
+
+def artist_art_name_key(name):
+    from splined_artist_unicode import search_literal
+
+    return "name-" + sha256(search_literal(name).encode()).hexdigest()[:32]
+
+
 class Storage:
     def __init__(self, root):
-        root = Path(root)
-        if not root.is_absolute() or ".." in root.parts:
-            raise ValueError("SPLINED storage_root must be an absolute directory")
-        self.root = root.resolve()
+        self.root = local_path(root)
+        if self.root.name != "v4_common":
+            raise ValueError("Storage root must end in v4_common")
 
     def path(self, purpose):
-        path = self.root / PATHS[purpose]
-        if not path.resolve().is_relative_to(self.root):
-            raise ValueError(f"SPLINED storage path escapes its root: {purpose}")
-        return path
+        if purpose not in WEB_PATHS:
+            raise KeyError(purpose)
+        relative = Path(PATHS[purpose])
+        if relative.parts[:2] == ("_cache", "tmp"):
+            relative = Path("_cache", "tmp", "webgui", *relative.parts[2:])
+        elif purpose in ("comp_work", "comp_report"):
+            relative /= "webgui"
+        return local_path(self.root / relative)
+
+    def setup(self):
+        for key in WEB_PATHS:
+            self.path(key).mkdir(parents=True, exist_ok=True, mode=0o700)
+        return self
+
+    def credential(self, name):
+        if name not in ("postgres", "navidrome"):
+            raise ValueError("Unknown credential")
+        return local_path(self.path("credentials_webgui") / (name + ".secret"))
 
     @property
     def config_file(self):
-        return self.path("config_webgui") / "config.toml"
+        return local_path(self.path("config_webgui") / "config.toml")
 
     def workspaces(self):
         return {kind: self.path(purpose) for kind, purpose in WORKSPACES.items()}
 
     def thumbnail_cache(self):
-        mode = "navidrome" if (self.path("credentials_webgui") / "navidrome.json").is_file() else "default_thumb_cache"
+        provider = local_path(self.path("credentials_webgui") / "navidrome.json")
+        mode = "navidrome" if provider.is_file() or self.credential("navidrome").is_file() else "default_thumb_cache"
         return self.path(mode)
+
 
     def apply_to(self, cfg):
         for table, keys in OLD_SETTINGS.items():
@@ -81,11 +114,6 @@ class Storage:
             for key in keys:
                 fields.pop(key, None)
         cfg["storage_root"] = str(self.root)
-
-
-def installation_storage():
-    selected = os.environ.get("SPLINED_STORAGE_ROOT")
-    return Storage(selected or Path("/config/v2_common").absolute())
 
 
 def configured_storage(config_file, cfg):
@@ -98,3 +126,7 @@ def configured_storage(config_file, cfg):
         return storage
     selected = cfg.get("storage_root")
     return Storage(selected) if selected else None
+
+
+def installation_storage():
+    return Storage(os.environ.get("SPLINED_STORAGE_ROOT", "/v4_common"))

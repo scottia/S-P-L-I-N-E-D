@@ -25,7 +25,6 @@ const GRAPHICAL_ENHANCEMENT_DEFAULTS = {
     soundtrack: {name: "SOUNDTRACK", background: "#4B0082", frame: "#B49B00", letters: "#B49B00"},
     various: {name: "VARIOUS", background: "#654321", frame: "#32DDA0", letters: "#32DDA0"},
     artist: {name: "ARTIST", background: "#006B3C", frame: "#D9AD43", letters: "#D9AD43"},
-    override: {name: "OVERRIDE", background: "#D3D3D3", frame: "#FFFFFF", letters: "#FF344F"},
   },
   frame_styles: {
     complete: {name: "Complete", color: "#32DDA0"},
@@ -96,12 +95,9 @@ const state = {
   sourceOrder: [],
   sourcePolicies: {}, artistSourceEnabled: [],
   sourceCounts: {artist: {}, cover: {}},
-  libraryLoading: false, libraryReady: false, artistMetadataRequest: 0, artistQuery: "",
+  libraryLoading: false, libraryReady: false, artistMetadataRequest: 0, artistQuery: "", artistLetter: "",
   artistProjectionRetry: 0,
   activeActionId: "", artistInfoExpanded: false, overviewSongsAndGenresVisible: true,
-  albumOverrides: new Map(), albumOverrideRevision: 0,
-  compTrackOverrides: new Map(), compTrackOverrideRevision: 0,
-  compReportSwap: null,
   statusRevision: 0, statusType: "ready",
   statusBar: {intensity: "Full", position: "Top", size: "Small"},
   indexStatus: null, indexJobId: null, indexActionPending: "", indexStatusRevision: null, submittedIndexJobId: null, publishedIndexJobId: null,
@@ -272,6 +268,27 @@ function node(tag, className = "", text) {
   if (text !== undefined) element.textContent = text;
   return element;
 }
+function openExternalPage(url) {
+  // A Home Screen WebGUI on iOS normally opens HTTPS in its embedded viewer.
+  // Request Safari only there. Keep real HTTPS hrefs available for copying.
+  const safari = navigator.standalone === true && url.startsWith("https://");
+  window.open(safari ? "x-safari-" + url : url, "_blank", "noopener,noreferrer");
+}
+function externalLink(link, url) {
+  link.target = "_blank";
+  link.rel = "external noopener noreferrer";
+  if (!/^https?:\/\//i.test(url)) {
+    link.removeAttribute("href");
+    return link;
+  }
+  link.href = url;
+  if (navigator.standalone === true) link.onclick = event => {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    openExternalPage(link.href);
+  };
+  return link;
+}
 function imageSource(src) {
   const dynamic = typeof src === "string" && src.startsWith("/api/image/");
   return dynamic && state.server && !state.server.animate_webp_preview
@@ -399,7 +416,6 @@ function clearFocusCandidates() {
   state.fallbackTrackSelection = null;
   state.fallbackPreviewMode = false; state.fallbackReportExpanded = true; state.fallbackHelpExpanded = false;
   state.compGroups = []; state.compReportVisible = false; state.compReportLoading = false; state.compPreviewMode = false;
-  state.compReportSwap = null;
   state.compPendingOnly = false;
   state.compCollapsed.clear(); state.compTrack = null; state.compRunIndex = -1;
   ++state.compTrackRequest; ++state.compStatusRequest; ++state.compReportRequest;
@@ -476,7 +492,7 @@ function candidateSelectionKey(candidate) {
   return [queueValue, candidate.image || "", candidate.source || "", candidate.name || candidate.title || ""].join("\u001f");
 }
 // Raw statuses still drive the independent Album State and processing views.
-const RAW_MEDIA_STATUSES = ["incomplete", "processed", "bypassed", "partial", "overridden", "albumsComplete"];
+const RAW_MEDIA_STATUSES = ["incomplete", "processed", "bypassed", "partial", "albumsComplete"];
 function activeMediaStatePolicy() { return state.mediaStatePolicy || state.server?.media_state_policy || {}; }
 function activeMediaClassification() { return state.server?.media_classification || {}; }
 function classificationTheme() { return state.theme === "light" ? "light" : "dark"; }
@@ -486,11 +502,9 @@ function classificationColor(key, group, index = 0, settings = activeMediaClassi
   return String(settings.colors?.[key]?.[index] || "");
 }
 function classificationEnabled(key) { return activeMediaClassification().enabled?.[key] !== false; }
-function classificationSharing() { return activeMediaClassification().sharing_enabled === true; }
-function rankedClassification(keys, overrideKey = "", settings = activeMediaClassification()) {
+function rankedClassification(keys, settings = activeMediaClassification()) {
   const applicable = new Set(keys);
-  if (settings.sharing_enabled && overrideKey && applicable.has(overrideKey) && settings.enabled?.[overrideKey] !== false) return overrideKey;
-  return [...applicable].filter(key => key !== overrideKey && settings.enabled?.[key] !== false)
+  return [...applicable].filter(key => settings.enabled?.[key] !== false)
     .sort((left, right) => Number(settings.ranks?.[left] || 255) - Number(settings.ranks?.[right] || 255))[0] || "";
 }
 function mediaPolicyColor(colorName, light = false) {
@@ -506,8 +520,7 @@ function classificationDefinitions() {
   return state.server?.album_status_key;
 }
 function classificationRows(group, settings = activeMediaClassification()) {
-  const rows = (group?.rows || []).filter(row => (!row.sharing_only || settings.sharing_enabled)
-    && settings.enabled?.[row.key] !== false);
+  const rows = (group?.rows || []).filter(row => settings.enabled?.[row.key] !== false);
   return group?.rankable ? rows.sort((a, b) =>
     Number(settings.ranks?.[a.key] || 0) - Number(settings.ranks?.[b.key] || 0)) : rows;
 }
@@ -518,13 +531,13 @@ function keyNameRule(target, keys, settings = activeMediaClassification()) {
   const types = Array.isArray(target) ? target : [target];
   const key = keys.filter(id => types.includes(settings.types?.[id])
       && settings.enabled?.[id] !== false
-      && (id !== "album_name_override" || settings.sharing_enabled))
+  )
     .sort((left, right) => settings.ranks[left] - settings.ranks[right])[0] || "";
   const uiKeys = {
     artist_missing_art: "bypassed", artist_complete: "albumsComplete",
     album_name_comp_pending: "compPending", album_name_missing_art: "bypassed",
     album_name_cover_present: "processed", album_name_mismatched: "partial",
-    album_name_override: "overridden", album_name_error: "incomplete",
+    album_name_error: "incomplete",
   };
   return {key, ui_status_key: uiKeys[key] || "",
     hex: settings.disabled?.key_name ? "" : settings.colors?.[key]?.[0] || ""};
@@ -537,8 +550,7 @@ function classifyMediaState(scope, conditions, settings = activeMediaClassificat
     evidence.has("comp_pending_artwork") && "album_name_comp_pending",
     evidence.has("cover_present") && "album_name_cover_present",
     evidence.has("embedding_issues") && "album_name_mismatched",
-    (evidence.has("all_albums_complete_or_overridden") || evidence.has("tracks_complete")) && "artist_complete",
-    evidence.has("opposing_override") && "album_name_override",
+    (evidence.has("all_albums_complete") || evidence.has("tracks_complete")) && "artist_complete",
     evidence.has("incomplete_tracks") && "album_name_error",
   ].filter(Boolean), settings);
 }
@@ -550,15 +562,15 @@ function artistFileListName(artist, settings = activeMediaClassification(), targ
     missingArtistArt === true && "missing_artist_art",
     known.has_missing_album_art === true && "missing_art",
     missingArtistArt === false
-      && (known.all_albums_complete_or_overridden ?? (status === "albumsComplete"))
-      && "all_albums_complete_or_overridden",
+      && (known.all_albums_complete ?? (status === "albumsComplete"))
+      && "all_albums_complete",
     (known.has_embedding_issues ?? (status === "partial")) && "embedding_issues",
-    (known.has_albums_remaining ?? (status === "incomplete")) && "incomplete_tracks",
+    // Pending imports and unprocessed COMP tracks do not prove an error.
+    artist.has_processing_error === true && "incomplete_tracks",
     Array.isArray(target) && (artist.has_album_cover === true
       || settings.webp?.album_name_cover_present && artist.has_album_webp === true) && "cover_present",
     Array.isArray(target) && settings.webp?.album_name_missing_art
       && artist.has_album_without_webp === true && "missing_art",
-    Array.isArray(target) && artist.has_album_override === true && "opposing_override",
   ].filter(Boolean);
   return classifyMediaState(target, evidence, settings);
 }
@@ -566,7 +578,7 @@ function artistDisplayNameRule(artist, settings = activeMediaClassification()) {
   const rule = artistFileListName(artist, settings);
   const known = artist.last_known_classification || artist;
   const artPresent = (artist.missing_artist_art ?? known.missing_artist_art) === false;
-  const complete = known.all_albums_complete_or_overridden ?? (rawMediaStatusKey(artist) === "albumsComplete");
+  const complete = known.all_albums_complete ?? (rawMediaStatusKey(artist) === "albumsComplete");
   if (rule.key || !artPresent || complete) return rule;
   const albumCountRule = artistFileListName(artist, settings, ["ARTIST", "ALBUM"]);
   return settings.types?.[albumCountRule.key] === "ALBUM" ? albumCountRule : rule;
@@ -578,6 +590,8 @@ function applyArtistFileListName(element, artist) {
   element.dataset.mediaStatus = name.ui_status_key;
   element.style.setProperty("--status-color", name.hex || fallback);
   element.style.setProperty("--status-color-light", name.hex || fallback);
+  const count = element.querySelector(".row-copy small");
+  if (count) count.style.color = artistFileListName(artist, settings, ["ARTIST", "ALBUM"]).hex;
 }
 function applyMediaStatePolicyPalette() {
   const root = document.documentElement;
@@ -603,29 +617,23 @@ function rawMediaStatusKey(item) {
 }
 function unprocessedInventoryCount(albums) {
   // This is a MEDIA FILTER inventory count, never an Album NAME/dot state.
-  // An opposing completed write is not still pending locally merely because
-  // the old materialized catalog status says "unprocessed".
   return albums.filter(album => rawMediaStatusKey(album) === "unprocessed"
-    && !opposingAlbumOverride(album)).length;
-}
-function opposingAlbumOverride(item) {
-  const fallback = Boolean(item?.fallback || ["fallback", "misc-curated"].includes(String(item?.library_group || "")));
-  return !fallback && albumOverride(item)?.writer === "windows";
+  ).length;
 }
 function mediaStatusKey(item) {
   if (item && Object.hasOwn(item, "list_status_key")) {
     const listed = String(item.list_status_key || "");
-    return listed === "overridden" && !classificationSharing() ? rawMediaStatusKey(item) : listed;
+    return listed;
   }
   if (item?.missing_artist_art === true) {
     const evidence = item.has_albums_remaining === true
       ? ["albums_remaining", "missing_artist_art"] : ["missing_artist_art"];
     return classifyMediaState("artist", evidence).ui_status_key;
   }
-  return classificationSharing() && opposingAlbumOverride(item) ? "overridden" : rawMediaStatusKey(item);
+  return rawMediaStatusKey(item);
 }
 function mediaMatches(item, scope, artist = null) {
-  const rule = scope === "artist" ? artistFileListName(item)
+  const rule = scope === "artist" ? artistDisplayNameRule(item)
     : scope === "comp" ? compFileListName(item) : albumFileListName(item, artist);
   if (rule.key) return !state.mediaExcludedStates.has(rule.key);
   if (!state.mediaExcludedStates.size) return true;
@@ -725,7 +733,7 @@ function selectLibraryMedia(mode) {
   const albums = state.libraryMode === "artists"
     ? artist ? artist.albums : state.albumLibraryMatches
     : state.albumsIndex.filter(album => !state.libraryCategory || album.library_group === state.libraryCategory);
-  if (filtered && artist && (!mediaMatches(artist, "artist")
+  if (filtered && artist && (!libraryArtistMatches(artist)
       || $("artistSearch").value.trim() && !state.artists.some(row => row.id === artist.id))) return 0;
   for (const album of albums) {
     const selectable = artistAlbumReprocessable(album) || artist && artistAlbumBatchEligible(album);
@@ -917,7 +925,8 @@ function editableArtworkSource() {
 
 function renderLibrary() {
   const toggle = document.activeElement?.closest(".fallback-album-toggle");
-  renderWithScrollMemory(["artistList"], state.libraryLoading ? "" : state.libraryMode, renderLibraryContents);
+  const context = state.libraryMode === "artists" && state.artistLetter ? "artists:" + state.artistLetter : state.libraryMode;
+  renderWithScrollMemory(["artistList"], state.libraryLoading ? "" : context, renderLibraryContents);
   if (toggle && !toggle.isConnected) focusFallbackAlbumToggle(toggle.dataset.albumId);
 }
 
@@ -929,11 +938,6 @@ function focusFallbackAlbumToggle(id) {
 function activeCompClassification() {
   return state.compReportPolicy?.classification || state.server?.comp_report_policy?.classification || {};
 }
-function resolveCompTrackState(current, opposing, opposingChanged) {
-  return (activeCompClassification().opposing_transitions || []).find(rule =>
-    rule.current === current && rule.opposing === opposing
-    && (!rule.requires_opposing_change || opposingChanged))?.result || current;
-}
 function normalizedCompTrackStatus(track) {
   const status = String(track?.status || "").toLowerCase();
   return Object.hasOwn(activeCompClassification().track_rows || {}, status)
@@ -943,60 +947,36 @@ function applyCompTrackStatus(track, result) {
   const current = normalizedCompTrackStatus(track);
   const revised = normalizedCompTrackStatus(result);
   const stable = activeCompClassification().preserve_on_pending || [];
-  const path = normalizedCoordinationPath(track.coordination_path);
-  const key = `${track.key}\u0000${path}`;
-  const {coordination, unresolved_write: unresolved, ...classification} = result;
-  const verified = path && coordination?.event_id && coordination.readable === true
-    && normalizedCoordinationPath(coordination.relative_track_path) === path;
-  if (verified) {
-    const prior = state.compTrackOverrides.get(path);
-    if (Number(prior?.revision || 0) > Number(coordination.revision || 0)) return;
-    state.compTrackOverrides.set(path, {...prior, ...coordination});
-  }
-  if (verified && unresolved && revised === "blue") {
-    state.verifiedCompTracks.delete(key);
-    Object.assign(track, classification, {completed: false, thumbnail: null});
-    delete track.checkError;
-    return;
-  }
-  if (stable.includes(current) && !stable.includes(revised)) {
-    return;
-  }
+  const key = track.key, classification = result;
+  delete track.checking;
+  if (revised === "check-error") track.checkError = result.checkError || "Thumbnail validation failed";
+  if (revised === "green") { delete track.skipped; delete track.repairError; }
+  if (revised === "green" || (result.save_existing_sha256 && result.save_existing_sha256 !== track.save_existing_sha256))
+    delete track.saveError;
+  // A confirmed missing completion record supersedes the display cache.
+  // A transient error or an in-flight probe cannot do that.
+  if (stable.includes(current) && !stable.includes(revised) && result.completed !== false) return;
   Object.assign(track, classification);
   if (revised === "blue") {
     track.completed = false;
+    if (key) state.verifiedCompTracks.delete(key);
     delete track.checkError;
   }
   if (stable.includes(revised)) {
     track.completed = true;
     delete track.checkError;
-    if (path) state.verifiedCompTracks.set(key, {...classification, completed: true});
+    if (key) state.verifiedCompTracks.set(key, {...classification, completed: true});
   }
 }
 function retainVerifiedCompTrack(track) {
-  const evidence = state.verifiedCompTracks.get(`${track.key}\u0000${normalizedCoordinationPath(track.coordination_path)}`);
+  const evidence = state.verifiedCompTracks.get(track.key);
   return evidence ? {...track, ...evidence} : track;
 }
 function acceptCompTrackRepair(track, result) {
-  const {coordination, ...verified} = result;
-  applyCompTrackStatus(track, {...verified, completed: true, repairable: false});
-  if (coordination?.durable) {
-    state.compTrackOverrides.set(normalizedCoordinationPath(coordination.relative_track_path), coordination);
-  }
+  applyCompTrackStatus(track, {...result, completed: true, repairable: false});
 }
 function displayedCompTrackStatus(track) {
   const current = normalizedCompTrackStatus(track);
-  if (!classificationSharing()) return current;
-  if (compReportTrackIsOverridden(track)) {
-    return resolveCompTrackState(current, "green", true);
-  }
-  const event = compTrackOverride(track);
-  if (event?.readable === true && track.completed === true
-      && track.width === track.side && track.height === track.side && track.side > 0
-      && compTrackPresentationWriter(event) === "webgui"
-      && event.report_swap_event_id === event.event_id) {
-    return resolveCompTrackState(current, "dark_grey", false);
-  }
   return current;
 }
 function compClassificationKey(track, settings = activeMediaClassification()) {
@@ -1005,9 +985,8 @@ function compClassificationKey(track, settings = activeMediaClassification()) {
   if (compReportTrackPending(track, status)) applicable.push("comp_default");
   if (status === "purple") applicable.push("comp_mismatched");
   if (status === "green") applicable.push("comp_complete");
-  if (status === "dark_grey") applicable.push("comp_override");
   if (status === "check-error" || track.checkError) applicable.push("comp_error");
-  return rankedClassification(applicable, "comp_override", settings);
+  return rankedClassification(applicable, settings);
 }
 function compTrackNeedsArtwork(track) {
   return displayedCompTrackStatus(track) === "blue" && track.artwork_present === false;
@@ -1023,7 +1002,6 @@ function compFileListName(track, settings = activeMediaClassification()) {
     missing && "album_name_missing_art",
     normalizedCompTrackStatus(track) === "purple" && "album_name_mismatched",
     normalizedCompTrackStatus(track) === "green" && "artist_complete",
-    status === "dark_grey" && "album_name_override",
     (status === "check-error" || track.checkError) && "album_name_error",
   ].filter(Boolean), settings);
 }
@@ -1044,7 +1022,6 @@ function compTrackStatusClass(track) {
   const status = displayedCompTrackStatus(track);
   if (status === "green") return "complete";
   if (status === "purple") return "purple";
-  if (status === "dark_grey") return "opposing-track-override";
   if (status === "checking") return "checking";
   if (status === "check-error") return "error";
   if (status === "blue") return compReportTrackPending(track, status) ? "pending" : "checking";
@@ -1058,14 +1035,117 @@ function compTrackStatusLabel(track) {
   return activeCompClassification().track_rows?.[status]?.label
     || (status === "checking" ? "checking thumbnail" : status === "check-error" ? "validation error" : "");
 }
+// Keep artist identities, filters and ordering in memory. Only the nearby
+// groups need live buttons and thumbnail observers. Empty groups reserve the
+// same space so the scroll range stays stable, even during a fast touch scroll.
+const ARTISTS_PER_GROUP = 24;
+let artistListSort = 0;
+const artistAlbumViewKey = "splined.artist-album-view.v1";
+let artistAlbumView = "collapsed";
+try {
+  const saved = localStorage.getItem(artistAlbumViewKey);
+  if (saved === "expanded" || saved === "nonempty") artistAlbumView = saved;
+} catch { /* Browser storage is optional. */ }
+let artistWindow = null;
+
+function appendArtistRow(parent, artist, portraits) {
+  const focused = state.artist?.id === artist.id;
+  const button = node("button", "library-row");
+  button.type = "button";
+  button.dataset.artistId = artist.id;
+  button.setAttribute("aria-expanded", String(focused));
+  button.append(node("span", "status-orbit" + (selectedMedia(artist) ? " selected" : ""), selectedMedia(artist) ? "●" : "○"));
+  button.append(artistLibraryThumbnail(artist, portraits?.get(artist.id)));
+  const copy = node("span", "row-copy");
+  const count = node("small", "", "(" + artist.albums + ($("artistSummary") && artist.albums === 1 ? " Album)" : " Albums)"));
+  copy.append(node("strong", "", artist.name), count);
+  button.append(copy, node("span", "expand-mark", focused ? "−" : "+"));
+  applyArtistFileListName(button, artist);
+  button.addEventListener("click", () => chooseArtist(artist.id));
+  parent.append(button);
+  if (focused) parent.append(...artistAlbumRows(state.artist));
+}
+
+function renderArtistRows(list, artists, portraits) {
+  if (artistListSort === 1) artists.sort((a, b) => a.name.localeCompare(b.name));
+  if (artistListSort === 2) artists.sort((a, b) => b.albums - a.albums);
+  if (artists.length <= 3 * ARTISTS_PER_GROUP || !window.IntersectionObserver) {
+    for (const artist of artists) appendArtistRow(list, artist, portraits);
+    return;
+  }
+
+  const groups = new Map(), nearby = new Set(), mounted = new Set();
+  function mount(group, previous) {
+    if (mounted.has(group)) return;
+    mounted.add(group);
+    for (const artist of groups.get(group)) appendArtistRow(group, artist, previous);
+  }
+  function releaseDistant() {
+    for (const group of mounted) {
+      if (nearby.has(group) || group.contains(document.activeElement)
+          || group.querySelector('[data-artist-id][aria-expanded="true"]')) continue;
+      for (const image of group.querySelectorAll("img[data-thumbnail-src]")) {
+        libraryThumbnailObserver?.unobserve(image);
+        if (libraryThumbnailActive.delete(image)) image.artistArtRequest?.abort();
+      }
+      group.replaceChildren();
+      mounted.delete(group);
+    }
+    pumpLibraryThumbnailQueue();
+  }
+  const observer = new IntersectionObserver(entries => {
+    if (artistWindow?.observer !== observer) return;
+    for (const {target, isIntersecting} of entries) {
+      if (isIntersecting) {
+        nearby.add(target);
+        mount(target);
+      } else nearby.delete(target);
+    }
+    releaseDistant();
+  }, {root: list, rootMargin: "900px 0px"});
+
+  artistWindow = {observer, releaseDistant, artists};
+  const fragment = document.createDocumentFragment();
+  for (let start = 0; start < artists.length; start += ARTISTS_PER_GROUP) {
+    const members = artists.slice(start, start + ARTISTS_PER_GROUP);
+    const group = node("div", "artist-list-group");
+    group.style.setProperty("--artist-count", members.length);
+    groups.set(group, members);
+    // Restore the previous viewport synchronously. Navigation from a related
+    // artist must also find its destination before the next observer callback.
+    if (!start || members.some(artist => artist.id === state.artist?.id || portraits.has(artist.id))) {
+      nearby.add(group);
+      mount(group, portraits);
+    }
+    fragment.append(group);
+    observer.observe(group);
+  }
+  list.append(fragment);
+}
+
+function artistInitial(name) {
+  const first = name.normalize("NFKD").replace(/^[^\p{L}\p{N}]+/u, "").charAt(0).toUpperCase();
+  return /^[A-Z]$/.test(first) ? first : "#";
+}
+
+// The published artist list already includes text search. Both the picker
+// and its results use the same live Media Filter, including restored locks.
+function artistInListScope(artist, letter = state.artistLetter) {
+  return (artistAlbumView !== "nonempty" || Number(artist.albums) > 0) &&
+    (!letter || artistInitial(artist.name) === letter);
+}
+function libraryArtistMatches(artist, letter = state.artistLetter) {
+  return artistInListScope(artist, letter) && (!state.mediaExcludedStates.size || mediaMatches(artist, "artist"));
+}
+
 function renderLibraryContents() {
   $("artistsTab").classList.toggle("active", state.libraryMode === "artists");
   $("albumsTab").classList.toggle("active", state.libraryMode === "albums");
   $("fallbackTab").classList.toggle("active", state.libraryMode === "fallback");
   const isArtistView = state.libraryMode === "artists";
   const albumQuery = isArtistView ? $("albumSearch").value.trim() : "";
-  const inventoryLabel = state.libraryMode === "fallback" ? "Fallback Albums Count:"
-    : state.libraryMode === "albums" ? "V/A OST Albums Count:" : "Artists Albums Count:";
+  const inventoryLabel = state.libraryMode === "fallback" ? "Fallback"
+    : state.libraryMode === "albums" ? "V/A OST" : state.artistLetter ? "Artists · " + state.artistLetter : "Artists";
   const inventoryCount = isArtistView ? (state.artistTotal ?? "…") : state.albumsIndex.length;
   $("libraryListTitle").textContent = inventoryLabel;
   $("artistCount").hidden = false;
@@ -1075,6 +1155,8 @@ function renderLibraryContents() {
     ? new Map(Array.from(list.querySelectorAll(".library-row[data-artist-id]"),
       row => [row.dataset.artistId, row.querySelector("img.library-thumb")]))
     : new Map();
+  artistWindow?.observer.disconnect();
+  artistWindow = null;
   resetLibraryThumbnailLoading(); clear(list);
   if (state.libraryLoading) {
     list.append(node("p", "empty-copy", state.libraryMode === "artists" ? "Loading artists…" : "Loading albums…"));
@@ -1106,28 +1188,15 @@ function renderLibraryContents() {
     }
     // The catalog matches the complete local alias vocabulary. Keep its last
     // published results visible while a new typed query is pending.
-    const visibleArtists = state.artists.filter(artist => mediaMatches(artist, "artist"));
-    for (const artist of visibleArtists) {
-      const button = node("button", "library-row"); button.type = "button";
-      button.dataset.artistId = String(artist.id);
-      const orbit = node("span", "status-orbit" + (selectedMedia(artist) ? " selected" : ""), selectedMedia(artist) ? "●" : "○"); button.append(orbit);
-      applyArtistFileListName(button, artist);
-      button.append(artistLibraryThumbnail(artist, portraits.get(String(artist.id))));
-      const copy = node("span", "row-copy");
-      const count = node("small", "", "(" + artist.albums + ($("artistSummary") && artist.albums === 1 ? " Album)" : " Albums)"));
-      const countRule = artistFileListName(artist, activeMediaClassification(), ["ARTIST", "ALBUM"]);
-      if (countRule.hex) count.style.color = countRule.hex;
-      copy.append(node("strong", "", artist.name), count);
-      button.append(copy, node("span", "expand-mark", state.artist?.id === artist.id ? "−" : "+"));
-      button.addEventListener("click", () => chooseArtist(artist.id)); list.append(button);
-      if (state.artist?.id === artist.id) {
-        for (const album of state.artist.albums
-          .filter(item => artistFileListAlbum(item) && mediaMatches(item, "album", state.artist))
-          .sort(compareAlbumTitles)) {
-          list.append(albumRow(album, true));
-        }
-      }
+    const visibleArtists = state.artists.filter(artist => libraryArtistMatches(artist));
+    if (artistAlbumView === "nonempty" || state.artistLetter || state.mediaExcludedStates.size) {
+      $("artistCount").textContent = String(visibleArtists.length);
     }
+    if (!visibleArtists.length) {
+      list.append(node("p", "empty-copy", state.artistLetter ? "No artists in this section." :
+        artistAlbumView === "nonempty" ? "No artists with albums match these filters." : state.artists.length
+        ? "No Artists match the Media Filter." : "No Artists match this search."));
+    } else renderArtistRows(list, visibleArtists, portraits);
   } else {
     const visibleAlbums = state.albumsIndex.filter(album => mediaMatches(album, "album")).sort(compareAlbumTitles);
     if (!visibleAlbums.length) {
@@ -1144,6 +1213,14 @@ function renderLibraryContents() {
       ];
       for (const [key, label] of categoryRows) {
         const members = visibleAlbums.filter(album => album.library_group === key);
+        // Show hits without losing the category that was open before searching.
+        if ($("albumSearch").value.trim()) {
+          if (members.length) {
+            list.append(node("h3", "library-subcategory", label + " · " + members.length + " Albums"));
+            for (const album of members) list.append(albumRow(album, false));
+          }
+          continue;
+        }
         const category = node("button", "library-row library-category" + (state.libraryCategory === key ? " expanded" : ""));
         category.type = "button";
         category.append(node("span", "status-orbit", state.libraryCategory === key ? "●" : "○"),
@@ -1237,15 +1314,45 @@ function artistLibraryThumbnail(artist, previous) {
   thumb.addEventListener("error", () => thumb.replaceWith(placeholder()), {once: true});
   return thumb;
 }
+function artistAlbumRows(artist) {
+  return artist.albums.filter(item => artistFileListAlbum(item) && mediaMatches(item, "album", artist))
+    .sort(compareAlbumTitles).map(album => albumRow(album, true));
+}
+function libraryArtistRow(artistId) {
+  return $("artistList").querySelector('.library-row[data-artist-id="' + CSS.escape(String(artistId)) + '"]');
+}
+function renderArtistSelection() {
+  const artist = state.artist;
+  // Changing focus should leave the other artists and their decoded portraits in place.
+  if (!artist?.navidrome_connected || state.artistBatchDefaultId !== artist.id
+      || state.libraryMode !== "artists" || state.libraryLoading || $("albumSearch").value.trim()
+      || state.mediaExcludedStates.size) return renderLibrary();
+  const list = $("artistList"), row = libraryArtistRow(artist.id);
+  if (!row) return renderLibrary();
+  for (const child of list.querySelectorAll(".album-child-shell")) child.remove();
+  for (const prior of list.querySelectorAll('[data-artist-id][aria-expanded="true"]')) {
+    prior.setAttribute("aria-expanded", "false");
+    prior.querySelector(".expand-mark").textContent = "+";
+  }
+  for (const orbit of list.querySelectorAll("[data-artist-id] > .status-orbit.selected")) {
+    orbit.classList.remove("selected");
+    orbit.textContent = "○";
+  }
+  row.setAttribute("aria-expanded", "true");
+  row.querySelector(".expand-mark").textContent = "−";
+  row.after(...artistAlbumRows(artist));
+  refreshLibraryArtistRow(artist.id);
+}
 function refreshLibraryArtistRow(artistId, {statusOnly = false} = {}) {
   if (state.libraryMode !== "artists") return false;
   if (statusOnly && (state.libraryLoading || $("albumSearch").value.trim())) return false;
   const artist = state.artists.find(item => String(item.id) === String(artistId));
   if (!artist) return false;
   const list = $("artistList");
-  const row = Array.from(list.querySelectorAll(".library-row[data-artist-id]"))
-    .find(item => item.dataset.artistId === String(artistId));
-  if (statusOnly && Boolean(row) !== mediaMatches(artist, "artist")) {
+  const row = libraryArtistRow(artistId);
+  // An artist outside the viewport may still be in the filtered list.
+  const included = !!row || !!artistWindow?.artists.includes(artist);
+  if (statusOnly && included !== libraryArtistMatches(artist)) {
     renderLibrary();
     return true;
   }
@@ -1253,6 +1360,8 @@ function refreshLibraryArtistRow(artistId, {statusOnly = false} = {}) {
     if (statusOnly) renderMediaStatusChips();
     return false;
   }
+  const label = row.querySelector(".row-copy strong");
+  if (label && label.textContent !== artist.name) label.textContent = artist.name;
   applyArtistFileListName(row, artist);
   if (statusOnly) {
     if (state.artist?.id === artist.id) {
@@ -1282,20 +1391,24 @@ function refreshLibraryArtistRow(artistId, {statusOnly = false} = {}) {
   return true;
 }
 function focusLibraryArtistRow(artistId) {
-  const row = Array.from($("artistList").querySelectorAll(".library-row[data-artist-id]"))
-    .find(item => item.dataset.artistId === String(artistId));
+  const row = libraryArtistRow(artistId);
   if (!row) return false;
   row.scrollIntoView({block: "nearest"});
   row.focus({preventScroll: true});
+  artistWindow?.releaseDistant();
   return true;
 }
 function mediaFilterProjection(settings = activeMediaClassification()) {
-  const artist = state.libraryMode === "artists" && state.artist && selectedMedia(state.artist) ? state.artist : null;
-  const albums = artist ? artistOverviewAlbums(artist, false) : [];
+  const byArtist = state.libraryMode === "artists";
+  const byAlbum = byArtist && !!$("albumSearch").value.trim();
+  const artist = byArtist && !byAlbum && state.artist && selectedMedia(state.artist)
+    && state.artists.some(row => row.id === state.artist.id && artistInListScope(row)) ? state.artist : null;
+  const albums = artist ? artistOverviewAlbums(artist, false)
+    : byAlbum ? state.albumLibraryMatches.filter(artistFileListAlbum) : byArtist ? [] : state.albumsIndex;
   const counts = new Map();
   const count = key => { if (key) counts.set(key, (counts.get(key) || 0) + 1); };
   if (artist) {
-    count(artistFileListName(artist, settings).key);
+    count(artistDisplayNameRule(artist, settings).key);
     for (const album of albums) count(albumFileListName(album, artist, settings).key);
     const albumIds = new Set(albums.map(album => album.id));
     const tracks = new Map();
@@ -1304,11 +1417,18 @@ function mediaFilterProjection(settings = activeMediaClassification()) {
       for (const track of group.tracks || []) tracks.set(group.id + "\0" + track.key, track);
     }
     for (const track of tracks.values()) count(compFileListName(track, settings).key);
+  } else if (byArtist && !byAlbum) {
+    for (const item of state.artists) {
+      if (artistInListScope(item)) count(artistDisplayNameRule(item, settings).key);
+    }
+  } else {
+    for (const album of albums) count(albumFileListName(album, null, settings).key);
   }
   return {counts, unprocessed: unprocessedInventoryCount(albums), total: albums.length};
 }
 
 function renderMediaStatusChips() {
+  if (!$("filterSheet")?.open && $("albumStatusKey")?.hidden !== false) return;
   const settings = activeMediaClassification();
   const projection = mediaFilterProjection(settings);
   $("mediaStatusTitle").textContent = "Artist, Album & Comp State";
@@ -1412,7 +1532,7 @@ function compareAlbumTitles(left, right) {
 
 function compareCompTrackFiles(left, right) {
   return compareMediaNames(left.file, right.file)
-    || compareMediaNames(left.coordination_path, right.coordination_path);
+    || compareMediaNames(left.key, right.key);
 }
 const ALBUM_CATEGORY_CHOICES = [
   ["", "Automatic (use configured roots)"],
@@ -1473,7 +1593,7 @@ function openAlbumCategoryDialog(album) {
   const select = node("select", "");
   for (const [value, text] of ALBUM_CATEGORY_CHOICES) {
     const option = node("option", "", text); option.value = value;
-    option.selected = String(album.category_override || "") === value;
+    option.selected = String(album.manual_category || "") === value;
     select.append(option);
   }
   label.append(select); form.append(label);
@@ -1521,7 +1641,6 @@ function fallbackAlbumNameEvidence(album, tracks, expected = Number(album.tracks
     pending: tracks.some(compTrackNeedsArtwork),
     mismatched: statuses.includes("purple"),
     error: statuses.includes("check-error") || tracks.some(track => Boolean(track.checkError)),
-    overridden: complete && tracks.some(track => compReportTrackIsOverridden(track, {forAlbumFrame: true})),
   };
 }
 
@@ -1541,7 +1660,6 @@ function albumFileListName(album, artist = null, settings = activeMediaClassific
     if (evidence?.pending) conditions.push("comp_pending_artwork", "missing_art");
     if (evidence?.mismatched) conditions.push("embedding_issues");
     if (evidence?.complete) conditions.push("tracks_complete");
-    if (evidence?.overridden) conditions.push("opposing_override");
     if (!evidence?.complete && (evidence?.error || ["error", "timeout"].includes(status))) conditions.push("incomplete_tracks");
   } else {
     const indexedCover = album.static_cover_found;
@@ -1557,7 +1675,6 @@ function albumFileListName(album, artist = null, settings = activeMediaClassific
     if (card.embeddingIssues) conditions.push("embedding_issues");
     if (card.fullyComplete) conditions.push("tracks_complete");
     if (card.incomplete) conditions.push("incomplete_tracks");
-    if (card.albumOverridden) conditions.push("opposing_override");
   }
   return classifyMediaState("album", conditions, settings);
 }
@@ -1568,7 +1685,6 @@ function applyAlbumFileListName(button, album, artist = null) {
   const color = name.hex || "var(--text)";
   button.style.setProperty("--status-color", color);
   button.style.setProperty("--status-color-light", color);
-  button.classList.toggle("opposing-override", name.key === "album_name_override");
 }
 
 function albumRow(album, child) {
@@ -1580,10 +1696,10 @@ function albumRow(album, child) {
   button.append(albumArtworkNode(album, "library-thumb", ""));
   const copy = node("span", "row-copy"); copy.append(node("strong", "", album.name), node("small", "", child ? album.tracks + " tracks" : album.artist_name)); button.append(copy);
   button.addEventListener("click", () => chooseAlbum(album.id));
-  const categorize = node("button", "album-category-button" + (album.category_override ? " overridden" : ""), "⇄");
+  const categorize = node("button", "album-category-button" + (album.manual_category ? " manual" : ""), "⇄");
   categorize.type = "button";
-  categorize.title = album.category_override
-    ? "Category override: " + albumCategoryLabel(album.category_override)
+  categorize.title = album.manual_category
+    ? "Category override: " + albumCategoryLabel(album.manual_category)
     : "Move Album to another category";
   categorize.setAttribute("aria-label", "Move " + album.name + " to another category");
   categorize.addEventListener("click", event => {
@@ -1641,188 +1757,8 @@ function compareCompReportGroups(left, right) {
     || String(right.name || "").localeCompare(String(left.name || ""), undefined, {sensitivity: "base"})
     || String(right.id || "").localeCompare(String(left.id || ""));
 }
-function albumOverride(album) {
-  if (!album?.id) return null;
-  return state.albumOverrides?.get?.(String(album.id)) || (album.override_writer ? {
-    album_key: album.id,
-    writer: album.override_writer,
-    operation: album.override_operation || "",
-    revision: Number(album.override_revision || 0),
-  } : null);
-}
 function albumDisplayBannerKind(album, artist, card = albumCardState(album, artist)) {
-  return classificationSharing() && card.overridden ? "override" : albumBannerKind(album, artist);
-}
-function applyAlbumCoordination(rows) {
-  if (!Array.isArray(rows)) return [];
-  const next = new Map(rows.map(row => [String(row.album_key), row]));
-  const changed = new Set([...next].filter(([key, row]) => {
-    const prior = state.albumOverrides.get(key);
-    return !prior || prior.event_id !== row.event_id || prior.writer !== row.writer
-      || Number(prior.revision || 0) !== Number(row.revision || 0);
-  }).map(([key]) => key));
-  for (const key of state.albumOverrides.keys()) if (!next.has(key)) changed.add(key);
-  if (!changed.size) return [];
-  state.albumOverrides = next;
-  state.albumOverrideRevision = Math.max(0, ...rows.map(row => Number(row.revision || 0)));
-  return [...changed];
-}
-function normalizedCoordinationPath(value) {
-  return String(value || "").normalize("NFKC").replace(/[\u200b\u200c\u200d\u2060\ufeff]/g, "")
-    .replaceAll("\\", "/").replace(/^\/+|\/+$/g, "").toLocaleLowerCase();
-}
-function applyCompTrackCoordination(rows) {
-  if (!Array.isArray(rows)) return [];
-  const next = new Map(rows.map(row => {
-    const path = normalizedCoordinationPath(row.relative_track_path);
-    const prior = state.compTrackOverrides.get(path);
-    return [path, Number(prior?.revision || 0) > Number(row.revision || 0) ? prior : row];
-  }));
-  const changed = new Set([...next].filter(([key, row]) => {
-    const prior = state.compTrackOverrides.get(key);
-    return !prior || prior.event_id !== row.event_id || prior.writer !== row.writer
-      || prior.readable !== row.readable
-      || Number(prior.revision || 0) !== Number(row.revision || 0);
-  }).map(([key]) => key));
-  for (const key of state.compTrackOverrides.keys()) if (!next.has(key)) changed.add(key);
-  const priorByPath = state.compTrackOverrides;
-  state.compTrackOverrides = next;
-  const refresh = track => {
-    const path = normalizedCoordinationPath(track.coordination_path);
-    const event = next.get(path);
-    if (changed.has(path) && event?.writer === "windows" && event.readable === true
-      && (priorByPath.get(path)?.event_id !== event.event_id || priorByPath.get(path)?.readable !== true))
-      applyCompTrackStatus(track, {completed: true, status: "checking", repairable: false});
-  };
-  for (const group of state.compGroups) for (const track of group.tracks || []) refresh(track);
-  for (const track of state.fallbackTracks) refresh(track);
-  state.compTrackOverrideRevision = Math.max(0, ...rows.map(row => Number(row.revision || 0)));
-  return [...changed];
-}
-function compTrackOverride(track) {
-  const event = state.compTrackOverrides?.get(normalizedCoordinationPath(track?.coordination_path));
-  // A coordination row can arrive before a shared/network track is readable.
-  // Do not present opposing ownership until the exact embedded bytes verify.
-  if (event?.writer === "windows" && event.readable !== true) return null;
-  return event;
-}
-function compTrackPresentationWriter(event) {
-  if (event?.report_swap_event_id && event.report_swap_event_id === event.event_id)
-    return event.writer === "windows" ? "webgui" : "windows";
-  return event?.writer;
-}
-function currentCompReportSwap(includeClosedArtistReport = false) {
-  const scope = state.editorMode === "fallback" && state.album?.id ? `album:${state.album.id}`
-    : state.editorMode === "artist" && (state.compReportVisible || includeClosedArtistReport) && state.artist?.id
-      ? `artist:${state.artist.id}` : "";
-  if (!scope) return null;
-  if (state.compReportSwap?.scope !== scope) {
-    const storageKey = "splined.comp-report." + encodeURIComponent(scope);
-    let saved = new Map();
-    try {
-      const entries = JSON.parse(localStorage.getItem(storageKey) || "[]");
-      saved = new Map(entries.filter(pair => Array.isArray(pair) && pair.length === 2
-        && pair.every(value => typeof value === "string" && value.length > 0)));
-    } catch { /* An unavailable browser store can still use a temporary swap. */ }
-    state.compReportSwap = {scope, storageKey, saved, pending: null};
-  }
-  return state.compReportSwap;
-}
-function verifiedCompReportOverride(track, {forAlbumFrame = false} = {}) {
-  // A saved swap already verified this write. Retain that evidence during
-  // indexed hydration while the same readable event still records completion.
-  const recorded = forAlbumFrame && track?.completed && (track.status === "checking"
-    || (track.status === "green" && !track.width && !track.height && !track.side));
-  if (!recorded && (track?.status !== "green" || !(track.side > 0) || track.width !== track.side || track.height !== track.side)) return null;
-  const path = normalizedCoordinationPath(track.coordination_path);
-  const event = compTrackOverride(track);
-  return path && event?.event_id && (event.writer === "windows" || "report_swap_event_id" in event)
-    ? [path, event.event_id, event] : null;
-}
-function compReportTrackIsSwapped(track, {forAlbumFrame = false} = {}) {
-  const verified = verifiedCompReportOverride(track, {forAlbumFrame});
-  const swap = verified && currentCompReportSwap(forAlbumFrame);
-  if (!verified) return false;
-  const [path, id, event] = verified;
-  if ("report_swap_event_id" in event) {
-    const change = swap?.changes?.get(path);
-    if (change?.event_id === id && change.revision === event.revision) return change.toWebgui;
-    return compTrackPresentationWriter(event) === "webgui" && (event.writer === "windows" || swap?.saved.get(path) === id);
-  }
-  return !!swap && (swap.pending || swap.saved).get(verified[0]) === verified[1];
-}
-function compReportTrackIsOverridden(track, {forAlbumFrame = false} = {}) {
-  const status = normalizedCompTrackStatus(track);
-  if (status !== "green") return false;
-  const event = typeof compTrackOverride === "function" && compTrackOverride(track);
-  if (event && "report_swap_event_id" in event) {
-    const change = currentCompReportSwap(forAlbumFrame)?.changes?.get(normalizedCoordinationPath(track.coordination_path));
-    if (change?.event_id === event.event_id && change.revision === event.revision) return !change.toWebgui;
-  }
-  return compTrackPresentationWriter(event) === "windows" && !compReportTrackIsSwapped(track, {forAlbumFrame});
-}
-function compReportSwapChanges(tracks, swap) {
-  const changes = new Map(), reversal = new Map();
-  const albums = new Map((state.compGroups || []).flatMap(group => group.tracks.map(track => [track.key, group.id])));
-  for (const track of tracks) {
-    const verified = verifiedCompReportOverride(track);
-    if (!verified) continue;
-    const [path, eventId, event] = verified;
-    if (!("report_swap_event_id" in event)) continue;
-    const toWebgui = compTrackPresentationWriter(event) === "windows";
-    const payload = {event_id: eventId, revision: event.revision, track_key: track.key,
-      album_id: state.editorMode === "fallback" ? state.album.id : albums.get(track.key), toWebgui};
-    if (toWebgui) changes.set(path, payload);
-    else if (swap.saved.get(path) === eventId) reversal.set(path, payload);
-  }
-  return reversal.size ? reversal : changes;
-}
-function toggleCompReportSwap(tracks) {
-  const swap = currentCompReportSwap();
-  if (!swap) return;
-  if (swap.pending) {
-    swap.pending = null;
-    swap.changes = null;
-    return;
-  }
-  const changes = compReportSwapChanges(tracks, swap);
-  if (changes.size) {
-    swap.changes = changes;
-    swap.pending = new Map([...changes].filter(([, change]) => change.toWebgui)
-      .map(([path, change]) => [path, change.event_id]));
-    return;
-  }
-  const verified = tracks.map(verifiedCompReportOverride).filter(identity => identity && !("report_swap_event_id" in identity[2]));
-  const additions = verified.filter(([path, event]) => swap.saved.get(path) !== event);
-  if (additions.length) swap.pending = new Map([...swap.saved, ...additions]);
-  else if (verified.length) swap.pending = new Map();
-}
-function saveCompReportSwap() {
-  const swap = currentCompReportSwap();
-  if (!swap?.pending) return;
-  if (swap.changes?.size) {
-    const tracks = [...swap.changes.values()].map(({toWebgui, ...change}) => change);
-    return post("/api/coordination/comp-report-swap", {tracks}).then(rows => {
-      const combined = new Map(state.compTrackOverrides);
-      for (const row of rows) combined.set(normalizedCoordinationPath(row.relative_track_path), row);
-      applyCompTrackCoordination([...combined.values()]);
-      swap.saved = swap.pending;
-      swap.pending = null;
-      swap.changes = null;
-      try { localStorage.setItem(swap.storageKey, JSON.stringify([...swap.saved])); }
-      catch { /* The shared transfer is already committed. */ }
-    }).catch(async error => {
-      if (error.httpStatus === 400) {
-        swap.pending = null;
-        swap.changes = null;
-        await refreshVisibleCompTrackStatuses(tracks.map(track => ({albumId: track.album_id, trackKey: track.track_key})));
-      }
-      throw error;
-    });
-  }
-  localStorage.setItem(swap.storageKey, JSON.stringify([...swap.pending]));
-  swap.saved = swap.pending;
-  swap.pending = null;
+  return albumBannerKind(album, artist);
 }
 function artistCompAlbumTracks(albumId) {
   return (state.compGroups || []).find(group => group.id === albumId)?.tracks
@@ -1832,7 +1768,6 @@ function albumCardState(album, artist, settings = activeMediaClassification()) {
   const rawStatus = String(album.status || "unprocessed").toLowerCase();
   const status = rawMediaStatusKey(album);
   const fallback = Boolean(album.fallback || ["fallback", "misc-curated"].includes(album.library_group));
-  const albumOverridden = !fallback && albumOverride(album)?.writer === "windows";
   const compTracks = fallback && state.editorMode === "fallback" && state.album && state.album.id === album.id
     ? state.fallbackTracks || [] : fallback ? artistCompAlbumTracks(album.id) : [];
   // A cover.webp may be previewed but cannot satisfy a static cover.*.
@@ -1840,7 +1775,7 @@ function albumCardState(album, artist, settings = activeMediaClassification()) {
   // Retain filename detection for older, non-indexed test/presentation data.
   const webp = !fallback && Boolean(album.webp_found);
   const staticCover = !fallback && albumHasStaticCover(album);
-  const missingCover = !fallback && !albumOverridden && !staticCover;
+  const missingCover = !fallback && !staticCover;
   // Album detail carries owner-art evidence even when a different Artist
   // is still selected. Artist cards without that evidence use their context.
   const missingArtist = album.applicable_artist_art == null
@@ -1872,10 +1807,6 @@ function albumCardState(album, artist, settings = activeMediaClassification()) {
   ) : null;
   const fullyComplete = fallback ? compEvidence.complete
     : albumArtworkIsComplete(album, staticCover, embeddedComplete);
-  const compTrackOverridden = fullyComplete && compTracks.some(track =>
-    compReportTrackIsOverridden(track, {forAlbumFrame: true}));
-  const overridden = albumOverridden || compTrackOverridden;
-  const frameOverridden = settings.sharing_enabled && overridden;
   const incompleteEvidence = incomplete && !fullyComplete;
   const checkEmbedded = fallback ? compAttention : embeddedKnown && !embeddedComplete;
   const embeddedRetry = !fallback && processed && embeddedValidation === "retry";
@@ -1883,12 +1814,11 @@ function albumCardState(album, artist, settings = activeMediaClassification()) {
   const validating = !fallback && processed && embeddedValidation === "checking" && !missingCover;
   const pendingProcessing = fallback
     ? compTracks.some(track => displayedCompTrackStatus(track) === "blue")
-    : !overridden && !bypassed && !fullyComplete && status === "unprocessed" && Number(album.tracks) > 0;
+    : !bypassed && !fullyComplete && status === "unprocessed" && Number(album.tracks) > 0;
   const pendingArtwork = fallback ? compEvidence.pending : pendingProcessing || (!fullyComplete && !bypassed
     && (missingCover || (Number(album.tracks) > 0 && (processed || checkEmbedded || incomplete || explicitReview))));
   const dotEvidence = {
     dot_default: missingCover,
-    dot_override: overridden,
     dot_comp_pending: Boolean(compEvidence?.pending),
     dot_mismatched: checkEmbedded || explicitReview,
     dot_cover_present: !fullyComplete && (staticCover || (settings.webp?.dot_cover_present && webp)),
@@ -1910,28 +1840,26 @@ function albumCardState(album, artist, settings = activeMediaClassification()) {
   if (staticCover || (settings.webp?.album_name_cover_present && webp)) conditions.push("cover_present");
   if (checkEmbedded || explicitReview) conditions.push("embedding_issues");
   if (incompleteEvidence) conditions.push("incomplete_tracks");
-  if (overridden) conditions.push("opposing_override");
   if (fullyComplete) conditions.push("tracks_complete");
   if ((processed || validating) && !fullyComplete) conditions.push("processed");
   const nameRule = classifyMediaState("album", conditions, settings);
   // The overview has indexed completion evidence before any report thumbnail checks.
   const pendingCompCompletion = compTracks.some(track => compReportTrackPending(track)
-    || (track.completed === false && normalizedCompTrackStatus(track) === "blue" && !compTrackOverride(track)));
+    || (track.completed === false && normalizedCompTrackStatus(track) === "blue"));
   const frameApplicable = [
     missingCover && "frame_default",
-    frameOverridden && "frame_override",
     pendingCompCompletion && compAttention && "frame_comp_embedding",
     pendingCompCompletion && "frame_comp_pending",
     (checkEmbedded || explicitReview) && "frame_mismatched",
     incompleteEvidence && "frame_error",
     fullyComplete && "frame_complete",
   ].filter(Boolean);
-  const frameKey = rankedClassification(frameApplicable, "", settings);
+  const frameKey = rankedClassification(frameApplicable, settings);
   const frameColors = frameKey && settings.disabled?.album_frame ? [classificationColor(frameKey, "album_frame", 0, settings)] : (settings.colors?.[frameKey] || []);
-  const frameRule = frameKey ? {condition: frameKey, colors: frameColors, grayscale_thumbnail: frameKey === "frame_override"} : null;
+  const frameRule = frameKey ? {condition: frameKey, colors: frameColors} : null;
   const frame = frameColors[0] || "transparent";
   const mixedFrame = frameColors.length === 2 ? frameColors.join("-") : "";
-  return {dots, frame, frameRule, frameOverridden, fullyComplete, processedEvidence: processed || fullyComplete || overridden, checkEmbedded, embeddingIssues: checkEmbedded || explicitReview, embeddedPending, embeddedRetry, validating, pendingArtwork, pendingProcessing, mixedFrame, overridden, albumOverridden, compTrackOverridden, bypassed, missingArt, missingCover, incomplete: incompleteEvidence, stateKey: nameRule.ui_status_key, nameColor: nameRule.hex};
+  return {dots, frame, frameRule, fullyComplete, processedEvidence: processed || fullyComplete, checkEmbedded, embeddingIssues: checkEmbedded || explicitReview, embeddedPending, embeddedRetry, validating, pendingArtwork, pendingProcessing, mixedFrame, bypassed, missingArt, missingCover, incomplete: incompleteEvidence, stateKey: nameRule.ui_status_key, nameColor: nameRule.hex};
 }
 function albumEmbedIsStaged(albumId) {
   const id = String(albumId || "");
@@ -1940,42 +1868,42 @@ function albumEmbedIsStaged(albumId) {
 function albumCardPresentation(cardState, stagedForEmbedding) {
   return {
     stagedIndicator: !!stagedForEmbedding,
-    // Opposing-app authority owns the Dark Grey frame even while this client
-    // has a durable staged job. The transient indicator can still expose that
-    // queue state without replacing canonical frame or dot evidence.
-    mixedFrame: cardState.frameOverridden ? ""
-      : stagedForEmbedding ? "orange-purple" : cardState.mixedFrame,
+    mixedFrame: stagedForEmbedding ? "orange-purple" : cardState.mixedFrame,
   };
 }
 function syncSelectedArtistStatus() {
   if (!state.artist) return "";
   const artist = state.artist;
   const listed = state.artists.find(item => String(item.id) === String(artist.id));
-  const cards = artistOverviewAlbums(artist, false).map(album => albumCardState(album, artist));
-  const relevant = cards.filter(card => !card.overridden);
+  const albums = artistOverviewAlbums(artist, false);
+  const cards = albums.map(album => albumCardState(album, artist));
+  const relevant = cards;
+  const hasProcessingError = cards.some(card => card.incomplete);
+  const hasAlbumCover = albums.some(album => !album.fallback && albumHasStaticCover(album));
   const missingArtistArt = artist.missing_artist_art ?? listed?.missing_artist_art ?? null;
   const missingAlbumArt = relevant.some(card => card.missingCover);
-  const hasAlbumsRemaining = relevant.some(card => card.incomplete || card.pendingProcessing);
+  const hasAlbumsRemaining = hasProcessingError || relevant.some(card => card.pendingProcessing);
   const hasEmbeddingIssues = relevant.some(card => card.embeddingIssues)
     || (relevant.some(card => card.embeddedPending || card.validating)
       && Boolean(artist.has_embedding_issues ?? listed?.has_embedding_issues));
-  const indexedComplete = artist.all_albums_complete_or_overridden
+  const indexedComplete = artist.all_albums_complete
     ?? (rawMediaStatusKey(artist) === "albumsComplete"
-      || Boolean(listed && (listed.all_albums_complete_or_overridden ?? (rawMediaStatusKey(listed) === "albumsComplete"))));
-  const cardsComplete = cards.length > 0 && cards.every(card => card.fullyComplete || card.overridden);
+      || Boolean(listed && (listed.all_albums_complete ?? (rawMediaStatusKey(listed) === "albumsComplete"))));
+  const cardsComplete = cards.length > 0 && cards.every(card => card.fullyComplete);
   const complete = !missingAlbumArt && !hasAlbumsRemaining && !hasEmbeddingIssues
     && !relevant.some(card => card.bypassed)
     && (indexedComplete || cardsComplete);
   const status = missingArtistArt === true ? "bypassed" : hasEmbeddingIssues ? "partial"
-    : complete ? "albumsComplete" : hasAlbumsRemaining ? "incomplete"
-      : artist.list_status_key || listed?.list_status_key || rawMediaStatusKey(artist);
+    : complete ? "albumsComplete" : hasProcessingError ? "incomplete"
+      : hasAlbumsRemaining ? "unprocessed" : artist.list_status_key || listed?.list_status_key || rawMediaStatusKey(artist);
   const evidence = {
     status, missing_artist_art: missingArtistArt, has_missing_album_art: missingAlbumArt,
     has_albums_remaining: hasAlbumsRemaining, has_embedding_issues: hasEmbeddingIssues,
-    all_albums_complete_or_overridden: complete,
+    all_albums_complete: complete,
   };
-  Object.assign(artist, evidence);
-  if (listed) Object.assign(listed, evidence);
+  const display = {...evidence, has_processing_error: hasProcessingError, has_album_cover: hasAlbumCover};
+  Object.assign(artist, display);
+  if (listed) Object.assign(listed, display);
   if (!artist.classification_observation || typeof missingArtistArt !== "boolean") return status;
   const pendingAlbum = (artist.albums || []).some(album =>
     artistAlbumNeedsEmbeddingCheck(album) && album.embedded_validation !== "verified");
@@ -2003,12 +1931,10 @@ function syncSelectedArtistStatus() {
 }
 function renderAlbumCountSummary(albums, artist = state.artist) {
   const host = $("albumCount"); clear(host);
-  const overrideVisible = classificationSharing();
   const completed = albums.filter(album => albumCardState(album, artist).fullyComplete
-    && !(overrideVisible && albumCardState(album, artist).overridden)).length;
+  ).length;
   const validating = albums.filter(album => albumCardState(album, artist).validating).length;
-  const overridden = overrideVisible ? albums.filter(album => albumCardState(album, artist).overridden).length : 0;
-  const inProcess = albums.length - completed - validating - overridden;
+  const inProcess = albums.length - completed - validating;
   host.className = "album-count-summary";
   host.style.setProperty("--album-complete-color", classificationColor("frame_complete", "album_frame"));
   host.style.setProperty("--album-process-color", classificationColor("album_name_cover_present", "key_name"));
@@ -2019,9 +1945,8 @@ function renderAlbumCountSummary(albums, artist = state.artist) {
     node("span", "album-count-separator", "/"),
     node("span", "album-count-process", `${inProcess} in Process`),
   );
-  if (overrideVisible) host.append(node("span", "album-count-separator", "/"), node("span", "album-count-overridden", `${overridden} Overridden`));
   if (validating) host.append(node("span", "album-count-separator", "/"), node("span", "album-count-validating", `${validating} Validating`));
-  host.setAttribute("aria-label", `${albums.length} Albums shown, ${completed} Completed, ${inProcess} in Process${overrideVisible ? `, ${overridden} overridden by Windows` : ""}${validating ? `, ${validating} validating` : ""}`);
+  host.setAttribute("aria-label", `${albums.length} Albums shown, ${completed} Completed, ${inProcess} in Process${validating ? `, ${validating} validating` : ""}`);
 }
 function mediaStatusKeyProjection(albums, artist, settings = activeMediaClassification()) {
   const counts = mediaFilterProjection(settings).counts;
@@ -2169,7 +2094,7 @@ function overviewActionColors(artist, albums) {
       return "comp_default";
     return compClassificationKey(track, settings);
   });
-  const comp = rankedClassification(trackKeys.filter(Boolean), "comp_override", settings);
+  const comp = rankedClassification(trackKeys.filter(Boolean), settings);
   const albumKeys = albums.map(album => albumFileListName(album, artist, settings).key).filter(Boolean);
   const links = $("artistLinks").style;
   const listed = state.artists.find(item => item.id === artist.id);
@@ -2363,27 +2288,78 @@ function albumGridArtwork(grid) {
   }
   return new Map([...recentOverviewArtwork, ...current]);
 }
+let namedSimilarArtist = null;
+let similarNameTimer;
+function hideSimilarName() {
+  clearTimeout(similarNameTimer);
+  namedSimilarArtist?.setAttribute("aria-expanded", "false");
+  namedSimilarArtist = null;
+}
+function showSimilarName(card, localId) {
+  if (namedSimilarArtist === card && localId) {
+    hideSimilarName();
+    void chooseArtist(localId);
+    return;
+  }
+  hideSimilarName();
+  namedSimilarArtist = card;
+  card.setAttribute("aria-expanded", "true");
+  // Keep the entire name inside the horizontally scrolling strip at either edge.
+  const strip = card.parentElement.getBoundingClientRect();
+  const label = card.querySelector(".similar-name");
+  label.style.maxWidth = strip.width + "px";
+  label.style.marginLeft = "0";
+  const box = label.getBoundingClientRect();
+  label.style.marginLeft = (Math.max(0, strip.left - box.left) - Math.max(0, box.right - strip.right)) + "px";
+  similarNameTimer = setTimeout(hideSimilarName, 3500);
+}
+document.addEventListener("pointerdown", event => {
+  if (namedSimilarArtist && !namedSimilarArtist.contains(event.target)) hideSimilarName();
+}, true);
+document.addEventListener("keydown", event => { if (event.key === "Escape") hideSimilarName(); });
+$("similarArtists").addEventListener("scroll", hideSimilarName, {passive: true});
+
 function renderSimilarArtists(artist, metadata) {
   const row = $("similarArtists");
   const artistId = artist?.id || "";
   if (row.dataset.similarOwner !== artistId) {
+    hideSimilarName();
     clear(row);
     row.dataset.similarOwner = artistId;
     row.scrollLeft = 0;
   }
   const recommendations = artist && Array.isArray(metadata?.similar) ? metadata.similar : [];
-  let count = 0;
+  const nameKey = name => String(name || "").normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+  const byIdentity = new Map();
+  const entries = [];
   for (const recommendation of recommendations) {
     const item = typeof recommendation === "string" ? {name: recommendation} : recommendation;
     const name = String(item?.name || "").trim();
-    if (!name) continue;
+    if (!name || nameKey(name) === nameKey(artist.name)) continue;
     const local = state.artists.find(entry => item.local_id ? entry.id === item.local_id
       : (item.identity && (entry.identity === item.identity || entry.identity_aliases?.includes(item.identity)))
         || entry.name.toLocaleLowerCase() === name.toLocaleLowerCase());
     const localId = item.local_id || local?.id;
+    if (localId === artistId) continue;
+    const keys = ["name:" + nameKey(name)];
+    if (localId) keys.push("local:" + localId);
+    if (item.identity) keys.push("identity:" + item.identity);
+    if (item.provider_id && !["-1", "0"].includes(String(item.provider_id))) keys.push("provider:" + item.provider_id);
+    let entry = keys.map(key => byIdentity.get(key)).find(Boolean);
+    if (!entry) {
+      entry = {name, local, localId, images: []};
+      entries.push(entry);
+    } else {
+      if (localId && !entry.localId) Object.assign(entry, {localId, local, name});
+    }
+    entry.images.push(item.image, item.image_fallback);
+    for (const key of keys) byIdentity.set(key, entry);
+  }
+  let count = 0;
+  for (const {name, local, localId, images} of entries) {
     // A freshly written portrait has a versioned URL. Prefer it over the
     // generic thumbnail URL in a previously loaded recommendation.
-    const sources = [...new Set([local?.portrait, item.image, item.image_fallback].filter(Boolean).map(imageSource))];
+    const sources = [...new Set([local?.portrait, ...images].filter(Boolean).map(imageSource))];
     const key = JSON.stringify([name, localId, sources]);
     const previous = row.children[count++];
     // Retry failed images on fresh metadata, not on every UI repaint.
@@ -2392,14 +2368,15 @@ function renderSimilarArtists(artist, metadata) {
     const card = node("button", "similar-card");
     card.similarKey = key;
     card.type = "button";
-    card.disabled = !localId;
-    card.title = localId ? "Open " + name : name + " is not in the indexed library";
-    card.setAttribute("aria-label", card.title);
+    card.classList.toggle("outside-library", !localId);
+    card.setAttribute("aria-expanded", "false");
+    card.setAttribute("aria-label", localId ? name + " · Show name, then tap again to open" : name + " · Outside library");
+    card.addEventListener("click", () => showSimilarName(card, localId));
+    card.addEventListener("blur", hideSimilarName);
     const initial = node("span", "similar-avatar", name.slice(0, 1).toUpperCase());
     card.append(initial, node("span", "similar-name", name));
     if (localId) {
       card.append(node("span", "similar-status", "●"));
-      card.addEventListener("click", () => chooseArtist(localId));
     }
     if (previous) previous.replaceWith(card);
     else row.append(card);
@@ -2421,6 +2398,7 @@ function renderSimilarArtists(artist, metadata) {
     }
   }
   while (row.childElementCount > count) row.lastElementChild.remove();
+  if (namedSimilarArtist && !row.contains(namedSimilarArtist)) hideSimilarName();
   if (artist && !metadata)
     row.append(node("p", "similar-unavailable loading", "Loading genuine Similar Artists…"));
   if (artist && metadata && !count)
@@ -2474,7 +2452,7 @@ function renderHeroContents() {
   const artistMbid = String(artist?.mbid || "").trim();
   const artistMbidLink = $("artistInfoMbid");
   artistMbidLink.textContent = artistMbid || "Not indexed";
-  if (artistMbid) artistMbidLink.href = "https://musicbrainz.org/artist/" + encodeURIComponent(artistMbid);
+  if (artistMbid) externalLink(artistMbidLink, "https://musicbrainz.org/artist/" + encodeURIComponent(artistMbid));
   else artistMbidLink.removeAttribute("href");
   $("artistInfoGenres").textContent = artistGenres.slice(0, 6).join(" · ") || "Not available";
   $("artistInfoRoles").textContent = artist?.roles?.join(", ") || "Primary Artist";
@@ -2540,7 +2518,6 @@ function renderHeroContents() {
     if (cardState.frame !== "transparent") button.style.setProperty("--frame-color", cardState.frame);
     const stagedForEmbedding = albumEmbedIsStaged(album.id);
     const cardPresentation = albumCardPresentation(cardState, stagedForEmbedding);
-    button.classList.toggle("opposing-override", cardState.frameRule?.grayscale_thumbnail === true);
     const mixedFrame = cardPresentation.mixedFrame;
     button.classList.toggle("mixed-frame", !!mixedFrame);
     button.classList.toggle("staged", cardPresentation.stagedIndicator);
@@ -2578,35 +2555,6 @@ function renderHeroContents() {
     grid.append(button);
   }
   renderArtistCompReport();
-}
-
-function compTrackStatusCounts(tracks) {
-  const counts = {green: 0, purple: 0, blue: 0, checking: 0, "check-error": 0, dark_grey: 0};
-  let pending = 0, recorded = 0;
-  for (const track of tracks) {
-    const status = displayedCompTrackStatus(track);
-    if (Object.hasOwn(counts, status)) counts[status]++;
-    if (["green", "purple", "dark_grey"].includes(status) || (track.completed && status !== "blue")) recorded++;
-    if (compReportTrackPending(track, status)) pending++;
-    else if (status === "blue") counts.checking++;
-  }
-  return {...counts, pending, recorded, checkErrors: counts["check-error"], overridden: counts.dark_grey};
-}
-
-function compPendingCount(report, pending, render) {
-  if (!pending && !state.compPendingOnly) return node("span", "comp-count-blue", "Pending completion: 0");
-  const filtered = state.compPendingOnly;
-  const count = node("button", "comp-count-blue comp-pending-count",
-    "Pending completion: " + pending + (filtered ? " · Show all tracks" : ""));
-  count.type = "button";
-  count.title = filtered ? "Show all COMP tracks" : "Show only tracks pending completion";
-  count.setAttribute("aria-pressed", String(filtered));
-  count.addEventListener("click", () => {
-    state.compPendingOnly = !filtered;
-    render();
-    report.querySelector(".comp-pending-count")?.focus({preventScroll: true});
-  });
-  return count;
 }
 
 function renderOverviewContext(artist, album) {
@@ -2651,11 +2599,9 @@ function renderOverviewSongsAndGenresVisibility() {
 }
 
 function renderFallbackOverview() {
-  const album = state.album, track = state.fallbackTrack;
+  const album = state.album;
   clear($("topGenres"));
-  const total = state.fallbackTracks.length;
-  const {green, purple, pending, checking, checkErrors, overridden} = compTrackStatusCounts(state.fallbackTracks);
-  const reprocessable = state.fallbackTracks.some(compTrackIsReprocessable);
+  const checkErrors = state.fallbackTracks.filter(t => t.checkError || t.status === "check-error").length;
   const hero = $("hero");
   hero.classList.remove("album-overview", "artist-art-background");
   hero.classList.add("fallback-overview");
@@ -2692,7 +2638,6 @@ function renderFallbackOverview() {
     card.dataset.albumId = String(album.id);
     const cardState = albumCardState(reportAlbum, state.artist);
     if (cardState.frame !== "transparent") card.style.setProperty("--frame-color", cardState.frame);
-    card.classList.toggle("opposing-override", cardState.frameRule?.grayscale_thumbnail === true);
     if (cardState.mixedFrame) {
       card.classList.add("mixed-frame");
       card.style.setProperty("--mixed-frame-a", cardState.frameRule.colors[0]);
@@ -2716,62 +2661,27 @@ function renderFallbackOverview() {
     card.append(banner, body); grid.append(card);
   }
   renderAlbumStatusKey([reportAlbum], state.artist);
-  const report = $("fallbackReport"); clear(report); report.hidden = false;
-  const toolbar = node("div", "fallback-toolbar");
-  const preview = node("button", "fallback-preview-radio" + (state.fallbackPreviewMode ? " active" : ""));
-  preview.type = "button"; preview.title = "Toggle existing embedded-art preview mode";
-  preview.setAttribute("aria-label", "Toggle existing embedded-art preview mode");
-  preview.setAttribute("aria-pressed", String(state.fallbackPreviewMode));
-  preview.addEventListener("click", () => { state.fallbackPreviewMode = !state.fallbackPreviewMode; renderHero(); renderReview(); });
-  const heading = node("strong", "", "COMP Report · " + (album?.name || ""));
-  const repair = node("button", "fallback-repair", "REPAIR COMP"); repair.type = "button";
-  repair.disabled = !state.compRepairEnabled || !state.fallbackTracks.some(item => normalizedCompTrackStatus(item) === "purple" && item.repairable);
-  repair.title = !state.compRepairEnabled ? "COMP repairs are disabled in this test service" : purple ? "Repair readable thumbnails that need resizing in this full Fallback album" : "No tracks need thumbnail repair";
-  repair.addEventListener("click", () => runAction(() => runProcessingCommand("Repairing COMP thumbnails…", repairFallback)));
-  const processing = state.launchActive || (typeof activeLaunchJobs === "function" && activeLaunchJobs().length > 0);
-  const launch = node("button", "fallback-launch", processing ? (state.launchStopping ? "STOPPING" : "STOP PROCESS") : "LAUNCH COMP"); launch.type = "button";
-  launch.disabled = processing ? state.launchStopping : state.server?.mode !== "write" || state.fallbackPreviewMode || !reprocessable;
-  launch.title = processing ? "Stop the active COMP run" : state.server?.mode !== "write" ? "Enable Live Write to process COMP tracks" : state.fallbackPreviewMode ? "Turn off saved-art preview mode before launching" : "Review tracks that need artwork or are overridden by Windows in this Fallback album";
-  launch.addEventListener("click", () => runAction(processing ? stopCandidateWork : activateCandidateWork));
-  toolbar.append(preview, heading, ...compReportSaveControls(repair, processing,
-    state.fallbackTracks.map(track => ({...track, albumId: album.id}))),
-    compReportSwapButton(state.fallbackTracks, processing), launch); report.append(toolbar);
-  const summary = node("div", "fallback-report-summary comp-report-counts");
-  summary.append(
-    node("span", "comp-count-albums", album ? "1 Album" : "0 Albums"),
-    node("span", "comp-count-green", `Completed: ${green}`),
-    node("span", "comp-count-purple", `Needs thumbnail repair: ${purple}`),
-    compPendingCount(report, pending, renderHero),
-    node("span", "comp-count-override", `${overridden} overridden`),
-  );
-  if (checking) summary.append(node("span", "comp-count-checking", `${checking} checking`));
-  if (checkErrors) summary.append(node("span", "comp-count-error", `${checkErrors} errors`));
-  report.append(summary);
-  appendCompReportGroups(report, [{id: album.id, name: album.name, tracks: state.fallbackTracks}], {
-    isCollapsed: () => !state.fallbackReportExpanded,
-    toggle: () => { state.fallbackReportExpanded = !state.fallbackReportExpanded; renderHero(); },
-    selected: item => track?.key === item.key,
-    processing: item => state.launchActive && state.activeCompLaunch === compLaunchIdentity("", album.id, item.key),
-    activate: item => runProcessingCommand("Loading COMP track · " + item.file,
-      () => selectFallbackTrack(item.key, state.fallbackPreviewMode, !state.fallbackPreviewMode)),
-  });
+  renderCompWorkspace();
   $("topSongs").textContent = "";
 }
 
-async function probeFallbackStatuses() {
+async function probeFallbackStatuses({onOpen = false} = {}) {
   const request = ++state.fallbackStatusRequest, albumId = state.album?.id;
   const targets = state.fallbackTracks;
   if (!albumId || state.editorMode !== "fallback") return;
   if (!targets.length) {
-    setStatus(`COMP report ready · ${state.fallbackTracks.length} tracks · 0 recorded thumbnails validated`);
+    setStatus(`COMP report ready · ${state.fallbackTracks.length} tracks · 0 verified`);
     return;
   }
+  for (const track of targets) track.checking = true;
+  renderCompWorkspace();
   for (let offset = 0; offset < targets.length; offset += 3) {
     const batch = targets.slice(offset, offset + 3);
     const results = await Promise.allSettled(batch.map(track =>
       api("/api/fallback/track-status?id=" + encodeURIComponent(albumId) + "&key=" + encodeURIComponent(track.key))));
     if (request !== state.fallbackStatusRequest || albumId !== state.album?.id || state.editorMode !== "fallback") return;
     results.forEach((result, index) => {
+      if (!batch[index].checking) return;
       if (result.status === "fulfilled") applyCompTrackStatus(batch[index], result.value);
       else applyCompTrackStatus(batch[index], {status: "check-error", repairable: false, checkError: result.reason?.message || "Thumbnail validation failed"});
     });
@@ -2780,194 +2690,285 @@ async function probeFallbackStatuses() {
   }
   if (request !== state.fallbackStatusRequest || albumId !== state.album?.id || state.editorMode !== "fallback") return;
   const failures = targets.filter(track => track.checkError).length;
-  const validated = targets.filter(track => track.completed && !track.checkError).length;
-  setStatus(`COMP report ready · ${state.fallbackTracks.length} tracks · ${validated} recorded thumbnails validated${failures ? ` · ${failures} retry needed` : ""}`, failures ? "error" : "ready");
+  const validated = targets.filter(compTrackVerified).length;
+  setStatus(`COMP report ready · ${state.fallbackTracks.length} tracks · ${validated} verified${failures ? ` · ${failures} retry needed` : ""}`, failures ? "error" : "ready");
+  if (onOpen) startPendingCompReview();
 }
 
-function compReportSaveControls(repair, processing, tracks, artistId = "") {
-  const swapPending = !!currentCompReportSwap()?.pending;
-  const targets = tracks.filter(track => displayedCompTrackStatus(track) === "blue" && track.save_existing_sha256)
-    .map(track => ({album_id: track.albumId, track_key: track.key, sha256: track.save_existing_sha256}));
-  if (!swapPending && !targets.length) return [repair];
-  const save = node("button", "fallback-save", "SAVE COMP");
-  save.type = "button";
-  save.disabled = processing || state.compBusy || state.writePending;
-  save.title = swapPending ? "Save the COMP status change for both clients"
-    : `Record ${targets.length} existing COMP thumbnail${targets.length === 1 ? "" : "s"}`;
-  save.addEventListener("click", async () => {
-    if (state.launchActive || state.compBusy || state.writePending || activeLaunchJobs().length) return;
-    const selection = state.selectionRequest, report = state.compReportRequest, album = state.album?.id;
-    const current = () => selection === state.selectionRequest
-      && (artistId ? state.artist?.id === artistId && report === state.compReportRequest
-        : album === state.album?.id && state.editorMode === "fallback");
-    state.compBusy = true;
-    renderHero();
-    try {
-      if (swapPending) {
-        setStatus("Saving COMP report changes…", "busy");
-        await saveCompReportSwap();
-        setStatus("COMP report saved");
-      } else {
-        const submitted = typeof displayProfiles !== "undefined" ? currentCompSelectionScope() : null;
-        setStatus(`Saving ${targets.length} existing COMP tracks…`, "busy");
-        const results = await post("/api/fallback/save-existing-artwork", {artist_id: artistId, tracks: targets});
-        if (!current()) return;
-        const saved = results.filter(result => result.saved).length;
-        const skipped = results.filter(result => !result.saved);
-        for (const result of results) {
-          if (result.saved) assignVisibleCompTrackStatus(result.album_id, result.track_key,
-            {status: "green", repairable: false, save_existing_sha256: ""});
-        }
-        if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
-        renderReview();
-        const finished = submitted && !skipped.length && saved === targets.length &&
-          displayProfiles.finishCompResults(submitted);
-        setStatus(`Saved ${saved} COMP track${saved === 1 ? "" : "s"}`
-          + (skipped.length ? ` · ${skipped.length} skipped · ${skipped[0].reason}`
-            : finished ? " · COMP Report complete" : ""),
-        skipped.length ? "error" : "ready");
-      }
+async function saveCompArtwork(targets, artistId) {
+  if (state.launchActive || state.compBusy || state.writePending || activeLaunchJobs().length) return;
+  const selection = state.selectionRequest, report = state.compReportRequest, album = state.album?.id;
+  const current = () => selection === state.selectionRequest
+    && (artistId ? state.artist?.id === artistId && report === state.compReportRequest
+    : album === state.album?.id && state.editorMode === "fallback");
+  state.compBusy = true;
+  renderHero();
+  try {
+    setStatus(`Saving ${targets.length} existing COMP tracks…`, "busy");
+    const results = await post("/api/fallback/save-existing-artwork", {artist_id: artistId, tracks: targets});
+    if (!current()) return;
+    const saved = results.filter(result => result.saved).length;
+    const skipped = results.filter(result => !result.saved);
+    for (const result of results) {
+      const track = compReportGroups().find(group => group.id === result.album_id)?.tracks.find(t => t.key === result.track_key);
+      if (track && !result.saved) track.saveError = result.reason || "Could not verify the saved artwork";
+      if (result.saved) assignVisibleCompTrackStatus(result.album_id, result.track_key,
+        {status: "green", repairable: false, save_existing_sha256: ""});
     }
-    catch (error) { if (swapPending || current()) setStatus(error.message || "Unable to save this COMP report", "error"); }
-    finally { state.compBusy = false; renderLibrary(); renderHero(); renderCandidates(); renderProcessingStatus(); }
-  });
-  return swapPending ? [save] : [repair, save];
-}
-
-function compReportSwapButton(tracks, processing) {
-  const swap = currentCompReportSwap();
-  const editing = !!swap?.pending;
-  const active = tracks.some(compReportTrackIsSwapped);
-  const button = node("button", "fallback-swap", "SWAP COMP");
-  button.type = "button";
-  button.setAttribute("aria-pressed", String(active));
-  button.disabled = processing || state.compBusy || state.writePending
-    || (!editing && (!swap || (!compReportSwapChanges(tracks, swap).size
-      && !tracks.some(track => {
-        const verified = verifiedCompReportOverride(track);
-        return verified && !("report_swap_event_id" in verified[2]);
-      }))));
-  button.title = editing ? "Undo the unsaved COMP swap"
-    : "Swap verified COMP overrides between complete and overridden";
-  button.addEventListener("click", () => {
-    if (state.launchActive || state.compBusy || state.writePending || activeLaunchJobs().length) return;
-    toggleCompReportSwap(tracks);
-    renderHero(); renderCandidates();
-    if (currentCompReportSwap()?.pending) setStatus("COMP status changed · use SAVE COMP to keep it");
-    else setStatus("COMP swap undone");
-  });
-  return button;
+    if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
+    renderReview();
+    const finished = !skipped.length && saved === targets.length && displayProfiles.finishCompResults();
+    if (finished && artistId && current() && state.compReportVisible) {
+      state.compPreferredAlbum = null;
+      state.compAlbums = state.compGroups;
+      displayProfiles.returnToArtist();
+    }
+    setStatus(`Saved ${saved} COMP track${saved === 1 ? "" : "s"}`
+      + (skipped.length ? ` · ${skipped.length} skipped · ${skipped[0].reason}`
+        : finished ? " · COMP Report complete" : ""),
+    skipped.length ? "error" : "ready");
+  } catch (error) { if (current()) setStatus(error.message || "Unable to save this COMP report", "error"); }
+  finally { state.compBusy = false; renderLibrary(); renderHero(); renderCandidates(); renderProcessingStatus(); }
 }
 
 function renderArtistCompReport() {
-  const page = $("taskReport"), top = page?.scrollTop;
-  renderArtistCompRows();
-  if (top && page.scrollTop !== top) page.scrollTop = top;
-}
-function renderArtistCompRows() {
-  const report = $("fallbackReport");
-  if (state.editorMode !== "artist" || !state.compReportVisible || !state.compGroups.length) {
-    report.hidden = true; return;
-  }
-  clear(report); report.hidden = false;
-  const tracks = state.compGroups.flatMap(group => group.tracks.map(track => ({...track, albumId: group.id})));
-  const {green, purple, pending, checking, checkErrors, overridden} = compTrackStatusCounts(tracks);
-  const reprocessable = tracks.some(compTrackIsReprocessable);
-  const toolbar = node("div", "fallback-toolbar");
-  const preview = node("button", "fallback-preview-radio" + (state.compPreviewMode ? " active" : ""));
-  preview.type = "button"; preview.title = "Preview existing embedded track art";
-  preview.setAttribute("aria-label", "Preview existing embedded track art");
-  preview.setAttribute("aria-pressed", String(state.compPreviewMode));
-  preview.addEventListener("click", () => { state.compPreviewMode = !state.compPreviewMode; renderArtistCompReport(); setStatus(state.compPreviewMode ? "COMP preview on · choose a completed track" : "COMP preview off"); });
-  const heading = node("strong", "", "COMP Report · " + (state.artist?.name || "Artist"));
-  const repair = node("button", "fallback-repair", "REPAIR COMP"); repair.type = "button";
-  repair.disabled = state.compBusy || !state.compRepairEnabled || !tracks.some(track => normalizedCompTrackStatus(track) === "purple" && track.repairable);
-  repair.title = !state.compRepairEnabled ? "COMP repairs are disabled in this test service" : purple ? "Repair readable thumbnails that need resizing across this Artist's COMP albums" : "No tracks need thumbnail repair";
-  repair.addEventListener("click", () => runAction(() => runProcessingCommand("Repairing Artist COMP thumbnails…", repairArtistComp)));
-  const processing = state.launchActive || (typeof activeLaunchJobs === "function" && activeLaunchJobs().length > 0);
-  const launch = node("button", "fallback-launch", processing ? (state.launchStopping ? "STOPPING" : "STOP PROCESS") : "LAUNCH COMP"); launch.type = "button";
-  launch.disabled = processing ? state.launchStopping : state.server?.mode !== "write" || state.compPreviewMode || !reprocessable || state.compBusy;
-  launch.title = processing ? "Stop the active COMP run" : state.server?.mode !== "write" ? "Enable Live Write to process COMP tracks" : state.compPreviewMode ? "Turn off saved-art preview mode before launching" : "Review this Artist's COMP tracks that need artwork or are overridden by Windows";
-  launch.addEventListener("click", () => runAction(processing ? stopCandidateWork : activateCandidateWork));
-  const close = node("button", "fallback-close", "CLOSE REPORT"); close.type = "button";
-  close.addEventListener("click", closeArtistCompReport);
-  toolbar.append(preview, heading, ...compReportSaveControls(repair, processing, tracks, state.artist?.id),
-    compReportSwapButton(tracks, processing), launch, close); report.append(toolbar);
-  const summary = node("div", "fallback-report-summary comp-report-counts");
-  summary.append(
-    node("span", "comp-count-albums", $("taskReport") && state.compGroups.length === 1 ? "1 Album" : `${state.compGroups.length} Albums`),
-    node("span", "comp-count-green", `Completed: ${green}`),
-    node("span", "comp-count-purple", `Needs thumbnail repair: ${purple}`),
-    compPendingCount(report, pending, renderArtistCompReport),
-    node("span", "comp-count-override", `${overridden} overridden`),
-  );
-  if (checking) summary.append(node("span", "comp-count-checking", `${checking} checking`));
-  if (checkErrors) summary.append(node("span", "comp-count-error", `${checkErrors} retry needed`));
-  report.append(summary);
-  appendCompReportGroups(report, state.compGroups, {
-    isCollapsed: id => state.compCollapsed.has(id),
-    toggle: id => { if (!state.compCollapsed.delete(id)) state.compCollapsed.add(id); renderArtistCompReport(); },
-    selected: (track, id) => state.compTrack?.key === track.key && state.compTrack?.albumId === id,
-    processing: (track, id) => state.launchActive && state.activeCompLaunch === compLaunchIdentity(state.artist?.id, id, track.key),
-    thumbnail: track => state.compPreviewMode ? state.compTrack?.image || track.thumbnail : null,
-    activate: (track, id) => runProcessingCommand("Loading COMP track · " + track.file,
-      () => selectArtistCompTrack(id, track.key, !state.compPreviewMode)),
-  });
+  if (state.editorMode === "artist" && state.compReportVisible) renderCompWorkspace();
+  else $("fallbackReport").hidden = true;
 }
 
-function appendCompReportGroups(report, groups, options) {
-  const columns = node("div", "fallback-report-columns");
-  columns.append(node("span", "", "ALBUM"), node("span", "", "TRACK FILE"));
-  report.append(columns);
-  for (const group of groups) {
-    const collapsed = options.isCollapsed(group.id);
-    const total = group.tracks.length;
-    const {pending, recorded, checkErrors: errors, checking} = compTrackStatusCounts(group.tracks);
-    if (state.compPendingOnly && !pending) continue;
-    const count = total + (total === 1 ? " track" : " tracks");
-    const albumRow = node("button", "fallback-report-album"); albumRow.type = "button";
-    albumRow.dataset.compAlbumId = group.id;
-    if (pending) albumRow.dataset.compPending = "";
-    albumRow.setAttribute("aria-expanded", String(!collapsed));
-    const disclosure = node("span", "fallback-report-toggle", collapsed ? "+" : "−");
-    disclosure.setAttribute("aria-hidden", "true");
-    albumRow.title = (collapsed ? "Expand " : "Collapse ") + group.name;
-    albumRow.append(disclosure,
-      node("strong", "", group.name),
-      node("span", "fallback-report-album-counts", count + " · " + recorded + " recorded, " + pending + " pending completion"
-        + (checking ? ", " + checking + " checking" : "") + (errors ? ", " + errors + " errors" : "")));
-    albumRow.addEventListener("click", () => {
-      const focused = document.activeElement === albumRow;
-      options.toggle(group.id);
-      if (focused) {
-        const replacement = [...report.querySelectorAll(".fallback-report-album")]
-          .find(row => row.dataset.compAlbumId === group.id);
-        replacement?.focus({preventScroll: true});
-      }
-    });
-    report.append(albumRow);
-    if (!total) report.append(node("p", "empty-copy", "No indexed audio tracks in this album."));
-    if (collapsed) continue;
-    for (const track of [...group.tracks].sort(compareCompTrackFiles)) {
-      if (state.compPendingOnly && !compReportTrackPending(track)) continue;
-      const selected = options.selected?.(track, group.id);
-      const row = node("button", "fallback-track" + (selected ? " selected" : ""));
-      row.type = "button";
-      row.disabled = options.processing?.(track, group.id);
-      if (row.disabled) row.title = "This COMP track is already processing";
-      applyCompTrackPalette(row, track);
-      if (displayedCompTrackStatus(track) === "check-error")
-        row.title = track.checkError || "Thumbnail validation could not be completed; reopen the report to retry";
-      row.addEventListener("click", () => options.activate(track, group.id));
-      row.append(node("span", "fallback-track-spacer"), node("span", "fallback-track-file", track.file),
-        node("span", "fallback-track-status", "COMP status · " + compTrackStatusLabel(track)));
-      const thumbnail = selected && options.thumbnail?.(track);
-    if (!thumbnail && track.image && typeof displayProfiles !== "undefined" && displayProfiles.adaptive())
-      row.append(image(track.image, "track-cover", "Track artwork"));
-      if (thumbnail) row.append(image(thumbnail, "fallback-inline-thumb", "Existing track art"));
-      report.append(row);
+function compReviewSearching() {
+  if (!compContextActive() || state.launchStopping || state.queuedDecision) return false;
+  const jobs = activeLaunchJobs().filter(job => job.kind === "comp");
+  return state.launchActive || (jobs.length > 0 && !jobs.some(job => job.state === "waiting"));
+}
+
+function startPendingCompReview() {
+  if (state.server?.mode !== "write" || compReviewLocked() || processingBlocked() ||
+      state.queuedDecision || state.compTrack || state.fallbackTrack || $("workspaceDialog").open) return;
+  const {tracks, remaining} = compReportProgress(compReportGroups());
+  if (!remaining || tracks.some(track => track.checking)) return;
+  const artist = state.compReportVisible;
+  const pending = (artist ? compBulkLaunchTargets(tracks) : fallbackCompLaunchTargets()).filter(track =>
+    track.status === "blue" && !track.completed && !track.skipped && !track.saveError && !track.save_existing_sha256);
+  if (!pending.length) return;
+  // Keep Save COMP and thumbnail repair separate from automatic discovery.
+  runAction(() => activateCandidateWork(signal => artist
+    ? launchArtistComp(signal, null, pending) : launchFallback(signal, "", pending)));
+}
+
+function compTrackVerified(track) {
+  return track.completed === true && !track.checkError && !track.checking && !track.saveError &&
+    displayedCompTrackStatus(track) === "green";
+}
+function compReportGroups() {
+  if (state.editorMode === "artist" && state.compReportVisible) return state.compGroups;
+  if (state.editorMode === "fallback" && state.album)
+    return [{id: state.album.id, name: state.album.name, tracks: state.fallbackTracks}];
+  return [];
+}
+function compReportProgress(groups) {
+  const tracks = groups.flatMap(group => group.tracks);
+  const verified = tracks.filter(compTrackVerified).length;
+  const remaining = tracks.length - verified;
+  const complete = !remaining && groups.length > 0 && groups.every(g => g.tracks.length);
+  return {tracks, verified, remaining, complete};
+}
+function compReviewLocked() {
+  return state.compBusy || state.writePending || state.launchActive || state.launchStopping ||
+    state.queuedDecisionPending || !!activeArtworkDecision() || activeLaunchJobs().length > 0;
+}
+function compTrackTitle(track) {
+  return track.title || track.file?.replace(/\.[a-z0-9]{2,5}$/i, "") || "Untitled track";
+}
+function compRowLabel(track) {
+  if (track.checking) return "Checking";
+  if (track.checkError || track.status === "check-error") return "Check failed";
+  if (track.saveError) return "Needs review";
+  if (track.skipped && !compTrackVerified(track)) return "Skipped";
+  if (compTrackVerified(track)) return "Verified";
+  if (track.status === "purple") return track.repairable ? "Repair needed" : "Check artwork";
+  if (track.save_existing_sha256) return "Ready to save";
+  return compTrackNeedsArtwork(track) ? "Needs art" : compTrackStatusLabel(track) || "Pending";
+}
+function compSaveTargets(groups) {
+  // A skipped save leaves the original cover eligible for a manual retry.
+  // The server checks its digest and recording identity again on each save.
+  return groups.flatMap(group => group.tracks.filter(track => !track.checking && !track.checkError &&
+    displayedCompTrackStatus(track) === "blue" && track.save_existing_sha256)
+    .map(track => ({album_id: group.id, track_key: track.key, sha256: track.save_existing_sha256})));
+}
+function inspectCompTrack({group, track}) {
+  $("taskReport").classList.remove("show-tracks"); $("showTracks").textContent = "Tracks";
+  if (compReviewLocked()) return;
+  const current = currentCompSelectionScope();
+  if (current?.album_id === group.id && current.track_key === track.key) return;
+  runAction(() => runProcessingCommand("Loading track artwork…", async () => {
+    if (state.compReportVisible) {
+      state.compPreviewMode = true;
+      await selectArtistCompTrack(group.id, track.key, false);
+    } else {
+      state.fallbackPreviewMode = true;
+      await selectFallbackTrack(track.key, true, false);
     }
+  }));
+}
+
+// Keep the same buttons during probes so an update cannot swallow a tap or
+// move the list. The editor lives alongside this list and never inside it.
+function renderCompRows(groups, busy) {
+  const report = $("fallbackReport"), artist = state.compReportVisible;
+  const scope = JSON.stringify([artist ? state.artist.id : "", artist ? state.compReportRequest : state.album.id]);
+  if (report.dataset.scope !== scope) {
+    report.dataset.scope = scope;
+    $("trackSearch").value = "";
+    $("taskReport").classList.remove("show-tracks"); $("showTracks").textContent = "Tracks";
+    state.compPendingOnly = false;
+    report.scrollTop = 0;
   }
+  const needle = $("trackSearch").value.trim().toLowerCase();
+  const selection = currentCompSelectionScope();
+  const visible = [];
+  let selected, index = 0;
+  report.hidden = false;
+  const button = type => {
+    let el = report.children[index++];
+    if (!el?.classList.contains(type)) {
+      const fresh = node("button", type);
+      fresh.type = "button";
+      if (el) el.replaceWith(fresh);
+      else report.append(fresh);
+      el = fresh;
+    }
+    return el;
+  };
+  for (const group of groups) {
+    const folded = !needle && (artist ? state.compCollapsed.has(group.id) : !state.fallbackReportExpanded);
+    const album = button("fallback-report-album");
+    album.dataset.compAlbumId = group.id;
+    album.setAttribute("aria-expanded", String(!folded));
+    const count = `${group.tracks.filter(compTrackVerified).length}/${group.tracks.length}`;
+    const signature = JSON.stringify([folded, group.name, count]);
+    if (album.dataset.signature !== signature) {
+      album.dataset.signature = signature;
+      album.replaceChildren(node("span", "fallback-report-toggle", folded ? "›" : "⌄"),
+        node("strong", "", group.name), node("span", "fallback-report-album-counts", count));
+    }
+    album.onclick = () => {
+      if (needle) $("trackSearch").value = "";
+      if (!artist) state.fallbackReportExpanded = folded;
+      else if (folded) state.compCollapsed.delete(group.id);
+      else state.compCollapsed.add(group.id);
+      renderCompWorkspace();
+    };
+    const before = visible.length;
+    for (const track of [...group.tracks].sort(compareCompTrackFiles)) {
+      const row = button("fallback-track");
+      const entry = {group, track};
+      const current = selection?.album_id === group.id && selection.track_key === track.key;
+      if (current) selected = entry;
+      const match = (!state.compPendingOnly || !compTrackVerified(track)) &&
+        (!needle || [group.name, track.file, track.title, track.artist].join(" ").toLowerCase().includes(needle));
+      if (match) visible.push(entry);
+      row.hidden = !match || folded;
+      row.disabled = busy && !current;
+      row.onclick = () => inspectCompTrack(entry);
+      const art = (current && (artist ? state.compTrack : state.fallbackTrack)?.image) || track.thumbnail || track.image;
+      const label = compRowLabel(track);
+      const signature = JSON.stringify([group.id, track.key, current, label, track.saveError, track.checkError]);
+      if (row.dataset.signature === signature && row.firstElementChild?.getAttribute("src") === (imageSource(art) || null)) continue;
+      row.dataset.signature = signature;
+      row.className = "fallback-track" + (current ? " selected" : "");
+      row.removeAttribute("style");
+      row.setAttribute("aria-current", String(current));
+      row.title = track.saveError || track.checkError || track.file;
+      applyCompTrackPalette(row, track);
+      const icon = art ? image(art, "track-cover", "") : node("span", "track-symbol", compTrackVerified(track) ? "✓" : "♪");
+      row.replaceChildren(icon, node("span", "fallback-track-file", compTrackTitle(track)),
+        node("span", "fallback-track-status", [track.artist, label].filter(Boolean).join(" · ")));
+    }
+    album.hidden = visible.length === before;
+  }
+  while (report.children.length > index) report.lastElementChild.remove();
+  $("trackEmpty").hidden = visible.length > 0;
+  const position = visible.indexOf(selected);
+  $("trackSteps").hidden = position < 0;
+  $("trackPosition").textContent = `${position + 1} / ${visible.length}`;
+  $("previousTrack").disabled = busy || position <= 0;
+  $("nextTrack").disabled = busy || position < 0 || position >= visible.length - 1;
+  $("previousTrack").onclick = () => inspectCompTrack(visible[position - 1]);
+  $("nextTrack").onclick = () => inspectCompTrack(visible[position + 1]);
+  $("showTracks").hidden = !selected;
+  return {selected, next: visible.find(({track}) => !compTrackVerified(track))};
+}
+
+
+function renderCompWorkspace() {
+  const groups = compReportGroups();
+  if (!groups.length) { $("fallbackReport").hidden = true; return; }
+  const artist = state.compReportVisible, artistId = artist ? state.artist.id : "";
+  const {tracks, verified, remaining, complete} = compReportProgress(groups);
+  const busy = compReviewLocked();
+  const writable = state.server?.mode === "write";
+  const pending = artist ? compBulkLaunchTargets(tracks) : fallbackCompLaunchTargets();
+  const errors = tracks.filter(t => t.checkError || t.status === "check-error");
+  const repairs = tracks.filter(t => t.status === "purple" && t.repairable);
+  const checking = tracks.filter(t => t.checking).length;
+  const targets = compSaveTargets(groups);
+  if (complete) state.compPendingOnly = false;
+  $("taskReport").classList.toggle("reviewing", busy);
+  const {selected, next} = renderCompRows(groups, busy);
+  const action = (id, label, show, callback) => {
+    const button = $(id);
+    if (button.textContent !== label) button.textContent = label;
+    button.hidden = !show;
+    button.disabled = busy;
+    button.onclick = callback;
+  };
+  $("taskReport").classList.toggle("report-complete", complete);
+  $("trackMeter").max = tracks.length || 1;
+  $("trackMeter").value = verified;
+  const progress = `${verified} of ${tracks.length} verified`;
+  if ($("trackProgress").textContent !== progress) $("trackProgress").textContent = progress;
+  $("reportScope").textContent = `${groups.length} ${groups.length === 1 ? "album" : "albums"} · ` +
+    (complete ? "Complete" : checking ? checking + " checking" : remaining + " remaining");
+  $("needsArt").disabled = !remaining;
+  $("allTracks").textContent = `All tracks (${tracks.length})`;
+  $("needsArt").textContent = `Needs work (${remaining})`;
+  $("needsArt").setAttribute("aria-pressed", String(state.compPendingOnly));
+  $("allTracks").setAttribute("aria-pressed", String(!state.compPendingOnly));
+  $("reportClose").hidden = busy;
+  $("reportClose").onclick = () => { if (!compReviewLocked()) $("displayBack").click(); };
+  action("reportRetry", "Retry checks", errors.length && !busy && !checking, () => runAction(() =>
+    artist ? probeArtistCompStatuses() : probeFallbackStatuses()));
+  action("reportRepair", `Repair (${repairs.length})`, writable && !busy && !checking && state.compRepairEnabled && repairs.length,
+    () => runAction(() => runProcessingCommand("Repairing COMP thumbnails…", artist ? repairArtistComp : repairFallback)));
+  $("reportSave").style.setProperty("--completed-artist", keyNameRule("ARTIST", ["artist_complete"]).hex);
+  action("reportSave", `Save COMP (${targets.length})`, writable && !busy && !checking && targets.length,
+    () => saveCompArtwork(targets, artistId));
+  const searching = compReviewSearching();
+  const launch = $("reportLaunch");
+  action("reportLaunch", searching ? "Searching Art" : "Launch Review",
+    searching || (writable && !busy && !checking && remaining && pending.length),
+    () => runAction(searching ? stopCandidateWork : activateCandidateWork));
+  launch.classList.toggle("searching-art", searching);
+  launch.disabled = busy && !searching;
+  launch.title = searching ? "Stop COMP artwork search" : `Review ${pending.length} unfinished tracks in sequence`;
+  const failure = t => t?.saveError || t?.checkError || t?.repairError;
+  const issue = failure(selected?.track) ? selected.track : tracks.find(failure);
+  const failed = issue ? compTrackTitle(issue) + " · " + failure(issue) : "";
+  $("reportFeedback").textContent = failed || "";
+  $("reportFeedback").hidden = !failed;
+  $("summaryMark").textContent = complete ? "✓" : busy || checking ? "…" : "♫";
+  $("summaryTitle").textContent = complete ? "Report complete" : !tracks.length ? "No tracks" :
+    busy ? "Preparing artwork" : checking ? "Checking artwork" :
+    remaining ? `${remaining} ${remaining === 1 ? "track needs" : "tracks need"} attention` : "Incomplete album";
+  $("summaryDetail").textContent = complete ? "All tracks verified. Select any track to inspect its artwork." :
+    !tracks.length ? "No indexed tracks in this report." : busy ? "The next track will open here." :
+    !writable ? "Select a track to preview it. Enable Live Write to make changes." :
+    targets.length ? "Save COMP verifies existing covers and records matches without replacing artwork." :
+    errors.length ? "Retry the failed checks before finishing." :
+    "Select a track to inspect its cover, or review the unfinished tracks in sequence.";
+  action("reviewNext", next ? "Open · " + compTrackTitle(next.track) : "", !!next && !busy, () => inspectCompTrack(next));
 }
 
 function closeArtistCompReport() {
@@ -2979,7 +2980,6 @@ function closeArtistCompReport() {
   state.compPreferredAlbum = null;
   state.compReleaseReview = null;
   state.compPendingOnly = false;
-  state.compReportSwap = null;
   state.upscalePreview = null; state.candidates = state.artist?.local_candidates || [];
   renderHero(); renderCandidates(); renderReview();
   setStatus("COMP report closed");
@@ -3017,22 +3017,10 @@ function requestArtistCompReport(artistId) {
   artistCompReportCache = entry;
   return entry.promise;
 }
-async function precompileArtistCompReport(artistId, selectionRequest) {
-  if (selectionRequest !== state.selectionRequest || artistId !== state.artist?.id) return;
-  // Selection already loaded the indexed inventory. Check recorded thumbnails
-  // in the background so the cards and report can use the same evidence.
-  state.compGroups = primeArtistCompReport(artistId, state.compAlbums);
-  if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
-  refreshLibraryArtistRow(artistId);
-  renderCompReportButtonState();
-  await probeArtistCompStatuses({overview: true});
-}
-
 async function openArtistCompReport(albumId = "") {
   if (!state.artist) { setStatus("Choose an Artist before opening COMP Report", "error"); return; }
   if (state.compReportLoading) return;
   const request = ++state.compReportRequest, artistId = state.artist.id;
-  if (!state.compReportVisible) state.compReportSwap = null;
   ++state.compTrackRequest;
   state.compReportLoading = true; state.compTrack = null;
   $("compReportButton").disabled = true;
@@ -3042,6 +3030,10 @@ async function openArtistCompReport(albumId = "") {
     const compGroups = await requestArtistCompReport(artistId);
     if (request !== state.compReportRequest || artistId !== state.artist?.id) return;
     state.compGroups = compGroups;
+    for (const group of compGroups) for (const track of group.tracks) {
+      delete track.saveError;
+      delete track.skipped;
+    }
     state.compReportLoading = false;
     if (!state.compGroups.length) { state.compReportVisible = false; setStatus("This Artist has no indexed COMP tracks", "error"); renderHero(); return; }
     if (typeof displayProfiles !== "undefined") displayProfiles.enter("report");
@@ -3058,14 +3050,14 @@ async function openArtistCompReport(albumId = "") {
     const report = $("fallbackReport");
     requestAnimationFrame(() => requestAnimationFrame(() => {
       if (!state.compReportVisible || request !== state.compReportRequest) return;
-      const viewport = $("overviewContent");
+      const viewport = report;
       const target = albumId
         ? [...report.querySelectorAll("[data-comp-album-id]")].find(row => row.dataset.compAlbumId === albumId)
         : report;
-      viewport.scrollTop += (target || report).getBoundingClientRect().top - viewport.getBoundingClientRect().top - 12;
+      viewport.scrollTop = albumId && target ? target.offsetTop : 0;
     }));
     setStatus(`COMP report loaded · ${state.compGroups.length} albums · checking thumbnails`, "busy");
-    probeArtistCompStatuses();
+    probeArtistCompStatuses({onOpen: true});
   } catch (error) {
     if (request === state.compReportRequest) { state.compReportLoading = false; setStatus(error.message, "error"); renderHero(); }
   } finally {
@@ -3073,7 +3065,7 @@ async function openArtistCompReport(albumId = "") {
   }
 }
 
-async function probeArtistCompStatuses({overview = false} = {}) {
+async function probeArtistCompStatuses({overview = false, onOpen = false} = {}) {
   const groups = state.compGroups, artistId = state.artist?.id;
   const selection = state.selectionRequest, report = state.compReportRequest;
   const entry = artistCompReportCache;
@@ -3086,6 +3078,10 @@ async function probeArtistCompStatuses({overview = false} = {}) {
     const isCurrent = () => request === state.compStatusRequest
       && selection === state.selectionRequest && artistId === state.artist?.id
       && groups === state.compGroups;
+    if (!overview) {
+      for (const {track} of targets) track.checking = true;
+      renderCompWorkspace();
+    }
     const promise = (async () => {
       for (let offset = 0; offset < targets.length && isCurrent(); offset += 3) {
         const batch = targets.slice(offset, offset + 3);
@@ -3093,6 +3089,7 @@ async function probeArtistCompStatuses({overview = false} = {}) {
           api("/api/fallback/track-status?id=" + encodeURIComponent(group.id) + "&key=" + encodeURIComponent(track.key))));
         if (!isCurrent()) return false;
         results.forEach((result, index) => {
+          if (!overview && !batch[index].track.checking) return;
           if (result.status === "fulfilled") applyCompTrackStatus(batch[index].track, result.value);
           else applyCompTrackStatus(batch[index].track, {status: "check-error", repairable: false, checkError: result.reason?.message || "Thumbnail validation failed"});
         });
@@ -3114,8 +3111,9 @@ async function probeArtistCompStatuses({overview = false} = {}) {
   if (overview || !state.compReportVisible || report !== state.compReportRequest) return;
   const tracks = groups.flatMap(group => group.tracks);
   const failures = tracks.filter(track => track.checkError).length;
-  const validated = tracks.filter(track => track.completed && !track.checkError).length;
-  setStatus(`COMP report ready · ${groups.length} albums · ${validated} recorded thumbnails validated${failures ? ` · ${failures} retry needed` : ""}`, failures ? "error" : "ready");
+  const validated = tracks.filter(compTrackVerified).length;
+  setStatus(`COMP report ready · ${groups.length} albums · ${validated} verified${failures ? ` · ${failures} retry needed` : ""}`, failures ? "error" : "ready");
+  if (onOpen) startPendingCompReview();
 }
 
 async function selectArtistCompTrack(albumId, key, autoLaunch = true) {
@@ -3136,6 +3134,7 @@ async function selectArtistCompTrack(albumId, key, autoLaunch = true) {
     const indexed = state.compGroups.find(group => group.id === albumId)?.tracks.find(item => item.key === key);
     if (indexed && track.image) indexed.artwork_present = true;
     state.compTrack = {...indexed, ...track, status: indexed?.status || track.status, albumId};
+    if (activeArtworkDecision()?.jobKind === "comp") state.compPreviewMode = false;
     renderArtistCompReport(); renderReview();
     setStatus(`COMP track · ${track.file} · ${compTrackStatusLabel(state.compTrack)}`);
     if (autoLaunch && !state.compPreviewMode)
@@ -3167,6 +3166,7 @@ async function repairArtistComp() {
     renderArtistCompReport();
   }
   state.compBusy = false; renderArtistCompReport();
+  if (!failed && repaired && state.artist?.id === artistId && state.compReportVisible) displayProfiles.finishCompResults();
   setStatus(`COMP repair complete · ${repaired} green${failed ? ` · ${failed} failed` : ""}`, failed ? "error" : "ready");
 }
 
@@ -3377,6 +3377,109 @@ function appendMusicBrainzAuthorityEditor(host, decision) {
   });
   fields.append(apply); details.append(fields); host.append(details);
 }
+function matchingCompTracks(item, decision) {
+  const scope = queuedCompDecisionScope(decision);
+  if (!state.compReportVisible || !scope?.artist_id || scope.artist_id !== state.artist?.id ||
+      !item?.match_keys?.length || item.kind !== "artist-album-cover" || item.comp_match !== "navidrome") return [];
+  const keys = new Set(item.match_keys);
+  const matches = compReportGroups().flatMap(group => group.tracks.filter(track => keys.has(track.key))
+    .map(track => ({group, track, current: group.id === scope.album_id && track.key === scope.track_key})));
+  return matches.some(entry => entry.current) ? matches : [];
+}
+
+function preferCompAlbum(decision, index, preferred) {
+  const item = decision.existingArtwork[index], artistId = decision.payload.artist_id;
+  const matches = matchingCompTracks(item, decision);
+  const preferOnly = () => {
+    state.compPreferredAlbum = preferred ? null : {artistId, albumRef: item.album_ref};
+    if (preferred) renderMusicBrainzWorkspace();
+    else return selectExistingMusicBrainzArtwork(index);
+  };
+  if (matches.length < 2) return preferOnly();
+
+  const dialog = node("dialog", "comp-match-dialog");
+  dialog.setAttribute("aria-label", "Preferred album artwork");
+  const header = node("div", "comp-match-heading");
+  if (item.image) header.append(image(item.image, "", item.title));
+  const copy = node("div");
+  copy.append(node("strong", "", item.title), node("p", "", item.artist || state.artist.name),
+    node("span", "", "Use the saved album cover for matching tracks in this report."));
+  header.append(copy);
+  const list = node("div", "comp-match-list");
+  const actions = node("div", "album-category-actions");
+  const cancel = node("button", "", "Cancel");
+  const remember = node("button", "", preferred ? "Clear preference" : "Prefer only");
+  const embed = node("button", "album-category-save");
+  const choices = matches.map(({group, track, current}) => {
+    const row = node("label"), check = node("input");
+    const verified = compTrackVerified(track) || track.completed === true;
+    check.type = "checkbox";
+    check.checked = !verified;
+    check.disabled = current && !verified;
+    const text = node("span");
+    text.append(node("strong", "", compTrackTitle(track)), node("small", "", group.name));
+    row.append(check, text);
+    if (verified) row.append(node("small", "verified", "Verified"));
+    if (current) row.append(node("small", "", "Current"));
+    list.append(row);
+    return {check, verified, current, key: track.key};
+  });
+  const verified = choices.filter(entry => entry.verified);
+  const include = node("input");
+  if (verified.length) {
+    const label = node("label", "comp-match-verified");
+    include.type = "checkbox";
+    include.onchange = () => {
+      for (const entry of verified) entry.check.checked = include.checked;
+      update();
+    };
+    label.append(include, node("span", "", "Include verified tracks (" + verified.length + ")"));
+    copy.append(label);
+  }
+  const selected = () => choices.filter(entry => entry.check.checked);
+  const update = () => {
+    const targets = selected();
+    include.checked = verified.every(entry => entry.check.checked);
+    include.indeterminate = !include.checked && verified.some(entry => entry.check.checked);
+    embed.disabled = !targets.some(entry => entry.current);
+    embed.textContent = "Embed matches (" + targets.length + ")";
+  };
+  list.addEventListener("change", update);
+  update();
+  const submit = action => {
+    dialog.close();
+    runAction(() => {
+      const live = activeArtworkDecision();
+      if (decision.jobId !== live?.jobId || decision.nonce !== live?.nonce ||
+          live.existingArtwork?.[index]?.album_ref !== item.album_ref || state.artist?.id !== artistId)
+        throw new Error("This review changed. Select the album again.");
+      return action();
+    });
+  };
+  cancel.onclick = () => dialog.close();
+  remember.onclick = () => submit(preferOnly);
+  embed.onclick = () => submit(async () => {
+    const targets = selected();
+    state.compPreferredAlbum = {artistId, albumRef: item.album_ref};
+    state.pendingCompWrite = {jobId: decision.jobId, nonce: decision.nonce};
+    try {
+      await submitQueuedDecision(JSON.stringify({action: "webgui-embed-matches", number: index + 1,
+        track_keys: targets.map(entry => entry.key), verified_keys: targets.filter(entry => entry.verified).map(entry => entry.key)}),
+        {embeddingComp: true});
+    } catch (error) {
+      finishQueuedCompWrite({id: decision.jobId});
+      throw error;
+    }
+  });
+  actions.append(cancel, remember, embed);
+  dialog.append(header, list, node("p", "comp-match-help",
+    "Include the current track to embed. Verified tracks stay unchanged unless selected."), actions);
+  dialog.addEventListener("close", () => dialog.remove(), {once: true});
+  (document.fullscreenElement || document.body).append(dialog);
+  dialog.showModal();
+  cancel.focus();
+}
+
 function renderMusicBrainzWorkspace() {
   const host = $("musicbrainzReview"), decision = activeArtworkDecision();
   const pane = $("taskChoices");
@@ -3393,6 +3496,7 @@ function renderMusicBrainzWorkspace() {
   const trackTitle = identity.friendly_title || decision.context?.track_title || authority.track || "Unknown recording";
   const heading = node("div", "musicbrainz-review-heading"), copy = node("div");
   const directAlbum = decision.jobKind === "direct-musicbrainz";
+  const comp = decision.jobKind === "comp";
   // A synthetic hover/focus precedes a tap in Safari. Opening an empty
   // inline COMP preview then would move the action out from under the tap.
   // Focus returns to the selected row on a rebuild. Treating that as a
@@ -3401,15 +3505,17 @@ function renderMusicBrainzWorkspace() {
     || typeof displayProfiles === "undefined" || !displayProfiles.adaptive()
     || (decision.selectedResult == null && decision.selectedExisting == null
       && $("selectedFrame").childElementCount > 0 && !editableArtworkSource());
-  copy.append(node("span", "musicbrainz-kicker", "MusicBrainz"), node("h2", "", `${directAlbum ? "ALBUM" : "TRACK"}  ${trackArtist} — ${trackTitle}`));
+  if (comp) copy.append(node("strong", "", decision.context?.local_first ? "Library matches" : "Artwork sources"));
+  else copy.append(node("span", "musicbrainz-kicker", "MusicBrainz"), node("h2", "", `${directAlbum ? "ALBUM" : "TRACK"}  ${trackArtist} — ${trackTitle}`));
   const artistId = String(identity.focused_artist_mbid || authority.artist_mbids || "").split(/[;,]/)[0].trim();
-  const info = node("a", "musicbrainz-info-link", "MB INFO"); info.target = "_blank"; info.rel = "noopener";
-  info.href = artistId ? "https://musicbrainz.org/artist/" + encodeURIComponent(artistId)
-    : "https://musicbrainz.org/search?query=" + encodeURIComponent(trackArtist) + "&type=artist&method=indexed";
+  const info = externalLink(node("a", "musicbrainz-info-link", "MB INFO"),
+    artistId ? "https://musicbrainz.org/artist/" + encodeURIComponent(artistId)
+    : "https://musicbrainz.org/search?query=" + encodeURIComponent(trackArtist) + "&type=artist&method=indexed");
   heading.append(copy, info); host.append(heading);
   const statusClass = identity.status === "valid" ? " valid" : identity.status === "failed" ? " failed" : " warning";
   const identityBand = node("div", "musicbrainz-identity" + statusClass);
-  identityBand.append(node("strong", "", `${trackArtist} — ${trackTitle}`),
+  if (!comp) identityBand.append(node("strong", "", `${trackArtist} — ${trackTitle}`));
+  identityBand.append(
     node("span", "musicbrainz-identity-states", directAlbum
       ? `Album Artist · ${identity.artist_status || "ready"} · Release search · ${identity.recording_status || "ready"}`
       : `Artist ID · ${identity.artist_status || "unresolved"} · Recording ID · ${identity.recording_status || "unresolved"}`),
@@ -3431,14 +3537,11 @@ function renderMusicBrainzWorkspace() {
     upload.type = "button";
     upload.title = "Replace this COMP track's embedded artwork";
     upload.addEventListener("click", () => chooseArtworkUpload({replaceCompTrack: true}));
-    currentHeading.append(upload);
+    heading.insertBefore(upload, info);
   }
   authorityCard.append(currentHeading);
   const currentBody = node("div", "musicbrainz-current-body");
-  const currentAlbumId = decision.context?.album_id || decision.payload?.album_id || "";
-  const currentImage = decision.jobKind === "comp" && currentAlbumId
-    ? "/api/album/thumbnail?id=" + encodeURIComponent(currentAlbumId)
-    : state.album?.cover || "";
+  const currentImage = comp ? "" : state.album?.cover || "";
   if (currentImage) {
     const cover = image(currentImage, "musicbrainz-current-cover", current.title || "Current compilation");
     cover.addEventListener("error", () => cover.remove(), {once: true});
@@ -3449,39 +3552,51 @@ function renderMusicBrainzWorkspace() {
     node("small", "", current.release_id ? `MusicBrainz Release ID · ${current.release_id}` : "No MusicBrainz Release ID"));
   const applied = directAlbum && appliedAlbumChoice();
   if (applied) currentCopy.append(node("small", "operation-success", "Applied for embedding · " + applied.id));
-  currentBody.append(currentCopy); authorityCard.append(currentBody); host.append(authorityCard);
+  currentBody.append(currentCopy); authorityCard.append(currentBody);
+  if (!comp) host.append(authorityCard);
   appendMusicBrainzAuthorityEditor(host, decision);
+  if (comp) host.querySelector(".musicbrainz-authority-editor summary")?.after(authorityCard);
   const existing = decision.existingArtwork || [];
   if (existing.some(Boolean)) {
     const section = node("section", "musicbrainz-result-section existing");
-    section.append(node("h3", "", directAlbum ? "BEST MATCH · EXISTING SPLINED ALBUM ARTWORK" : "EXISTING LOCAL ARTWORK"));
-    const cards = node("div", "musicbrainz-existing-grid");
+    // Keep original prompt numbers even when grouping matching albums above other options.
+    const albums = node("div", "musicbrainz-existing-grid");
+    const other = node("div", "musicbrainz-existing-grid");
     existing.forEach((item, index) => {
       if (!item) return;
+      const cards = comp && item.kind === "artist-album-cover" && item.comp_match === "navidrome" ? albums : other;
       const selected = decision.selectedExisting === index;
       const card = node("div", "musicbrainz-existing-card" + (selected ? " selected" : ""));
       card.setAttribute("role", "group");
       if (item.image) card.append(image(item.image, "", item.title || "Existing Album artwork"));
-      card.append(node("strong", "", item.title || "Existing Album"), node("span", "", item.artist || trackArtist),
-        node("small", "", item.kind === "embedded-track" ? "Embedded front artwork"
+      const details = [item.artist || trackArtist, item.year].filter(Boolean).join(" · ");
+      card.append(node("strong", "", item.title || "Existing Album"), node("span", "", details),
+        node("small", "", item.related ? "Review cover · " + item.related
+          : item.comp_match === "navidrome"
+          ? (item.kind === "embedded-track" ? "Existing COMP artwork" : "Artist album cover") + " · Navidrome song match"
+          : item.comp_match === "isrc" ? "Existing COMP artwork · ISRC, artist and title match"
+          : item.comp_match === "recording" ? "Existing COMP artwork · Recording and artist match"
+          : item.kind === "embedded-track" ? "Embedded front artwork"
           : ["recording-match", "artist-album-cover"].includes(item.kind) ? "Recording and Artist ID match" : "Artist and title match"));
       if (decision.jobKind === "comp") {
-        const select = node("button", "musicbrainz-existing-select", selected ? "SELECTED" : "SELECT EXISTING"); select.type = "button";
+        const select = node("button", "musicbrainz-existing-select", selected ? "Selected" : "Use cover"); select.type = "button";
         select.addEventListener("click", () => runAction(() => selectExistingMusicBrainzArtwork(index)));
+        select.setAttribute("aria-pressed", String(selected));
         card.append(select);
+        card.addEventListener("click", event => {
+          if (!event.target.closest("button") && !selected) select.click();
+        });
         const artistId = decision.payload?.artist_id;
         if (artistId && item.album_ref && ["artist-album-cover", "artist-album-cover-title"].includes(item.kind)) {
           const preferred = state.compPreferredAlbum?.artistId === artistId
             && state.compPreferredAlbum.albumRef === item.album_ref;
           const useAlbum = node("button", "musicbrainz-existing-select",
-            preferred ? "CLEAR ALBUM PREFERENCE" : "USE ALBUM FOR MATCHING TRACKS");
+            preferred ? "Clear preference" : "Prefer for matches");
           useAlbum.type = "button";
           useAlbum.setAttribute("aria-pressed", String(preferred));
-          useAlbum.addEventListener("click", () => {
-            state.compPreferredAlbum = preferred ? null : {artistId, albumRef: item.album_ref};
-            if (preferred) renderMusicBrainzWorkspace();
-            else runAction(() => selectExistingMusicBrainzArtwork(index));
-          });
+          const count = matchingCompTracks(item, decision).length;
+          if (count > 1) useAlbum.textContent = (preferred ? "Preferred" : "Prefer for matches") + " (" + count + ")";
+          useAlbum.addEventListener("click", () => runAction(() => preferCompAlbum(decision, index, preferred)));
           card.append(useAlbum);
         }
       } else {
@@ -3499,14 +3614,20 @@ function renderMusicBrainzWorkspace() {
       card.addEventListener("pointerleave", () => { if (decision.hoveredExisting === index) { clearCompDerivedPreview(); decision.hoveredExisting = null; renderReview(); } });
       cards.append(card);
     });
-    section.append(cards); host.append(section);
+    if (albums.childElementCount)
+      section.append(node("h3", "", "Matching albums (" + albums.childElementCount + ")"), albums);
+    if (other.childElementCount) {
+      const label = directAlbum ? "BEST MATCH · EXISTING SPLINED ALBUM ARTWORK"
+        : albums.childElementCount ? "Other local artwork" : "Local artwork";
+      section.append(node("h3", "", label), other);
+    }
+    host.append(section);
   }
   if (decision.jobKind === "comp" && $("taskReport")) appendPreviousReleases(host, decision);
   const controls = node("div", "musicbrainz-results-controls");
   if (!decision.context?.local_first) {
-    controls.append(node("strong", "", directAlbum
-      ? "MusicBrainz Results · Artist Albums, Best Match, then Other · % by family"
-      : "MusicBrainz Results · Artist Albums, Best Match, then Other · % by family"));
+    controls.append(node("strong", "", comp ? "MusicBrainz releases" :
+      "MusicBrainz Results · Artist Albums, Best Match, then Other · % by family"));
     appendMusicBrainzFilters(controls, decision); host.append(controls);
   }
   const visible = (decision.options || []).map((option, originalIndex) => ({...option, originalIndex})).filter(option =>
@@ -3565,13 +3686,14 @@ function renderMusicBrainzWorkspace() {
           candidates.addEventListener("click", () => runAction(() => submitQueuedDecision(resultIndex + 1)));
           rowActions.append(candidates);
           if (option.musicbrainz_url) {
-            const open = node("a", "", "Open MB Page"); open.href = option.musicbrainz_url; open.target = "_blank"; open.rel = "noopener"; rowActions.append(open);
+            rowActions.append(externalLink(node("a", "", "Open MB Page"), option.musicbrainz_url));
           }
           const rowBack = node("button", "", "Back to Candidates"); rowBack.type = "button"; rowBack.disabled = decision.context?.can_back === false;
           rowBack.addEventListener("click", () => runAction(() => submitQueuedDecision("__manual_candidates__")));
           const rowKeep = node("button", "", "Keep Current"); rowKeep.type = "button";
           rowKeep.addEventListener("click", () => runAction(() => submitQueuedDecision("b")));
-          rowActions.append(rowBack, rowKeep); familyHost.append(rowActions);
+          if (!comp) rowActions.append(rowBack, rowKeep);
+          familyHost.append(rowActions);
         }
       });
       section.append(familyHost);
@@ -3588,14 +3710,9 @@ function renderMusicBrainzWorkspace() {
     upload.addEventListener("click", chooseArtworkUpload);
     actions.append(upload);
   }
-  // A waiting MusicBrainz prompt is still active processing even if the
-  // launch promise has unwound or the next jobs poll has not yet published
-  // the waiting server job. Keep the scrollable STOP action available for
-  // Artist/Fallback COMP and normal Album scan decisions until the operator
-  // explicitly completes or cancels that prompt.
   const processing = state.launchActive || activeLaunchJobs().length > 0
     || ["scan", "comp", "direct-musicbrainz"].includes(decision.jobKind);
-  if (processing) {
+  if (processing && !comp) {
     const stop = node("button", "stop-process", state.launchStopping ? "STOPPING" : "STOP PROCESS"); stop.type = "button";
     stop.disabled = state.launchStopping; stop.addEventListener("click", () => runAction(stopCandidateWork)); actions.append(stop);
   }
@@ -3603,7 +3720,8 @@ function renderMusicBrainzWorkspace() {
     const search = node("button", "", "Search MusicBrainz"); search.type = "button";
     search.dataset.processingControl = "";
     search.addEventListener("click", () => runAction(() => submitQueuedDecision("m")));
-    actions.append(search);
+    if (comp) heading.append(search);
+    else actions.append(search);
   }
   const back = node("button", "", "Back to Candidates"); back.type = "button";
   back.disabled = decision.context?.can_back === false;
@@ -3618,17 +3736,19 @@ function renderMusicBrainzWorkspace() {
     download.download = "";
     actions.append(download);
   }
-  if (selectedOption?.musicbrainz_url) {
-    const open = node("a", "", "Open MB Page"); open.href = selectedOption.musicbrainz_url; open.target = "_blank"; open.rel = "noopener"; actions.append(open);
+  if (!comp && selectedOption?.musicbrainz_url) {
+    actions.append(externalLink(node("a", "", "Open MB Page"), selectedOption.musicbrainz_url));
   }
   const useExisting = decision.selectedExisting !== null && decision.selectedExisting !== undefined;
-  actions.append(back, keep);
+  if (comp) {
+    if (!back.disabled) heading.append(back);
+  } else actions.append(back, keep);
   if (useExisting && decision.jobKind !== "comp") {
     const use = node("button", "primary", "Use Existing Artwork"); use.type = "button";
     use.addEventListener("click", () => runAction(useSelectedExistingMusicBrainzArtwork));
     actions.append(use);
   }
-  host.append(actions);
+  if (actions.childElementCount) host.append(actions);
   if (pane) pane.scrollTop = top || 0;
   host.scrollTop = inner;
   if (focus != null) host.querySelector('[data-release-index="' + focus + '"]')?.focus({preventScroll:true});
@@ -3669,7 +3789,7 @@ function appendPreviousReleases(host, decision) {
     if (url) card.append(image(url, "", option.title));
     card.append(node("strong", "", option.title), node("span", "", option.release_artist || ""),
       node("small", "", [option.date, option.country, option.id].filter(Boolean).join(" · ")));
-    const select = node("button", "musicbrainz-existing-select", selected ? "SELECTED" : "SELECT EXISTING");
+    const select = node("button", "musicbrainz-existing-select", selected ? "Selected" : "Use cover");
     select.type = "button";
     select.onclick = () => previewMusicBrainzResult(decision, index, true);
     const preferred = history.preferred === option.id;
@@ -3781,8 +3901,7 @@ function renderQueuedCompTools() {
   host.hidden = !active; $("candidateDock").classList.toggle("comp-review-active", active);
   if (!active) return;
   const authority = decision.authority || {}, ids = node("div", "comp-authority-copy");
-  const track = [decision.context?.track_artist || authority.artist, decision.context?.track_title || authority.track].filter(Boolean).join(" — ");
-  ids.append(node("strong", "", track || "COMP track"), node("span", "", authority.recording_mbid ? "Recording ID verified/selected" : "Recording ID unresolved"),
+  ids.append(node("span", "", authority.recording_mbid ? "Recording ID verified/selected" : "Recording ID unresolved"),
     node("span", "", authority.artist_mbids ? "Artist ID verified/selected" : "Artist ID unresolved"));
   host.append(ids);
   const controls = node("div", "comp-authority-actions");
@@ -3793,7 +3912,6 @@ function renderQueuedCompTools() {
   if (decision.kind === "musicbrainz-results") decisionButton("Back to Candidates", "__manual_candidates__");
   else decisionButton(decision.context?.musicbrainz_back ? "MusicBrainz Results" : "Search MusicBrainz",
     decision.context?.musicbrainz_back ? "__manual_mb_results__" : "m").classList.add("comp-music-search");
-  decisionButton("Keep Current", "b");
   const details = node("details", "comp-authority-editor"), summary = node("summary", "", "Advanced IDs / Apply IDs");
   details.append(summary);
   const recording = node("input"); recording.type = "text"; recording.placeholder = "Recording MBID"; recording.value = authority.recording_mbid || "";
@@ -3803,9 +3921,9 @@ function renderQueuedCompTools() {
     artist_id: artist.value, recording_id: recording.value, edited: "all"}))));
   details.append(recording, artist, apply); controls.append(details);
   const artistId = String(authority.artist_mbids || "").split(/[;,]/)[0].trim();
-  const info = node("a", "comp-mb-info", "MB INFO"); info.target = "_blank"; info.rel = "noopener";
-  info.href = artistId ? "https://musicbrainz.org/artist/" + encodeURIComponent(artistId)
-    : "https://musicbrainz.org/search?query=" + encodeURIComponent(authority.artist || decision.context?.track_artist || "") + "&type=artist&method=indexed";
+  const info = externalLink(node("a", "comp-mb-info", "MB INFO"),
+    artistId ? "https://musicbrainz.org/artist/" + encodeURIComponent(artistId)
+    : "https://musicbrainz.org/search?query=" + encodeURIComponent(authority.artist || decision.context?.track_artist || "") + "&type=artist&method=indexed");
   controls.append(info);
   if (decision.kind === "musicbrainz-results") {
     const artists = [...new Set((decision.options || []).map(option => option.recording_artist || option.artist || "").filter(Boolean))];
@@ -3833,6 +3951,9 @@ function activeLaunchJobs() {
 }
 function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
   const artist = artistArtworkActive();
+  $("refreshArtist").hidden = !artist || !state.artist?.navidrome_connected;
+  $("editArtist").hidden = !artist || !state.artist;
+  $("editArtist").disabled = $("refreshArtist").disabled = !!state.artistArtSearch || !!state.refreshingArtist;
   const adaptive = typeof displayProfiles !== "undefined" && displayProfiles.adaptive();
   // The header may finish searching while the Album control stays on Skip.
   if (adaptive) displayProfiles.syncStop();
@@ -3842,7 +3963,7 @@ function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
     const label = searching ? "Searching Art" : adaptive ? "Find Images" : "LAUNCH";
     if (button.textContent !== label) button.textContent = label;
     button.title = searching ? (artist ? "Stop Artist Art search" : "Stop Album artwork search") : "";
-    button.disabled = false;
+    button.disabled = artist && !!state.refreshingArtist;
     return;
   }
   const advancingAlbum = state.queuedDecisionPending && state.jobs.some(job =>
@@ -3911,12 +4032,13 @@ function renderCandidates() {
     : candidateItems.length + (candidateItems.length === 1 ? " candidate" : " candidates");
   $("compareButton").disabled = state.compare.size < 2;
   $("candidateHint").textContent = decision ? "Select a candidate to preview; save from Selected Artwork"
-    : artistCompLaunch ? "Select one report track for immediate review; LAUNCH COMP reviews this Artist's full pending queue"
-    : state.editorMode === "fallback" ? "Select one report track for immediate review; LAUNCH COMP reviews the full pending album"
+    : artistCompLaunch || state.editorMode === "fallback" ? "Select a track to preview its artwork"
     : state.editorMode === "album" ? "Select a cover candidate to preview" : "Blue: artist · pink: banner · wheel to browse";
   renderCandidateTypeChips();
-  if (!visible.length) { grid.append(node("p", "empty-copy", artistCompLaunch ? "Use LAUNCH COMP to review this Artist's pending and Windows-overridden compilation tracks."
-    : state.editorMode === "fallback" ? "Select a COMP track above to inspect its embedded artwork. Use LAUNCH COMP to review track artwork in queued work."
+  if (!visible.length) { grid.append(node("p", "empty-copy", decision?.jobKind === "comp"
+    ? "No matching covers. Try MusicBrainz, upload a cover, or skip this track."
+    : artistCompLaunch || state.editorMode === "fallback"
+      ? state.server?.mode === "write" ? "Choose Find artwork to review matches for this track." : "Enable Live Write to change artwork."
     : candidateItems.length ? "No candidates match the filter."
     : $("partTabs") && artistArtworkActive() ? "Choose Find Images or Upload Art to add a portrait or banner."
     : "Press LAUNCH to search artist art, or select an album to inspect folder art.")); return; }
@@ -4338,11 +4460,6 @@ function renderReview() {
     ? state.compTrack
     : state.editorMode === "fallback" && state.fallbackTrack
       ? state.fallbackTrack : null;
-  const overriding = compTrack ? compReportTrackIsOverridden(compTrack)
-    : !artistArtworkSelection() && albumOverride(state.album)?.writer === "windows";
-  const overrideNotice = $("overrideNotice");
-  overrideNotice.hidden = !overriding;
-  overrideNotice.textContent = overriding ? "Windows override" : "";
   $("reviewChoice").hidden = state.editorMode !== "artist" || !(state.selectedPortrait || state.selectedBanner);
   $("useArtist").classList.toggle("active", !state.radioBanner || state.radioArtist);
   $("useBanner").classList.toggle("active", state.radioBanner);
@@ -4552,6 +4669,7 @@ function coalescedLibraryApi(path) {
 }
 function scheduleLibrarySearch(kind, query) {
   const value = String(query || "");
+  state.artistLetter = "";
   // Invalidate the previous read immediately. Keep the published File-List
   // intact until a response for the new text is ready, even during debounce.
   if (kind === "artist") {
@@ -4791,29 +4909,42 @@ async function chooseArtist(id, select = true, announce = true) {
     return;
   }
   const request = ++state.selectionRequest;
-  // Own the explicit selection before yielding. Library refreshes can see
-  // the empty overview below while its Albums are still loading.
+  // Own the selection before yielding so an older response cannot replace it.
   if (select && typeof launchspace !== "undefined") launchspace.dismiss();
   if (select && typeof displayProfiles !== "undefined") displayProfiles.enter("artist");
-  const pending = select ? {request, selectAlbums: true} : null;
-  if (pending) state.pendingArtistSelection = pending;
+  const pending = select ? {request, selectAlbums: true, controller: new AbortController()} : null;
+  if (pending) {
+    state.pendingArtistSelection?.controller.abort();
+    state.pendingArtistSelection = pending;
+  }
   try {
     await cancelActiveCompWork();
     if (request !== state.selectionRequest) return;
     ++state.searchRequest; ++state.artistMetadataRequest;
-    clearFocusCandidates(); resetFocusAdjustments();
-    state.artist = null; state.artistMetadata = null; state.album = null; state.compAlbums = [];
-    state.editorMode = "artist";
-    // A library bootstrap can populate the Overview without choosing a tab.
-    // Once loading starts, later tab choices also survive the async response.
-    if (select) state.workspace = "find";
-    // Preserve the file-list DOM and its decoded thumbnails during loading.
-    renderHero(); renderSources(); renderCandidates(); renderWorkspace();
+    clearTimeout(artistOverviewTimer);
+    const loading = api("/api/artist/overview?id=" + encodeURIComponent(id), {signal: pending?.controller.signal});
+    // During normal browsing keep the current overview painted but prevent
+    // artwork actions on the previous artist until the new selection wins.
+    const browsing = select && state.editorMode === "artist" && state.workspace === "find"
+      && !state.album && !state.compReportVisible && !state.compReportLoading && !state.queuedDecision;
+    if (browsing) {
+      $("taskOverview").inert = true;
+    } else {
+      clearFocusCandidates(); resetFocusAdjustments();
+      state.artist = null; state.artistMetadata = null; state.album = null; state.compAlbums = [];
+      state.editorMode = "artist";
+      if (select) state.workspace = "find";
+      renderHero(); renderSources(); renderCandidates(); renderWorkspace();
+    }
     if (announce) setStatus("Loading artist and existing artwork…", "busy");
-    const overview = await api("/api/artist/overview?id=" + encodeURIComponent(id));
+    const overview = await loading;
     if (request !== state.selectionRequest) return;
+    if (browsing) { clearFocusCandidates(); resetFocusAdjustments(); }
     const artist = overview.artist, compAlbums = overview.comp_albums;
-    state.artist = artist; state.artistMetadata = overview.metadata || null; state.compAlbums = compAlbums; state.compGroups = [];
+    state.artist = artist; state.artistMetadata = overview.metadata || null; state.compAlbums = compAlbums;
+    // The imported inventory and saved checks are sufficient for browsing.
+    // Keep the same groups ready for verification when COMP Report opens.
+    state.compGroups = primeArtistCompReport(artist.id, compAlbums);
     const listedArtist = state.artists.find(item => item.id === artist.id);
     if (listedArtist && artist.portrait) listedArtist.portrait = artist.portrait;
     state.album = null; state.editorMode = "artist";
@@ -4824,23 +4955,25 @@ async function chooseArtist(id, select = true, announce = true) {
     state.radioCurrent = true; state.radioArtist = false; state.radioBanner = false;
     state.artistInfoExpanded = false;
     if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
-    renderAll();
-    if (select) requestAnimationFrame(() => focusLibraryArtistRow(artist.id));
+    renderArtistSelection(); renderHero(); renderSources(); renderCandidates(); renderWorkspace();
+    if (select) requestAnimationFrame(() => {
+      if (request === state.selectionRequest) focusLibraryArtistRow(artist.id);
+    });
     if (announce) setStatus("Loaded " + state.artist.name + " · " + state.artist.albums.length + " albums");
     auditEvent("selection-change", "artist", {scope: {artist_id: artist.id}, details: {library_mode: state.libraryMode}});
-    // Compile the Artist's track-scoped COMP projection in the background so
-    // COMP Report remains closed until requested but opens immediately later.
-    void precompileArtistCompReport(artist.id, request);
+    if (!artist.navidrome_connected) void probeArtistCompStatuses({overview: true});
     // The Overview response already carries the cached metadata seed. Start a
     // provider refresh only after the selected Artist has painted instead of
     // competing with the Overview and COMP projection for the first frame.
     setTimeout(() => {
       if (request !== state.selectionRequest || state.artist?.id !== artist.id) return;
       scheduleArtistMetadata(artist.id);
-      if (select) void probeArtistAlbumStatuses(artist.id, request);
+      if (select && !artist.navidrome_connected) void probeArtistAlbumStatuses(artist.id, request);
     }, 0);
   } catch (error) { if (request === state.selectionRequest && announce) setStatus(error.message, "error"); }
   finally {
+    if (pending && (!state.pendingArtistSelection || state.pendingArtistSelection === pending))
+      $("taskOverview").inert = false;
     if (pending && state.pendingArtistSelection === pending) {
       state.pendingArtistSelection = null;
       if (request === state.selectionRequest) renderCandidateLaunchControl();
@@ -4858,12 +4991,21 @@ async function chooseAlbum(id, toggleFallback = false) {
   if (typeof displayProfiles !== "undefined") displayProfiles.enter("album");
   const pending = {id, request, ready: loadSelectedAlbum(id, toggleFallback, request)};
   state.pendingAlbumSelection = pending;
+  let findMissing = false;
   try {
-    await pending.ready;
+    findMissing = await pending.ready;
   } catch (error) {
     if (request === state.selectionRequest) setStatus(error.message, "error");
   } finally {
     if (state.pendingAlbumSelection === pending) state.pendingAlbumSelection = null;
+  }
+  // Use the normal Find Images action only after the selection has settled.
+  // The action also owns Stop/Skip, so never invoke it over active work.
+  if (findMissing && request === state.selectionRequest && state.album?.id === id &&
+      state.editorMode === "album" && !state.launchActive && !state.launchStopping &&
+      !state.albumSearchActive && !state.writePending && !state.queuedDecisionPending &&
+      !state.queuedDecision && !activeLaunchJobs().length && !albumEmbedIsStaged(id)) {
+    return runAction(activateCandidateWork);
   }
 }
 async function loadSelectedAlbum(id, toggleFallback, request) {
@@ -4911,12 +5053,14 @@ async function loadSelectedAlbum(id, toggleFallback, request) {
     state.candidates = fallback ? [] : album.candidates || [];
     resetCandidateFilters();
     if (!fallback) updateSourceCounts("cover", state.candidates);
-    if (!fallback && typeof displayProfiles !== "undefined") displayProfiles.resumeEdit();
+    const resumed = !fallback && typeof displayProfiles !== "undefined" && displayProfiles.resumeEdit();
     renderAll();
     auditEvent("selection-change", fallback ? "comp-album" : "album", {scope: {artist_id: state.artist?.id || album.artist_id, album_id: album.id}, details: {library_mode: state.libraryMode}});
     setStatus(fallback ? `COMP ready · ${tracks.length} tracks · ${tracks.filter(item => !item.completed).length} pending · validating recorded thumbnails`
       : "Loaded " + album.artist_name + " · " + album.name + " · " + album.tracks + " tracks");
-    if (fallback) probeFallbackStatuses();
+    if (fallback) probeFallbackStatuses({onOpen: !toggleFallback});
+    return !fallback && !resumed && !album.cover && !album.cover_found && !album.static_cover_found &&
+      !(album.cover_file_present ?? album.webp_found);
   } catch (error) { if (request === state.selectionRequest) setStatus(error.message, "error"); }
 }
 async function selectFallbackTrack(key, previewOnly, autoLaunch = true) {
@@ -4939,6 +5083,7 @@ async function selectFallbackTrack(key, previewOnly, autoLaunch = true) {
     if (indexed && track.image) indexed.artwork_present = true;
     state.fallbackTrack = {...indexed, ...track, status: indexed?.status || track.status};
     state.fallbackPreviewOnly = !!previewOnly;
+    state.fallbackPreviewMode = !!previewOnly;
     renderLibrary(); renderHero(); renderCandidates(); renderPanes(); renderReview();
     setStatus((previewOnly ? "Existing preview" : "Selected COMP track") + " · " + (track.title || track.file) + (track.image ? " · embedded art found" : " · no embedded art"));
     if (autoLaunch && !previewOnly)
@@ -4995,7 +5140,7 @@ async function loadArtistMetadata(id, refresh = false) {
       updateSourceCounts("artist", state.candidates);
       renderCandidates();
     }
-    state.artistMetadata = metadata; renderLibrary(); renderHero(); renderSources(); renderCandidateLaunchControl();
+    state.artistMetadata = metadata; renderArtistSelection(); renderHero(); renderSources(); renderCandidateLaunchControl();
     if (metadata.overview_retry_seconds) {
       clearTimeout(artistOverviewTimer);
       const selection = state.selectionRequest;
@@ -5256,6 +5401,7 @@ async function changeLibraryMode(mode) {
   await cancelActiveCompWork();
   if (state.libraryMode === mode) return;
   ++state.selectionRequest; ++state.searchRequest; ++state.artistMetadataRequest;
+  state.artistLetter = "";
   window.clearTimeout(albumSearchTimer);
   state.libraryAlbumQueries[state.libraryMode] = $("albumSearch").value;
   $("albumSearch").value = state.libraryAlbumQueries[mode];
@@ -5327,7 +5473,7 @@ $("musicbrainzArtistButton").addEventListener("click", () => {
   const url = validMusicBrainzId(mbid)
     ? "https://musicbrainz.org/artist/" + encodeURIComponent(mbid)
     : "https://musicbrainz.org/search?query=" + encodeURIComponent(name) + "&type=artist&method=indexed";
-  window.open(url, "_blank", "noopener");
+  openExternalPage(url);
 });
 $("writeButton").addEventListener("click", () => runAction(() => artistArtworkSelection()
   ? writeArtworkOnce()
@@ -5397,7 +5543,10 @@ $("embedBatchButton").addEventListener("click", () => runAction(() => runProcess
 $("removeAllStaged").addEventListener("click", () => runAction(() => runProcessingCommand(
   "Clearing staged Albums…", () => queueAction("clear", null, null, null, "embed-album"))));
 $("collapseLibrary").addEventListener("click", () => { const collapsed = document.querySelector(".workspace").classList.toggle("library-collapsed"); $("collapseLibrary").textContent = collapsed ? "+" : "−"; $("collapseLibrary").title = collapsed ? "Expand Media Library" : "Collapse Media Library"; fitReviewToViewport(); });
-$("mediaFilterToggle").addEventListener("click", () => displayProfiles.sheet("media"));
+$("mediaFilterToggle").addEventListener("click", () => {
+  displayProfiles.sheet("media");
+  renderMediaStatusChips();
+});
 for (const button of document.querySelectorAll(".group-toggle")) button.addEventListener("click", () => {
   const panel = $(button.dataset.group + "Group"), opening = panel.hidden;
   for (const other of document.querySelectorAll(".group-toggle")) { $(other.dataset.group + "Group").hidden = true; other.querySelector("b").textContent = "+"; }
@@ -5482,18 +5631,17 @@ $("aboutButton").addEventListener("click", () => runAction(async () => {
     node("p", "about-updates", "WebGUI deployments update with the installed SPLINED service. Windows Store-installed clients use Microsoft Store updates."),
   );
   const checkUpdates = node("a", "guide-link about-update-check", "Check for Updates");
-  checkUpdates.href = "https://github.com/scottia/S-P-L-I-N-E-D/releases/latest";
-  checkUpdates.target = "_blank"; checkUpdates.rel = "noopener";
+  externalLink(checkUpdates, "https://github.com/scottia/S-P-L-I-N-E-D/releases/latest");
   card.append(checkUpdates, node("p", "about-update-state", "Ready"));
   const links = node("div", "about-links");
   for (const [label, href] of [["Microsoft Store ↗", "https://apps.microsoft.com/detail/9p8g4gmbbvbs?hl=en-US&gl=US"], ["Source Code on GitHub ↗", "https://github.com/scottia/S-P-L-I-N-E-D"], ["Release Notes ↗", "https://github.com/scottia/S-P-L-I-N-E-D/releases/latest"]]) {
-    const link = node("a", "guide-link", label); link.href = href; link.target = "_blank"; link.rel = "noopener"; links.append(link);
+    links.append(externalLink(node("a", "guide-link", label), href));
   }
   card.append(links, node("p", "about-external-note", "External links open in a new browser window. The Microsoft Store link opens the SPLINED listing; it does not install anything automatically."));
   body.append(card);
 }));
 $("helpButton").addEventListener("click", () => {
-  window.open("https://github.com/scottia/S-P-L-I-N-E-D/blob/main/docs/browser-workspace-guide.md", "_blank", "noopener");
+  openExternalPage("https://github.com/scottia/S-P-L-I-N-E-D/blob/main/docs/browser-workspace-guide.md");
 });
 $("closeDialog").addEventListener("click", () => $("workspaceDialog").close());
 

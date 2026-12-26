@@ -20,7 +20,7 @@ import splined_scan as scan
 import splined_compilation_authority_policy as compilation
 import splined_ranking_policy as ranking
 
-from webgui.database import Database
+from webgui.workspace_database import Database
 from webgui.storage import configured_storage
 from webgui.tempfiles import TemporaryWorkspaces, recover_conversion_intermediates
 
@@ -66,14 +66,14 @@ class Runtime:
         compilation.install(core)
         ranking.install(core, scan)
         self._bindings = (
-            compilation.connect_sqlite,
+            compilation.connect_catalog,
             compilation._database_path,
             core._load_cache_state,
             core._save_cache_state,
             core.compilation_prepare_embedded,
         )
         core.compilation_prepare_embedded = self.prepare_comp_artwork
-        compilation.connect_sqlite = lambda *_args, **_kwargs: self.database.connect()
+        compilation.connect_catalog = lambda *_args, **_kwargs: self.database.connect()
         compilation._database_path = lambda *_args, **_kwargs: CatalogReference()
         core._load_cache_state = self.load_cache
         core._save_cache_state = self.save_cache
@@ -172,7 +172,7 @@ class Runtime:
             self.cfg = cfg
         return preferences
 
-    def save_settings(self, cfg, *, publish_classification=None, persist=None):
+    def save_settings(self, cfg, *, persist=None):
         if not isinstance(cfg, dict):
             raise ValueError("Settings must be an object")
         cfg = deepcopy(cfg)
@@ -204,8 +204,6 @@ class Runtime:
                         "Wait for active artwork work to finish before changing settings"
                     )
                 acquired.callback(scope.release)
-            if publish_classification is not None:
-                cfg["media_classification"] = publish_classification()
             (persist or self._write_config)(cfg)
             self.cfg = cfg
             if self.temporary_cache != previous_temporary_cache:
@@ -265,7 +263,7 @@ class Runtime:
     def close(self):
         self.temporary_files.close()
         (
-            compilation.connect_sqlite,
+            compilation.connect_catalog,
             compilation._database_path,
             core._load_cache_state,
             core._save_cache_state,
