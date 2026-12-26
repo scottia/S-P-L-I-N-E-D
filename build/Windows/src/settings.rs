@@ -217,6 +217,7 @@ pub struct UiPreferences {
     pub backup_interface: bool,
     pub backup_diagnostics: bool,
     pub artist_filter: String,
+    pub artist_album_view: crate::application::ArtistAlbumView,
     pub album_filter: String,
     /// Local Navidrome lookup hints keyed by the album-tagged Artist name.
     pub artist_lookup_overrides: Vec<ArtistLookupOverride>,
@@ -316,6 +317,7 @@ impl Default for UiPreferences {
             backup_interface: true,
             backup_diagnostics: false,
             artist_filter: String::new(),
+            artist_album_view: Default::default(),
             album_filter: String::new(),
             artist_lookup_overrides: Vec::new(),
             candidate_included_sources: Vec::new(),
@@ -370,6 +372,19 @@ impl Default for UiPreferences {
             custom_window_maximized: false,
         }
     }
+}
+
+#[test]
+fn artist_album_mode_survives_preferences_and_defaults_for_older_settings() {
+    use crate::application::ArtistAlbumView;
+    let mut preferences = UiPreferences::default();
+    preferences.artist_album_view = ArtistAlbumView::Nonempty;
+    let mut value = serde_json::to_value(preferences).unwrap();
+    assert_eq!(serde_json::from_value::<UiPreferences>(value.clone()).unwrap().artist_album_view,
+               ArtistAlbumView::Nonempty);
+    value.as_object_mut().unwrap().remove("artist_album_view");
+    assert_eq!(serde_json::from_value::<UiPreferences>(value).unwrap().artist_album_view,
+               ArtistAlbumView::Collapsed);
 }
 
 pub const CURRENT_WORKSPACE_LAYOUT_REVISION: u32 = 5;

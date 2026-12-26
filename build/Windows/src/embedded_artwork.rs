@@ -40,6 +40,23 @@ pub fn embedded_front_matches(track_path: &Path, artwork: &[u8]) -> Result<bool,
 /// Read-only dimensions and encoded byte count of the track's current front
 /// picture. This never consults a folder-level cover.* file.
 pub fn embedded_front_metadata(track_path: &Path) -> Result<Option<(u32, u32, u64)>, String> {
+    inspect_front(track_path, None)
+}
+
+/// Validate the image without writing tags. A successful ledger entry
+/// describes a particular image, not any replacement of the same dimensions.
+pub fn verified_front_metadata(
+    track_path: &Path,
+    side: u32,
+    digest: Option<&str>,
+) -> Result<Option<(u32, u32, u64)>, String> {
+    inspect_front(track_path, Some((side, digest)))
+}
+
+fn inspect_front(
+    track_path: &Path,
+    verify: Option<(u32, Option<&str>)>,
+) -> Result<Option<(u32, u32, u64)>, String> {
     let tagged = lofty::read_from_path(track_path).map_err(|error| {
         format!(
             "Unable to read embedded artwork tags from {}: {error}",
@@ -59,6 +76,14 @@ pub fn embedded_front_metadata(track_path: &Path) -> Result<Option<(u32, u32, u6
         .map_err(|error| format!("Unable to identify embedded artwork: {error}"))?
         .into_dimensions()
         .map_err(|error| format!("Unable to inspect embedded artwork dimensions: {error}"))?;
+    if let Some((side, digest)) = verify {
+        if digest.is_some_and(|expected| !sha256_hex(picture.data()).eq_ignore_ascii_case(expected)) {
+            return Ok(None);
+        }
+        if dimensions == (side, side) {
+            image::load_from_memory(picture.data()).map_err(|error| error.to_string())?;
+        }
+    }
     Ok(Some((
         dimensions.0,
         dimensions.1,
@@ -223,6 +248,10 @@ mod tests {
         }
         std::fs::write(&track, &audio).unwrap();
         assert_eq!(front_artwork_at_size(&track, 10, true).unwrap(), artwork);
+        let digest = sha256_hex(&artwork);
+        assert_eq!(verified_front_metadata(&track, 10, Some(&digest)).unwrap(),
+                   Some((10, 10, artwork.len() as u64)));
+        assert_eq!(verified_front_metadata(&track, 10, Some("different")).unwrap(), None);
         assert!(front_artwork_at_size(&track, 11, true).is_err());
         assert_eq!(std::fs::read(&track).unwrap(), audio);
     }

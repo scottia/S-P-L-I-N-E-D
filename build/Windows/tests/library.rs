@@ -340,6 +340,23 @@ fn navidrome_import_keeps_primary_and_ordered_guests() -> Result<()> {
     let local = splined_core::navidrome_library::local_covers(&config, &target, "")?;
     assert_eq!(local[0].cover_path, music.join("Album/cover.png"));
     assert!(splined_core::navidrome_library::local_covers(&config, &target, "wrong")?.is_empty());
+    let album = library.albums.iter().find(|entry| entry.snapshot.album_key == "nd:house:1:record").unwrap();
+    let files = library.imported_album_files(album).unwrap();
+    assert_eq!(files, vec![music.join("Album/song.mp3")]);
+    let cover = music.join("Album/cover.png");
+    splined_core::embedded_artwork::replace_embedded_front(&files[0], &fs::read(&cover)?)?;
+    let original = fs::read(&files[0])?;
+    let status = || db.query_row("SELECT status FROM albums WHERE album_key='nd:house:1:record'", [],
+        |row| row.get::<_,String>(0));
+    let initial = status()?;
+    for mode in [splined_core::config::Mode::Read, splined_core::config::Mode::Write] {
+        config.mode = mode;
+        assert!(splined_core::embedded_artwork::front_artwork_at_size(&files[0],64,true).is_ok());
+        splined_core::media_database::record_verified_artist_album(
+            &config, &album.snapshot.album_key, &music.join("Album"), &cover, &files)?;
+        assert_eq!(status()?, if mode == splined_core::config::Mode::Read { initial.as_str() } else { "processed" });
+        assert_eq!(fs::read(&files[0])?, original);
+    }
     fs::write(&input, rows)?;
     assert!(refresh(&mut db, &cfg).is_err());
     assert_eq!(choices(&db, &cfg)?[0].album_key, "nd:house:1:record");
@@ -448,6 +465,10 @@ fn navidrome_comp_uses_song_evidence_and_verified_pictures() -> Result<()> {
         true,
     )?;
     assert_eq!(fs::read(&target)?, original);
+    let saved = media_database::recorded_comp_digests(&config)?;
+    let key = target.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    assert_eq!(embedded_artwork::verified_front_metadata(&target,64,Some(&saved[&key]))?,
+        Some((64,64,verified.len() as u64)));
     assert!(
         media_database::completed_compilation_track_paths(
             &config,

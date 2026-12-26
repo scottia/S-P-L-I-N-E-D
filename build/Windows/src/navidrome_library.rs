@@ -55,6 +55,8 @@ pub struct Directory {
     pub(crate) album_artists: HashMap<String, Vec<String>>,
     pub albums: BTreeMap<String, BTreeSet<String>>,
     pub tracks: HashMap<String, BTreeMap<String, BTreeSet<String>>>,
+    pub(crate) track_credits: HashMap<String, Vec<String>>,
+    pub(crate) album_files: HashMap<String, Vec<String>>,
     pub owners: HashMap<String, BTreeSet<String>>,
     pub mbids: BTreeMap<String, String>,
     song_keys: HashMap<String, BTreeSet<String>>,
@@ -324,8 +326,11 @@ impl Input {
                         .insert(key.clone());
                 }
             }
+            directory.album_files.entry(key.clone()).or_default().push(track.path.clone());
+            let credited = directory.track_credits.entry(track.path.to_ascii_lowercase()).or_default();
             for id in &track.credits {
                 let label = labels.get(id).ok_or("Unknown track credit")?;
+                credited.push(label.clone());
                 directory
                     .albums
                     .entry(label.clone())

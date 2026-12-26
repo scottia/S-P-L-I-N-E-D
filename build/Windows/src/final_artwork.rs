@@ -12,7 +12,7 @@ use std::io::Cursor;
 use std::path::Path;
 
 const JPEG_QUALITY: u8 = 95;
-const SQUARE_EQUIVALENT_TOLERANCE: f64 = 0.005;
+pub(crate) const SQUARE_EQUIVALENT_TOLERANCE: f64 = 0.005;
 const MAX_AUTO_CROP_DEVIATION: f64 = 0.02;
 const MAX_BRIGHTNESS_ADJUSTMENT: f32 = 0.05;
 const MAX_CONTRAST_ADJUSTMENT: f32 = 0.08;

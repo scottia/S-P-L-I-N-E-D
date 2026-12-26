@@ -859,6 +859,8 @@ component MediaLibraryPane inherits NeonPanel {
     in property <[UiLibraryRow]> library-rows;
     in property <string> library-empty-message;
     in property <int> artist-inventory-count;
+    in property <string> artist-album-action;
+    callback cycle-artist-albums();
     in property <int> album-inventory-count;
     in property <int> fallback-inventory-count;
     in-out property <length> list-scroll-y: (0px * AppTheme.ui-scale);
@@ -1025,7 +1027,7 @@ component MediaLibraryPane inherits NeonPanel {
                 Text {
                     text: root.show-tracks ? "Fallback Albums Count:"
                         : (root.library-view-label == "V/A OST" ? "V/A OST Albums Count:"
-                        : "Artists Albums Count:");
+                        : "Artists");
                     color: AppTheme.foreground;
                     font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale;
                     font-weight: 700;
@@ -1042,6 +1044,12 @@ component MediaLibraryPane inherits NeonPanel {
                     font-weight: 800;
                     horizontal-alignment: right;
                     vertical-alignment: center;
+                }
+                if !root.show-tracks && root.library-view-label == "Artists": WorkspaceButton {
+                    width: (118px * AppTheme.ui-scale);
+                    label: root.artist-album-action;
+                    selected: root.artist-album-action == "Show All";
+                    activated => root.cycle-artist-albums();
                 }
             }
             HorizontalLayout { height: (32px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale);
@@ -2095,6 +2103,8 @@ export component AppWindow inherits Window {
     in property <[UiLibraryRow]> library-rows;
     in property <string> library-empty-message;
     in property <int> artist-inventory-count;
+    in property <string> artist-album-action: "Albums";
+    callback cycle-artist-albums();
     in property <int> album-inventory-count;
     in property <int> fallback-inventory-count;
     in-out property <bool> album-category-dialog-visible: false;
@@ -2216,6 +2226,7 @@ export component AppWindow inherits Window {
     in-out property <bool> artist-summary-visible: false;
     in-out property <bool> compilation-help-visible: false;
     in property <bool> compilation-report-visible: false;
+    in property <bool> artist-comp-complete: false;
     in property <bool> compilation-report-artist-album: false;
     in property <bool> compilation-report-preview-mode: false;
     in property <string> compilation-report-preview-track-path;
@@ -3039,6 +3050,8 @@ export component AppWindow inherits Window {
                     library-rows: root.library-rows;
                     library-empty-message: root.library-empty-message;
                     artist-inventory-count: root.artist-inventory-count;
+                    artist-album-action: root.artist-album-action;
+                    cycle-artist-albums => root.cycle-artist-albums();
                     album-inventory-count: root.album-inventory-count;
                     fallback-inventory-count: root.fallback-inventory-count;
                     list-scroll-y <=> root.library-scroll-y;
@@ -3745,7 +3758,7 @@ export component AppWindow inherits Window {
                                                             if root.overview-mode != "Album": NeonAction { row: 0; col: 0; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: root.overview-songs-and-genres-visible ? "Hide Songs & Genres" : "Show All"; height: (34px * AppTheme.ui-scale); tone: "cyan"; enabled: root.overview-mode == "Artist"; clicked => { root.overview-songs-and-genres-visible = !root.overview-songs-and-genres-visible; } }
                                                             if root.overview-mode != "Album": NeonAction { row: 0; col: 1; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: "Refresh Artist Info"; height: (34px * AppTheme.ui-scale); enabled: root.overview-mode == "Artist" && root.artist-overview-name != ""; clicked => root.refresh-artist-info(); }
                                                             if root.overview-mode != "Album": NeonAction { row: 0; col: 2; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: "MusicBrainz Artist"; height: (34px * AppTheme.ui-scale); enabled: root.overview-mode == "Artist" && root.artist-overview-name != ""; clicked => root.open-artist-musicbrainz(); }
-                                                            if root.overview-mode != "Album": NeonAction { row: 0; col: 3; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: root.compilation-report-visible ? "CLOSE REPORT" : (root.overview-mode == "Fallback" ? "REPAIR COMP" : "COMP Report"); height: (34px * AppTheme.ui-scale); tone: "purple"; enabled: !root.operation-busy && !root.running && !root.compilation-report-preview-mode; clicked => { if (root.compilation-report-visible) { root.close-compilation-report(); } else if (root.overview-mode == "Fallback") { root.prepare-compilation-repair(root.overview-album-key); } else { root.prepare-artist-compilation-repair(); } } }
+                                                            if root.overview-mode != "Album": NeonAction { row: 0; col: 3; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: root.compilation-report-visible ? "CLOSE REPORT" : (root.overview-mode == "Fallback" ? "REPAIR COMP" : "COMP Report"); height: (34px * AppTheme.ui-scale); tone: root.overview-mode == "Artist" && root.artist-comp-complete ? "active" : "purple"; enabled: !root.operation-busy && !root.running && !root.compilation-report-preview-mode; clicked => { if (root.compilation-report-visible) { root.close-compilation-report(); } else if (root.overview-mode == "Fallback") { root.prepare-compilation-repair(root.overview-album-key); } else { root.prepare-artist-compilation-repair(); } } }
                                                             NeonAction { row: 0; col: root.overview-mode == "Album" ? 0 : 4; width: root.overview-mode == "Album" ? parent.width : (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale;
                                                                 label: root.overview-mode == "Album" ? "EMBED Album" : "EMBED All Albums"; height: (34px * AppTheme.ui-scale); tone: "orange";
                                                                 enabled: root.artist-overview-embed-ready && !root.operation-busy && !root.compilation-report-preview-mode;
