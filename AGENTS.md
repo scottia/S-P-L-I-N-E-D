@@ -1,10 +1,33 @@
 # S:P:L:I:N:E:D — mandatory Codex operating contract
 
 **STOP: READ THIS FILE IN FULL BEFORE ANY REPOSITORY WORK.** These instructions
-apply to Codex on `dev`, `main`, any topic branch, and any promotion PR.
+apply to Codex on `dev-v4`, `dev`, `main`, any topic branch, and any promotion PR.
 They are mandatory agent instructions; actual prevention of direct pushes or
 merges additionally requires GitHub-enforced rulesets. Never describe a
 written rule as technically enforced unless its GitHub protection is verified.
+
+## Governing branch for SPLINED v4
+
+**Stage 1 scope.** The owner designated `dev-v4` as the exclusive v4 base,
+starting from the accepted 3.0.56 functionality. Review [the eight stages](docs/splined-v4-design.md)
+and [contract status](docs/SCHEMA-VALIDATION.md) before starting work. The
+owner's direction applies now. Text in an open draft is proposed repository
+wording until approved and merged. No stage authorizes its successor.
+
+| Line | Authority | Delivery |
+| --- | --- | --- |
+| `dev-v4` | All v4 policy, documentation, application, validation and evaluation work | Draft PRs against `dev-v4`. Future Workflow 21 only. |
+| `dev` | Existing v3 development and maintenance | Keep Workflow 20 and v3 development instructions unchanged. |
+| `main` | Official production source and continuous release history | Workflows 01–03 only for approved publication. |
+
+For v4 read a generic instruction to target `dev` as targeting `dev-v4`.
+Historical references and concrete v3 workflow behavior retain their literal
+meaning. Use the existing Draft PR for its scope, with a separate protected
+policy draft as required. Do not create a new branch hierarchy, recreate or
+reset `dev-v4`, or write directly to a long-lived branch. The intended v4
+promotion is a protected `dev-v4` → `main` PR, with no intermediate `dev` step.
+Follow [release management](docs/release-management-v4.md). No branch,
+workflow registration or validator coverage is inferred from policy wording.
 
 ## 1. Owner authority and non-negotiable preflight
 
@@ -38,7 +61,15 @@ written rule as technically enforced unless its GitHub protection is verified.
    precede the PR. If required information or access is missing, STOP and
    report it; do not work around the gate.
 
-### Owner-approved Windows and WebGUI source reference
+### Version references
+
+The [3.0.56 tag](https://github.com/scottia/S-P-L-I-N-E-D/releases/tag/3.0.56)
+resolves to `18e083f2576bfd3e31414d01c3405ca59b59ea35`. Compare v4 behavior
+against that reference except for explicit owner amendments. At Stage 1 the
+`dev-v4` base `bf4e5807dbdd44cda5f79a5b200d4c2684561bc1` retains 3.0.55
+version strings. Record the distinction. Never stamp them during a policy review.
+
+### Historical v3 Windows and WebGUI source reference
 
 The immutable [SPLINED 3.0.55 release](https://github.com/scottia/S-P-L-I-N-E-D/releases/tag/3.0.55)
 is the official owner-approved source reference for both clients. Use the
@@ -74,7 +105,7 @@ Future audits must record the examined revision and distinguish these findings:
 ## 2. Draft PR must exist BEFORE implementation
 
 1. Create a short-lived topic branch from the explicitly approved base,
-   normally `dev`. GitHub requires a different branch/commit to open a PR:
+   `dev-v4` for v4 or `dev` for v3. GitHub requires a different branch/commit to open a PR:
    only a **minimal, nonbehavioral PR-intent/bootstrap commit** is permitted
    before opening the Draft PR. Remove the temporary intent file before
    requesting final review. Do not use bootstrap to change behavior.
@@ -83,13 +114,13 @@ Future audits must record the examined revision and distinguish these findings:
    head/base branches and exact SHA. If a relevant Draft PR already exists,
    update that PR instead of making a duplicate.
 3. All subsequent edits and test results belong to that PR's topic branch.
-   NEVER push directly to `dev`, `main` or `dev-macos`, force-update an
+   NEVER push directly to `dev-v4`, `dev`, `main` or `dev-macos`, force-update an
    owner's branch, create undocumented commits, or bypass review.
 4. PR description must disclose owner-authorized scope, policy IDs, all
    changed files, database/schema/policy impact, actual test results and
    gaps, remaining risks, and the specific next owner decision. Record
    material approvals in the PR; keep changes restricted to the agreed scope.
-5. An owner-requested `dev` → `main` promotion may explicitly use
+5. For v3 an owner-requested `dev` → `main` promotion may explicitly use
    `dev` as the PR head (for example, Draft PR #221). This **does not**
    authorize a direct branch update, an automatic conflict resolution,
    an implicit policy revert, a PR merge or a release.
@@ -111,16 +142,17 @@ for exact baseline labels, ranks, colors and visible positions.
   an automatic fallback.
 - Artist NAME aggregates applicable Artist, Album, Track and COMP evidence.
   Album NAME, FRAME, DOT and BANNER and COMP Track NAME each use their own
-  conditions. Keep the ordinary Album NAME Cyan baseline separate from
-  the pending COMP Album NAME Vivid Magenta and the pending COMP Track NAME
-  Cyan baseline. Raw Unprocessed filter counts are independent inventory.
+  conditions. Keep missing Artist Art (Cyan), missing COMP or Album Art
+  for Type ALBUM (Yellow), missing only COMP Track Art for Type COMP (Magenta)
+  and the separate COMP report pending row (Magenta) distinct. Raw Unprocessed filter counts are independent inventory.
 - Use saved Enable and rank settings for rankable conditions. Dots and
-  banners use fixed order, and sharing-only OVERRIDE has no editable rank.
-  Show applicable enabled dots together. The OVERRIDE DOT is a single
-  non-blinking swatch with a Dark Grey baseline at position 2 when sharing
-  is on. Hide sharing-only rows and compact DOT positions when sharing is off.
-- Preserve verified opposing-writer evidence, configurable mixed/blinking
-  treatments, the explicit WebP options and independent static-cover evidence.
+  banners use fixed order. Preserve the relative order of the remaining rows.
+  Retire every opposing-writer indicator, including disabled controls and counts.
+  The [rendering test](.github/scripts/test_media_state_rendering.py) still
+  binds the v3 presentation inventory. Retain `media-classification-settings.json`
+  unchanged in Stage 1. Follow the [validation dependencies](docs/SCHEMA-VALIDATION.md#media-classification-settings)
+  before activating that retirement. Keep tests separate from protected changes.
+- Preserve configurable mixed/blinking treatments, the explicit WebP options and independent static-cover evidence.
   Disable Color changes the surface to its theme-aware neutral presentation.
   Baseline Reset restores its swatches. Neither action changes processing state.
 
@@ -137,7 +169,7 @@ for exact baseline labels, ranks, colors and visible positions.
   owned Artist folders and managed Artist-Art packages for every row in the
   presentation group. The canonical row's MBID or path cannot hide valid
   `artist.*` or `banner.*` saved under another grouped row.
-- **ART-004 — Shared Artist identity and credit resolution:** both clients use
+- **ART-004 — Artist identity and credit resolution:** In connected mode use scoped Navidrome owners, roles and recording relationships. Apply the following local rules for standalone indexing and gaps without overriding verified imported edges. Both clients use
   one ordered catalog method while retaining native storage: (1) capture
   original local metadata evidence; (2) establish durable Artist identity and
   physical Album ownership; (3) resolve category overrides before folder
@@ -151,11 +183,10 @@ for exact baseline labels, ranks, colors and visible positions.
   membership authority; and (11) apply equivalent typed search semantics and
   unique presentation/association counting. Preserve all durable keys, MBIDs
   and edges. Catalog presentation, search-token and COMP-match normalization
-  remain separate namespaces; the independent COMP matcher is unchanged.
+  remain distinct. Preserve COMP identity verification during local discovery.
 - **UI-001 — Publish local progress immediately:** Header, Embedding Center,
   status bar and equivalent progress surfaces must update from newly committed
-  local state without waiting for remote coordination polling. Reconcile an
-  opposing client asynchronously and never invent completion.
+  local state without remote coordination polling. Never infer completion from a refresh or wait for a provider to publish local results.
 
 These are display and discovery rules only. Never merge or delete catalog rows,
 rewrite MusicBrainz IDs, coalesce unrelated Albums, or scan an unbounded library
@@ -172,7 +203,7 @@ field, non-front artwork and audio bytes. **Never convert an ID3 version**.
 
 The independent `schema/comp-report-policy.json` retains fuzzy Artist/Recording
 discovery, result percentage ranking, single-track COMP artwork selection,
-batch orchestration, identity requirements and coordination rules. It grants
+batch orchestration and identity requirements. The retained v3 coordination fields await separate validated retirement. It grants
 **no permission to write MusicBrainz IDs to audio files**. Never turn a
 selected alternate cover or manually corrected identity into audio metadata.
 
@@ -180,7 +211,7 @@ All Windows and WebGUI media writers must stage and verify before publication.
 If preservation is not provable, reject the write with the original untouched.
 Keep the production guards and focused negative mutation tests available for
 targeted development, but do not run dedicated real-writer routines as PR or
-official-release jobs. Official Workflows 01–03 trust the validated dev-to-main
+official-release jobs. Official Workflows 01–03 trust the validated development-to-main
 promotion and must not rerun source-test suites solely because a release is
 selected. They validate the selected build, package identity and smoke result.
 A source change that introduces audio-tag editing is prohibited; changing
@@ -204,99 +235,35 @@ folder-artwork tests that reject an attempted WebP replacement.
   PostgreSQL-owned operations. **GUI-only** remains the complete WebGUI
   application, not Windows Rust/Slint; shared `LIFE` outcomes do not broaden
   the scope of any existing WebGUI-only implementation PR.
-- The JSON remains a **declarative behavioral contract**. Native Rust and
-  Python consumers now load and fail-closed validate its identity, client
-  scope, nine stable requirements and WebGUI refinement mapping before client
-  database/catalog startup. The automated canonical-policy gate protects
-  the accepted file. This source integration does not copy data between SQLite
-  and PostgreSQL, establish automatic revision mirroring, or by itself prove
-  every behavior or installed-client parity; see `docs/lifecycle-policy.md`.
-- Preserve operation generation authority, bounded nonblocking work, durable
-  queue/nonces, honest stage/completion status, current Artist/Album evidence,
-  configured COMP embedded-size authority, and cross-client DB ownership.
-- Selection, focus or transient hydration must not invent a new Artist/Album
-  name classification: preserve existing verified state until current evidence
-  establishes a different result. Apply the canonical ranking only when a
-  defined condition has evidence.
-- Preserve Windows-owned synchronized field authority. Unresolved cross-client
-  data semantics require separate owner review, never unilateral policy edits.
-- Do not amend `AGENTS.md`, normative policy documents or protected policy
-  JSON merely because Codex implements or validates a product change.
-  Owner-approved **separate documentation scope** is required; report policy
-  differences and preserve normative wording while making application fixes.
-## 3d. Config v5, source selection and cross-client coordination
+- Keep current operation tokens, bounded nonblocking work, verified evidence
+  through hydration, durable jobs and nonces, cancellation, accurate progress
+  and selected source and size through readback. Classify from verified evidence.
+  The shared outcome contract never grants access to another database.
+- `LIFE-008` and `WEB-LIFE-008` now require independent catalogs. See
+  [catalog authority](docs/catalog-authority.md). Both clients start fresh.
+  Never open, copy, import, migrate, restore or reuse previous SPLINED records.
+  Remove database sharing, SNAP, reconciliation, Compare and Apply Safe,
+  PostgreSQL coordination, outboxes, opposing overrides, transfers and policy
+  mirroring. Do not add cross-client file locks or simultaneous writer control.
+  Preserve all single-operation verification and audio protections.
 
-- Use the validated Config v5 contract and the applicable client example.
-  `schema/settings-ui.json` maps supported settings; it does not independently
-  authorize behavioral changes. Preserve saved user settings and validated
-  migration behavior; do not replace a user's settings with example defaults.
-  See `docs/config-v5-reference.md` and `docs/source-policies-range-types.md`.
-- Under `STATE-POLICY-001..003` and `LIFE-008`, Windows SQLite storage mode
-  (`scan.sqlite_shared`) and optional PostgreSQL artwork coordination
-  (`scan.postgres_coordination`) are independent. Do not require shared SQLite
-  to coordinate with WebGUI, or let coordination change SQLite storage,
-  catalog journaling or synchronized field authority. Media Classification
-  sharing is a separate presentation choice.
-- Windows uses its validated local media-state JSON (or embedded canonical
-  default when no local policy exists) until PostgreSQL is authorized and its
-  policy snapshots validate. An authorized PostgreSQL media-state revision
-  activates in memory; do not read, create, overwrite or mirror a local
-  media-state JSON as part of that PostgreSQL operation. A PostgreSQL settings
-  save must return a validated revision before activation. Keep COMP policy
-  delivery and revision pinning separate. Neither a policy revision nor a
-  database connection grants catalog ownership.
-- Respect configured provider enablement, priority, source-specific policy
-  and strict content evidence; do not treat provider order, a URL, image size
-  or automatic ranking as permission to bypass configured acceptance rules or
-  the user's pinned selection. Refer to the source policy guide and the
-  protected COMP contract; distinguish documented implementation behavior from
-  any new owner-approved requirement. Provider identity, catalog identity,
-  artwork selection and audio-write permission remain independent.
-- Under `VISUAL-001..003`, `LIFE-004..009` and the protected COMP contract,
-  distinguish ordinary Album artwork-write provenance from COMP-track
-  SWAP/SAVE COMP presentation transfers. A swap preview is not a write;
-  saving a transfer requires the selected verified track event and current
-  revision. Preserve the original writer, digest, media and catalog authority.
-  A later verified write supersedes a prior transfer. An opposing Album
-  override retains its configured OVERRIDE frame. A completed COMP Album
-  may show its configured completion frame only when all applicable tracks qualify
-  and no remaining opposing override prevents it. Preserve other applicable
-  evidence and independent name/dot/banner semantics; never relabel a track
-  or Album merely to manufacture completion.
-- These clarifications record owner-directed corrections in PRs #377, #378,
-  #381 and #383, not authority for a new schema, protected JSON revision,
-  database repair or cross-client write. Use `docs/POLICY-REGISTER.md` for
-  normative scope and `docs/POLICY-INDEX.md` for exact source/test mapping.
+## 3d. Config v5, storage and sources
 
-## 3e. Storage Architecture v2 and materialized Artist presentation
-
-- Keep the 62 approved Storage v2 directories and the 14 supplied Compose
-  mappings in [the storage reference](docs/storage-architecture-v2.md).
-  Derive v2 paths from the chosen Storage Root and honor supported explicit
-  client directory preferences. Preserve documented non-v2 path resolution
-  for legacy configurations. Use the approved owner-directed filename and
-  database-reference reconciliation procedure for existing files.
-- Keep the flat persistent v2 default thumbnail and Navidrome caches separate
-  from disposable run assets. Prefer verified local artwork and the saved
-  Artist Overview Card before provider retrieval, and retain verified
-  fallback resources through provider failure. Under `ART-001..004` and
-  `LIFE-001..003/007/008`, each resolved Artist presentation grouping can
-  have one shared card. Current catalog evidence owns membership, category,
-  override, completion and status projection.
-- The [catalog authority guide](docs/catalog-authority.md) defines the
-  read-only SQLite evidence boundary for WebGUI’s **Apply Library Changes**.
-  New unowned media can be indexed from the WebGUI media mount while Windows
-  is closed. Windows retains authority over synchronized fields. Verify live
-  shared-catalog locking and matching retirement evidence before applying
-  protected changes in PostgreSQL.
-- Use [Config v5 Settings](docs/config-v5-reference.md) for client-specific
-  Browse controls, portable Settings and Full Settings Backup. A password
-  encrypts a full backup. Forgotten-password Reset is a confirmed deletion
-  of the selected backup. Cancel keeps it.
-- Merged [PR #448](https://github.com/scottia/S-P-L-I-N-E-D/pull/448) and
-  [PR #449](https://github.com/scottia/S-P-L-I-N-E-D/pull/449) supply the
-  approved implementation context. The [validation ledger](docs/SCHEMA-VALIDATION.md#storage-v2-and-materialized-artist-overview)
-  records exact revisions and separates fixture, CI and installed evidence.
+- Apply [Storage Architecture v4](docs/storage-architecture-v4.md) under
+  `/v4_common`. Leave `v2_common` untouched. No legacy discovery or fallback.
+  Use [Config v5](docs/config-v5-reference.md) and the applicable client example
+  as implementation references. Retire obsolete controls. Keep local choices,
+  theme and profile settings independent. Media State, Media Classification
+  and COMP retain distinct functions. Pin the active policy for a job.
+- Reuse verified physical artwork, Overview cards and locally validated v4
+  associations before provider requests. Respect provider enablement, priority,
+  [range policies](docs/source-policies-range-types.md), pinned selections and
+  quality evidence. Preserve optional standalone operation. Scoped Navidrome
+  metadata and optional plugin configuration never grant media-write permission.
+- Review [policy dependencies](docs/SCHEMA-VALIDATION.md) before editing a
+  reader. No compatibility defaults to simulate retired requirements. Stage 1
+  authorizes documentation and compatible contracts only. Source, runtime,
+  database, storage, workflow and version changes require later authorization.
 
 ## 4. Protected contracts and source ownership
 
@@ -314,24 +281,15 @@ folder-artwork tests that reject an attempted WebP replacement.
   validators pass and rejects add/delete/rename/type changes. Validation is not
   permission to synchronize SQLite/PostgreSQL or claim unmeasured installed
   parity.
-- `schema/media.sql` is SQLite DDL; `schema/settings-ui.json` is the
-  Config v5 UI contract, not another behavior authority. Runtime JSON
-  policies and persisted PostgreSQL policy revisions are delivery mechanisms.
-  The Windows COMP mirror and media-state in-memory PostgreSQL activation are
-  distinct; report drift without silent rewrite.
-- Supported application roots are `build/Windows/` (Rust/Slint,
-  authoritative `_db/sqlite/splined.db` under the chosen v2 Storage Root for
-  synchronized Artist/Album/Track fields, with the configured database
-  directory for supported non-v2 installations) and `build/WEBGui/` (Python/browser,
-  PostgreSQL browser catalog/jobs/audit). Respect
-  `build/WEBGui/webgui/catalog_authority.py` and documented write
-  coordination. Never mutate real music, MBIDs, SQLite, PostgreSQL or
-  credentials as a side effect of a documentation or code audit.
-- The Windows first-run Config v5 example is
-  `build/Windows/config.example.toml`; WebGUI Docker's is
-  `build/WEBGui/docker/config.example.toml`. Shared Git-cliff is
-  `release/cliff.toml`. Do not restore retired root-native Linux CLI,
-  root Config, root fixtures, root cliff or obsolete source paths.
+- `schema/media.sql` is the SQLite DDL. `schema/settings-ui.json` documents
+  Config v5 controls. Active roots are `build/Windows/` (Rust/Slint, SQLite)
+  and `build/WEBGui/` (Python/browser, PostgreSQL). Use only each client's
+  own store. [Policy index](docs/POLICY-INDEX.md) lists the current v3
+  implementation seams. Never touch real media, databases or credentials
+  during documentation or policy validation.
+- Keep `build/Windows/config.example.toml`, `build/WEBGui/docker/config.example.toml`
+  and `release/cliff.toml` in their existing locations. Do not restore retired
+  root CLI, Config, fixture or release paths.
 
 ### Permanent canonical policy revision validation
 
@@ -352,25 +310,40 @@ folder-artwork tests that reject an attempted WebP replacement.
    lookup, token, workflow input or privileged trigger is accepted or required.
    Do not recreate one as a merge prerequisite or substitute check.
 5. Repository protection requires the single automated canonical review gate
-   plus all other applicable checks. Exact same-repository dev-to-main promotion
-   continues to use prior accepted dev validation and independent promotion
+   plus all other applicable checks. Exact same-repository promotion from the applicable development branch to main
+   uses prior accepted validation on that development branch and independent promotion
    provenance; do not use promotion to originate unvalidated protected changes.
 
 ### Non-negotiable audio write authorization
 
 **AUDIO-INTEGRITY-001..006** in `docs/POLICY-REGISTER.md` bind all Rust/Slint Windows and Python WebGUI code. SPLINED is an **artwork-only manager, never an audio tagger**. The only authorized alteration to an audio file is its selected embedded front picture. ID3v2.3/v2.4 input must retain its original version and exact non-artwork frame/value/multivalue structure; no version conversion, tag normalization, MusicBrainz metadata rewrite or audio-stream alteration is allowed. When frame-level verification cannot prove preservation, the artwork operation must fail without replacing the original. Never add an exception based on existing code, MBID matching, or a successful artwork readback.
 
-**COMP is a separate read/matching/artwork-selection policy.** Preserve `schema/comp-report-policy.json` entirely, including percentage-based results, fuzzy Artist recovery, batch revision pinning, verified-write events and unresolved-authority coordination. **COMP must never write MusicBrainz metadata to any media file.** The same universal non-artwork metadata prohibition applies to ordinary Album thumbnail embedding. Keep the canonical media-state JSON, existing classifications, status dots and COMP-track colors unchanged.
+**COMP is a separate read/matching/artwork-selection policy.** Preserve
+percentage bands, fuzzy recovery, authoritative identity checks, per-track
+verification and batch revision pinning. The legacy COMP and Media State
+files remain executable v3 inputs pending strict reader and gate alignment.
+Do not edit them in Stage 1. Remove the obsolete fields only in a separate
+protected revision after validation support. **Never write MusicBrainz tags.**
 
 Dedicated Windows and WebGUI real-writer CI routines are retired by narrow
 owner authorization. Do not recreate them as required PR or official-release
 jobs. Preserve the fail-closed production guards and the focused negative test
 fixtures for targeted maintenance, but ordinary PR validation owns source
 quality and canonical policy review. Official Workflows 01–03 trust the exact
-validated dev-to-main promotion and do not rerun source tests; their Build
+validated promotion to main and do not rerun source tests; their Build
 Reports cover selected asset compilation, package identity and smoke results.
 A standalone schema check, advisory, or Build Report does not weaken the
 production rule that an unprovable audio write must leave the original intact.
+
+### Production source integrity from v4.0.0
+
+Commit the approved version before promotion. Validate both clients at that
+revision. Require separate owner decisions for promotion and publication.
+Verify the resulting `main` commit, version and tree against the approved
+candidate. Tag that exact production commit with numeric `X.Y.Z` and bind
+every published artifact to it. Stop on missing, inconsistent, occupied or
+auto-incremented versions. No runner-only release preparation commit. Never
+move, replace or delete a historical tag or asset. Preserve v3 release behavior.
 
 ## 5. Required PR validation and merge stop conditions
 
@@ -391,7 +364,7 @@ production rule that an unprovable audio write must leave the original intact.
    Promotion/release acceptance requires separate relevant native
    Windows validation, WebGUI Python/JS/PostgreSQL/Docker validation,
    version reconciliation and, if affected, disposable-data
-   migration/synchronization checks.
+   fresh initialization and isolation checks for v4. Keep migration and synchronization checks for applicable v3 work.
 5. The repository owner explicitly authorized **this PR number and
    this merge action AFTER reviewing the results**. Do not auto-merge,
    assume approval from prior PRs, rely on silence, or treat a completed
@@ -427,4 +400,4 @@ decision. Source-level, documentation and CI checks are not proof of
 real installed-client parity. Preserve secrets and unpublished local
 edits; never expose tokens, credentials, private settings or machine
 paths. Application Help intended for end users must link to separately
-reviewed `main` documentation, not unpromoted `dev` guides.
+reviewed `main` documentation, excluding unpromoted development guides.

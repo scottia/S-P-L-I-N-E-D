@@ -1,5 +1,36 @@
 # S:P:L:I:N:E:D — policy and indexer source map
 
+[AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Validation ledger](SCHEMA-VALIDATION.md)
+
+## V4 requirements and implementation map
+
+The governing direction for `dev-v4` is recorded in [#511](https://github.com/scottia/S-P-L-I-N-E-D/pull/511).
+The [separate policy review](https://github.com/scottia/S-P-L-I-N-E-D/pull/512)
+addresses Lifecycle and Settings UI. The [rendering test](../.github/scripts/test_media_state_rendering.py)
+binds the v3 presentation inventory. See the [pending field changes](SCHEMA-VALIDATION.md#media-classification-settings).
+The linked
+code below locates existing dependencies. It does not demonstrate v4 compliance.
+
+| Identifiers | Windows and WebGUI implementation references | Required evidence |
+| --- | --- | --- |
+| `ART-001..004` and `SAFE-001` | [Windows catalog](../build/Windows/src/catalog_index_coordinator.rs), [WebGUI catalog](../build/WEBGui/webgui/catalog.py), [Navidrome](../build/Windows/src/source/navidrome.rs), [shared inputs](../.github/test-data/artist-identity-conformance.json) | Preserve durable owner, appearance and ordered credit distinctions. Compare keys and full edges across standalone and connected fixtures. Verify aliases, same titles, absent release IDs and existing art. |
+| `UI-001`, `LIFE-001..005`, `WEB-LIFE-001..005` | [Windows controller](../build/Windows/src/scan_controller.rs), [queue](../build/Windows/src/embed_queue.rs), [WebGUI jobs](../build/WEBGui/webgui/jobs.py), [services](../build/WEBGui/webgui/services.py) | Interleave refresh, cancellation and stale responses. Prove local progress, idempotent decisions, restart and accurate terminal states. |
+| `ART-COLOR-001..006`, `ALB-COLOR-001..006`, `VISUAL-001..004`, `STATE-POLICY-001..004`, `LIFE-006`, `WEB-LIFE-006` | [Functional rules](../schema/media-state-classification.json), [presentation](../schema/media-classification-settings.json), [Rust settings](../build/Windows/src/media_classification_settings.rs), [Python settings](../build/WEBGui/webgui/media_classification_settings.py) | Verify saved local rank, typed counts, independently applicable dots, classification stability, complete local COMP, separate WebP and absence of opposing UI. |
+| `LIFE-007`, `WEB-LIFE-007`, `AUDIO-INTEGRITY-001..006` | [COMP](../schema/comp-report-policy.json), [Windows writer checks](../build/Windows/src/artwork_integrity.rs), [WebGUI writer checks](../build/WEBGui/webgui/backend/splined_audio_integrity.py) | Exercise local-first discovery, pinning, staged integrity, readback and per-track outcomes. Keep all non-artwork fields and audio unchanged. |
+| `LIFE-008` and `WEB-LIFE-008` | [Database removal map](catalog-authority.md#stage-4-removal-inventory), [storage disposition](storage-architecture-v4.md#registry-disposition), [Settings UI](../schema/settings-ui.json) | No prior or peer records, SNAP, outboxes, common policy source or opposing markers. Verify independent fresh initialization and no shared writer mechanism. |
+| `LIFE-009` and `WEB-LIFE-009` | [Common requirements](../schema/lifecycle-policy.json), [Rust](../build/Windows/src/lifecycle_policy.rs), [Python](../build/WEBGui/webgui/lifecycle_policy.py) | Validate all nine ordered IDs and refinements. Demonstrate equivalent outcomes with client-specific evidence at [Stage 8](splined-v4-design.md#stage-8--client-builds-and-testing). |
+| `GUARD-001..004` and `AUDIO-INTEGRITY-006` | [Deferred executable requirements](SCHEMA-VALIDATION.md#required-protected-contract-changes), [release and CI map](release-management-v4.md#implementation-map-for-later-authorization) | Enforce protected review, branch scope, separate validator work, exact-head evidence and immutable release history. |
+
+The remaining legacy references below exist to locate the v3 features and
+tests to preserve or retire. For example, `LIFE-008` now tests isolation in
+v4. A passing v3 ownership test cannot substitute for that test.
+
+---
+
+## V3 source and regression history
+
+The remainder records the v3 baseline, approvals and source evidence. Superseded obligations apply only to v3. Use the v4 sections above for `dev-v4`.
+
 This index maps approved requirements to the Windows and WebGUI sources and
 tests. [POLICY-REGISTER.md](POLICY-REGISTER.md) defines the requirements,
 [AGENTS.md](../AGENTS.md) governs repository work, and

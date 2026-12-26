@@ -1,5 +1,19 @@
 # Windows application guide
 
+## V4 requirements under review on `dev-v4`
+
+[AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
+
+Set up [local Windows storage](storage-architecture-v4.md) and an
+[independent SQLite catalog](catalog-authority.md). Remove shared-file
+mode, extra lock, PostgreSQL, synchronization, transfer and peer status
+controls. Preserve offline workflows, artwork review, [COMP](comp-report-policy.md),
+queue decisions, cancellation and verified individual writes.
+
+## V3 reference
+
+The instructions and evidence below apply to v3 only.
+
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
 > **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [Media Classification Settings](../schema/media-classification-settings.json), [media-state](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), [lifecycle](../schema/lifecycle-policy.json), `ART-001..004`, `SAFE-001`, `UI-001`, `ART-COLOR-001..006`, `ALB-COLOR-001..006`, `VISUAL-001..004`, `STATE-POLICY-001..004`, `LIFE-001..009`, and `AUDIO-INTEGRITY-001..006`.

@@ -1,5 +1,21 @@
 # Installation and first run
 
+## V4 requirements under review on `dev-v4`
+
+[AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
+
+Use the [v4 storage and Setup requirements](storage-architecture-v4.md)
+and [fresh database rules](catalog-authority.md). Set up only the selected
+client, its own storage and media mapping. Windows initializes new SQLite,
+WebGUI new PostgreSQL. Decline old catalogs, restore paths and peer
+credentials. Index existing media and artwork afresh. Offer Navidrome
+independently of the optional plugin. Verify standalone startup and restart
+without touching `v2_common`.
+
+## V3 reference
+
+The instructions and evidence below apply to v3 only.
+
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
 > **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [catalog authority](catalog-authority.md), `LIFE-002`, `LIFE-008..009`, and `GUARD-001..004`.

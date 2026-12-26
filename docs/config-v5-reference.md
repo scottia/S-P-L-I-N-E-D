@@ -1,5 +1,24 @@
 # Config v5 and WebGUI Settings Reference
 
+## V4 requirements under review on `dev-v4`
+
+[AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
+
+Retain Config v5 and validate each installation independently. Remove
+`scan.sqlite_shared`, `scan.postgres_coordination`, `scan.windows_client_lock`,
+peer credentials, snapshot, reconciliation and transfer actions. Keep
+`database.url` WebGUI-only. Remove `media_classification.sharing_enabled`
+and [peer presentation](media-classification-settings.md). Preserve source
+and range overrides. Portable preferences carry no path, credential or
+database. Use [v4 storage](storage-architecture-v4.md). On a paired library,
+an explicit active [plugin setting](splined-v4-design.md#proposed-handoff-for-review)
+wins over local preferences, then defaults. An omitted key inherits. Keep
+explicit false and pin the validated job revision.
+
+## V3 reference
+
+The instructions and evidence below apply to v3 only.
+
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
 > **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [Media Classification Settings](../schema/media-classification-settings.json), [Media State](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), [source policies](source-policies-range-types.md), `STATE-POLICY-001..004`, `LIFE-007..009`, and `GUARD-001..004`.

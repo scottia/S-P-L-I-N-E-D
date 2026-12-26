@@ -1,5 +1,18 @@
 # SPLINED Storage Architecture v2
 
+## V4 requirements under review on `dev-v4`
+
+[AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
+
+Use [Storage Architecture v4](storage-architecture-v4.md) to map each
+registry key to `/v4_common` or retire it. Preserve this reference and
+existing `v2_common` installations independently. No settings or database
+migration is part of the new root.
+
+## V3 reference
+
+The instructions and evidence below apply to v3 only.
+
 [AGENTS.md](../AGENTS.md), [POLICY-REGISTER.md](POLICY-REGISTER.md), [POLICY-INDEX.md](POLICY-INDEX.md), and [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) govern this implementation. Directory routing preserves catalog and reconciliation authority under `LIFE-008` and `WEB-LIFE-008`, Artist artwork under `ART-003/004`, and the artwork write boundaries under `AUDIO-INTEGRITY-001..006`.
 
 Choose the Windows-visible path to `splined\v2_common` in Windows Setup.
