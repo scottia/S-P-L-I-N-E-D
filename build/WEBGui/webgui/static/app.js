@@ -887,7 +887,7 @@ async function cancelMismatchedCompWork(scope) {
   // active batch and its prompt bound to the track that owns it; STOP PROCESS
   // is the explicit way to drain that queue before choosing another track.
   if (activeCompJobId() || activeLaunchJobs().some(job => job.kind === "comp")) {
-    setStatus("COMP processing is active · finish the current decision or press STOP PROCESS before selecting another track", "busy");
+    setStatus("COMP processing is active · finish the current decision or press STOP before selecting another track", "busy");
     renderCandidateLaunchControl();
     return false;
   }
@@ -2951,14 +2951,9 @@ function renderCompWorkspace() {
   $("reportSave").style.setProperty("--completed-artist", keyNameRule("ARTIST", ["artist_complete"]).hex);
   action("reportSave", `Save COMP (${targets.length})`, writable && !busy && !checking && targets.length,
     () => saveCompArtwork(targets, artistId));
-  const searching = compReviewSearching();
-  const launch = $("reportLaunch");
-  action("reportLaunch", searching ? "Searching Art" : "Launch Review",
-    searching || (writable && !busy && !checking && remaining && pending.length),
-    () => runAction(searching ? stopCandidateWork : activateCandidateWork));
-  launch.classList.toggle("searching-art", searching);
-  launch.disabled = busy && !searching;
-  launch.title = searching ? "Stop COMP artwork search" : `Review ${pending.length} unfinished tracks in sequence`;
+  action("reportLaunch", "Launch Review", writable && !busy && !checking && remaining && pending.length,
+    () => runAction(activateCandidateWork));
+  $("reportLaunch").title = `Review ${pending.length} unfinished tracks in sequence`;
   const failure = t => t?.saveError || t?.checkError || t?.repairError;
   const issue = failure(selected?.track) ? selected.track : tracks.find(failure);
   const failed = issue ? compTrackTitle(issue) + " · " + failure(issue) : "";
@@ -3966,7 +3961,8 @@ function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
   const button = $("searchButton");
   if (artist || findingAlbumArt()) {
     const searching = !artist || Boolean(state.artistArtSearch);
-    const label = searching ? "Searching Art" : adaptive ? "Find Images" : "LAUNCH";
+    button.classList.toggle("stop-in-nav", adaptive && searching);
+    const label = adaptive ? "Find Images" : searching ? "STOP PROCESS" : "LAUNCH";
     if (button.textContent !== label) button.textContent = label;
     button.title = searching ? (artist ? "Stop Artist Art search" : "Stop Album artwork search") : "";
     button.disabled = artist && !!state.refreshingArtist;
@@ -3979,6 +3975,7 @@ function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
   const artistCompLaunch = !decision && state.editorMode === "artist" && state.compReportVisible;
   const fallbackCompLaunch = !decision && state.editorMode === "fallback";
   const processing = !skipping && (state.launchActive || activeLaunchJobs().length > 0);
+  button.classList.toggle("stop-in-nav", adaptive && processing);
   const artistBatchLaunch = !skipping && !processing && !decision && !artistCompLaunch
     && state.editorMode === "artist" && state.workspace !== "enhance";
   const label = skipping ? "SKIP ALBUM" : processing
@@ -4910,7 +4907,7 @@ async function chooseArtist(id, select = true, announce = true) {
   if (!select && (state.artist || state.pendingArtistSelection?.request === state.selectionRequest)) return;
   if (state.launchActive || state.queuedDecision?.jobKind === "comp"
     || (typeof activeLaunchJobs === "function" && activeLaunchJobs().some(job => job.kind === "comp"))) {
-    if (announce) setStatus("COMP processing is active · press STOP PROCESS before selecting another Artist", "busy");
+    if (announce) setStatus("COMP processing is active · press STOP before selecting another Artist", "busy");
     renderCandidateLaunchControl();
     return;
   }
@@ -4989,7 +4986,7 @@ async function chooseArtist(id, select = true, announce = true) {
 async function chooseAlbum(id, toggleFallback = false) {
   if (state.launchActive || state.queuedDecision?.jobKind === "comp"
     || (typeof activeLaunchJobs === "function" && activeLaunchJobs().some(job => job.kind === "comp"))) {
-    setStatus("COMP processing is active · press STOP PROCESS before selecting another Album", "busy");
+    setStatus("COMP processing is active · press STOP before selecting another Album", "busy");
     renderCandidateLaunchControl();
     return;
   }
@@ -5404,7 +5401,7 @@ async function changeLibraryMode(mode) {
   if (state.libraryMode === mode) return;
   if (state.launchActive || state.queuedDecision?.jobKind === "comp"
     || (typeof activeLaunchJobs === "function" && activeLaunchJobs().some(job => job.kind === "comp"))) {
-    setStatus("COMP processing is active · press STOP PROCESS before changing library views", "busy");
+    setStatus("COMP processing is active · press STOP before changing library views", "busy");
     renderCandidateLaunchControl();
     return;
   }

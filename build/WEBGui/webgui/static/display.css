@@ -91,7 +91,6 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     height: calc(var(--visible-height,100dvh) - 10px);
     display: flex; flex-direction: column;
   }
-  & .settings-dialog.settings-fullscreen[open] { top: var(--visible-top,0px); max-width: 100%; max-height: var(--visible-height,100dvh); }
   & .dialog-heading { flex: none; gap: 5px; padding: 0; margin-bottom: 3px; height: auto; }
   & #closeDialog { min-width: 44px; font-size: 24px; }
   & .dialog-activity { flex: none; }
@@ -245,9 +244,6 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     max-height: calc(var(--visible-height,100dvh) - var(--safe-top) - var(--safe-bottom) - 8px);
     max-width: calc(100vw - var(--safe-left) - var(--safe-right) - 8px);
     margin-inline: auto;
-  }
-  &[data-profile=desktop] .workspace-dialog.settings-dialog.settings-fullscreen[open] {
-    top:var(--visible-top,0px); max-width:100%; max-height:var(--visible-height,100dvh);
   }
 }
 /* Changes to desktop density are opt-in. Standard Adaptive has no overrides. */
@@ -423,42 +419,41 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & .brand .brand-type img { display:block; width:100%; height:auto; }
   &[data-theme=light] .brand .brand-type img { filter:brightness(.42); }
   &[data-phone=true] {
-    & .workspace .display-nav { padding:0 13px; justify-content:space-between; background:var(--studio); gap:3px; }
-    & #navTitle { font-size:15px; position:absolute; left:50%; transform:translateX(-50%); max-width:43vw; }
+    & .workspace .display-nav { padding:0 8px; justify-content:space-between; background:var(--studio); gap:3px; }
+    & #navTitle { font-size:15px; min-width:0; max-width:43vw; }
     & #navLeft, & #navRight { gap:0; }
     & .workspace .display-nav #navRight button { min-width:43px; justify-content:center; gap:0; font-size:0; }
-    & #navRight #fullscreenButton::before { content:"⛶"; font:22px var(--face); }
     & #navRight #settingsButton::before { content:"⚙"; font:22px var(--face); }
     & #navLeft #displayLibrary { min-width:35px; }
-    & #navRight { margin-left:0; }
     &[data-split=false] .display-nav { border-bottom:0; }
   }
   &[data-library=full] #navTitle { display:none; }
-  & .workspace .display-nav #navRight #displayStop {
-    flex:none; min-height:44px; padding:6px 12px; border-radius:11px; font-size:13px;
-    font-weight:700; color:#ff8585;
+  & #workspaceControls { display:flex; align-items:center; gap:8px; flex:none; }
+  & #workspaceControls:not(:has(> :not([hidden]))) { display:none; }
+  & .workspace #workspaceControls :is(#displayStop,#searchStatus) {
+    display:inline-flex; align-items:center; justify-content:center; min-height:44px;
+    padding:5px 14px; border-radius:22px; font-weight:650; font-size:14px; white-space:nowrap;
+    border:1px solid color-mix(in srgb,currentColor 58%,transparent);
+    background:color-mix(in srgb,currentColor 13%,var(--studio));
   }
-  &[data-theme=light] .workspace .display-nav #navRight #displayStop { color:#ae2334; }
-  & .workspace .display-nav #navRight #displayStop.searching-art,
-  & .workspace #taskReport #reportActions #reportLaunch.searching-art,
-  & .workspace #taskEditor #taskChoices #candidateActions #searchButton.searching-art {
-    color:#ffad58; border-radius:12px; font-weight:700; padding-inline:12px;
+  & .workspace #workspaceControls #displayStop { color:#ff8585; }
+  & .workspace #workspaceControls #searchStatus {
+    color:#ffad58;
     @media (prefers-reduced-motion:no-preference) { animation:searching-art 1.4s ease-in-out infinite; }
   }
-  &[data-theme=light] .workspace .display-nav #navRight #displayStop.searching-art,
-  &[data-theme=light] .workspace #taskReport #reportActions #reportLaunch.searching-art,
-  &[data-theme=light] .workspace #taskEditor #taskChoices #candidateActions #searchButton.searching-art { color:#984400; }
-  & .workspace :is(.display-nav #navRight #displayStop,#taskReport #reportActions #reportLaunch.searching-art,#taskEditor #taskChoices #candidateActions #searchButton.searching-art) {
-    background:color-mix(in srgb,currentColor 13%,var(--studio));
-    border:1px solid color-mix(in srgb,currentColor 56%,transparent);
-  }
+  &[data-theme=light] .workspace #workspaceControls #displayStop { color:#ae2334; }
+  &[data-theme=light] .workspace #workspaceControls #searchStatus { color:#984400; }
   & .workspace #searchButton.stop-in-nav,
-  & .workspace:has(#displayStop:not([hidden])) :is(.fallback-launch,.musicbrainz-review-actions .stop-process) { display:none; }
-  &[data-phone=true] .display-nav:has(#displayStop:not([hidden])) #navTitle {
-    position:static; transform:none; flex:1; text-align:center; text-overflow:ellipsis;
-  }
-  @media (max-width:480px) {
-    & .display-nav:has(#displayStop:not([hidden])) #navTitle { display:none; }
+  & .workspace:has(#displayStop:not([hidden])) :is(.fallback-launch,.musicbrainz-review-actions .stop-process) { display:none !important; }
+  @media (max-width:600px) {
+    &:has(#displayStop:not([hidden])) {
+      --bar:96px;
+      & .workspace .display-nav { flex-wrap:wrap; align-content:center; }
+      & #navTitle { flex:1 1 0; }
+      & #workspaceControls { order:1; flex-basis:100%; justify-content:flex-start; }
+      & #navLeft .brand { display:none; }
+    }
+    & #displayBack #backLabel { display:none; }
   }
   &[data-library=side] .workspace { grid-template-columns:var(--tablet-library) minmax(0,1fr); }
   &[data-library=side] .workspace #librarySplitter {
@@ -704,13 +699,13 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     border:1px solid var(--hair); border-radius:24px; gap:7px; position:static; transform:none; aspect-ratio:auto;
   }
   & #taskOverview #artistLinks #artistArtEntry { color:var(--accent); background:color-mix(in srgb,var(--accent) 10%,var(--studio)); font-weight:600; }
-  & .workspace :is(#taskOverview #artistLinks,#navLeft) #displayQueue {
+  & .workspace :is(#taskOverview #artistLinks,#workspaceControls) #displayQueue {
     --stage-color:var(--stage-ready,var(--green)); color:var(--stage-color); font-weight:600;
     border:1px solid color-mix(in srgb,currentColor 58%,transparent);
     background:color-mix(in srgb,currentColor 13%,var(--studio));
     border-radius:22px; padding:5px 14px; min-height:44px;
   }
-  & .workspace :is(#taskOverview #artistLinks,#navLeft) #displayQueue.has-staged {
+  & .workspace :is(#taskOverview #artistLinks,#workspaceControls) #displayQueue.has-staged {
     --stage-color:color-mix(in srgb,#a45cff 76%,var(--ink));
     border-color:color-mix(in srgb,currentColor 55%,transparent);
     background:color-mix(in srgb,currentColor 16%,var(--studio)); font-weight:650;
@@ -727,11 +722,10 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #embedView .embed-actions button { min-height:44px; height:auto; white-space:normal; }
   & #taskChoices #candidateResultControls .candidate-source-radios { flex-wrap:wrap; max-width:100%; }
   & #taskChoices .candidate-source-radio { min-height:34px; }
-  &[data-phone=true] .workspace #navLeft #displayQueue { font-size:12px; padding:4px 8px; }
-  &[data-phone=true] #navLeft:has(#displayQueue:not([hidden])) + #navTitle {
-    position:static; flex:1; transform:none; text-align:center;
+  & .workspace #workspaceControls #displayQueue { font-size:14px; }
+  &[data-phone=true] .workspace #workspaceControls :is(#displayStop,#searchStatus,#displayQueue) {
+    font-size:12px; padding:4px 8px;
   }
-  & #navLeft #displayQueue { margin-left:6px; }
   & #bannerBiography { cursor:pointer; }
   & #taskOverview #artistActions #similarArtists {
     display:flex; align-items:center; justify-content:flex-start; gap:8px; padding:5px 4px; margin:-5px -4px;
@@ -1408,7 +1402,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   }
   & #taskReport {
     display:grid; height:100%; min-width:0; min-height:0; overflow:hidden;
-    grid-template:"head head" auto "feedback feedback" auto "list work" minmax(0,1fr)
+    grid-template:"head head" auto "feedback feedback" auto "list work" minmax(0,1fr) "list footer" auto
       / clamp(234px,26%,340px) minmax(0,1fr);
   }
   & #reportHeading {
@@ -1423,8 +1417,14 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #reportScope { font-size:13px; color:var(--sub); }
   & #trackProgress { font-size:13px; font-weight:650; font-variant-numeric:tabular-nums; }
   & #trackMeter { width:100%; height:6px; accent-color:var(--accent); }
-  & #reportActions, & #trackSteps { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
-  & #taskReport :is(#reportActions button,#reviewNext,#trackSteps button,#skipTrack,#findTrackArt) {
+  & #reportTools, & #reportActions, & #trackSteps { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  & #reportActions { grid-area:footer; justify-content:flex-end; margin-left:auto; max-width:100%; }
+  & #taskReport > #reportActions {
+    width:100%; padding:8px var(--pad); border-top:1px solid var(--hair); background:var(--surface);
+  }
+  & #taskReport #reportActions:not(:has(button:not([hidden]))) { display:none; }
+  & #taskReport #reportActions button,
+  & #taskReport :is(#reportTools button,#reviewNext,#trackSteps button,#skipTrack,#findTrackArt) {
     min-height:42px; padding:0 14px; border-radius:22px; background:var(--soft); color:var(--ink); font-weight:650; font-size:13px;
   }
   & #taskReport #reportActions #reportSave {
@@ -1448,7 +1448,9 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     background:var(--studio); padding:12px 8px 0; border-right:1px solid var(--hair);
   }
   & #trackList :is(.overview-meta,#fallbackHelp) { display:none; }
-  & #trackSearch { color:var(--ink); width:100%; font-size:15px; padding:10px 14px; background:var(--soft); border:0; border-radius:12px; }
+  & #trackSearchBar { flex:none; display:flex; align-items:center; background:var(--soft); border-radius:12px; }
+  & #trackSearch { color:var(--ink); flex:1; min-width:0; font-size:15px; padding:10px 0 10px 12px; background:none; border:0; border-radius:12px; }
+  & #taskReport #trackSearchBar #mediaFilterToggle { flex:none; width:42px; height:42px; padding:0; font-size:0; }
   & #taskReport.reviewing #trackSteps button { display:none; }
   & #taskReport.reviewing #trackSteps { font-size:14px; font-variant-numeric:tabular-nums; }
   & #taskReport #trackList #trackScope button[aria-pressed=false] { color:var(--sub); }
@@ -1611,18 +1613,19 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     & #taskReport.show-tracks:has(#taskEditor:not([hidden])) #trackList { display:flex; grid-column:1/-1; }
     & #taskReport.show-tracks #taskEditor { display:none; }
     & #reportHeading { padding:7px 12px; gap:5px 12px; }
-    & #reportActions { margin-left:auto; }
-    & #taskReport #reportActions button { padding:0 10px; font-size:12px; min-height:40px; }
+    & #reportTools { margin-left:auto; }
+    & #taskReport :is(#reportTools,#reportActions) button { padding:0 10px; font-size:12px; min-height:40px; }
     & #taskReport #taskEditor { padding:0 10px; }
   }
   @container (max-width:560px) {
-    & #taskReport { grid-template:"head" auto "feedback" auto "work" auto "list" minmax(0,1fr) / minmax(0,1fr); }
-    & #taskReport:has(#taskEditor:not([hidden])) { grid-template:"head" auto "feedback" auto "work" minmax(0,1fr) / minmax(0,1fr); }
+    & #taskReport { grid-template:"head" auto "feedback" auto "work" auto "list" minmax(0,1fr) "footer" auto / minmax(0,1fr); }
+    & #taskReport:has(#taskEditor:not([hidden])) { grid-template:"head" auto "feedback" auto "work" minmax(0,1fr) "footer" auto / minmax(0,1fr); }
     & #taskReport.show-tracks:has(#taskEditor:not([hidden])) #trackList { grid-area:work; }
     & #reportHeading > div { gap:8px; flex-basis:120px; }
     & #reportHeading section { flex-basis:115px; }
-    & #reportActions { width:100%; }
-    & #reportClose { margin-left:auto; }
+    & #taskReport > #reportActions { padding-inline:8px; }
+    & #taskReport #reportActions { gap:4px; }
+    & #taskReport #reportActions button { padding:0 7px; font-size:12px; }
     & #reportName { font-size:17px; }
     & #reportThumb { width:36px; height:36px; }
     & #reportScope, & #trackProgress { font-size:12px; }
@@ -1838,9 +1841,10 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   }
   & #taskOverview #artistHighlights { position:static; width:100%; flex:none; order:initial; padding:12px var(--pad); margin:0; }
   & #taskOverview #artistHighlights :is(#topSongs,#topGenres) { position:static; transform:none; float:none; }
-  & .workspace .display-nav #navRight #fullscreenButton { color:var(--accent); }
   & .workspace .display-nav #navRight #selectedQuality {
-    display:inline-flex; align-items:center; position:static; margin:0; font-size:12px;
+    display:inline-flex; align-items:center; justify-content:center; position:static; flex:none; order:10;
+    margin:0; padding:4px 12px; width:auto; min-width:86px; max-width:none; min-height:28px;
+    font-size:13px; line-height:1.2; font-weight:600; white-space:nowrap;
     color:var(--database-monitor-color); border-color:currentColor;
   }
   & #libraryActions #settingsButton { color:var(--accent); }
@@ -1897,8 +1901,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   }
   & .workspace .display-nav #navRight #mediaFilterToggle { font-size:0; min-width:32px; padding:0; }
   @media(max-width:780px) {
-    & .workspace .display-nav #navRight #fullscreenButton { min-width:32px; font-size:0; }
-    & .workspace .display-nav #navRight #selectedQuality { font-size:0; padding:0; width:16px; height:16px; border-radius:50%; background:var(--database-monitor-color); }
+    & .workspace .display-nav #navRight #selectedQuality { min-width:70px; padding:4px 8px; font-size:12px; }
     & .workspace .display-nav { gap:3px; }
   }
 }

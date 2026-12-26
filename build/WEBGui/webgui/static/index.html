@@ -58,7 +58,7 @@
       <div class="workspace-status-row status-outcome"><span id="processingOutcomeLabel" class="workspace-status-label">Last result</span><span id="processingOutcome">No processing results yet</span></div>
       <span class="status-rail" aria-hidden="true"><span class="status-progress"></span></span>
     </div>
-    <div class="header-actions"><button id="applyLibraryChanges" type="button" hidden>Apply Library Changes</button><button id="indexStopProcess" type="button" hidden>STOP INDEX</button><button id="fullscreenButton" type="button">⛶ Full Screen</button><label id="themeButton">◐ Theme ▾<select id="quickTheme" aria-label="Theme"></select></label><button id="settingsButton" type="button">⚙ Settings</button><button id="aboutButton" type="button">ⓘ About</button><button id="helpButton" type="button">? Help</button></div>
+    <div class="header-actions"><button id="applyLibraryChanges" type="button" hidden>Apply Library Changes</button><button id="indexStopProcess" type="button" hidden>STOP INDEX</button><label id="themeButton">◐ Theme ▾<select id="quickTheme" aria-label="Theme"></select></label><button id="settingsButton" type="button">⚙ Settings</button><button id="aboutButton" type="button">ⓘ About</button><button id="helpButton" type="button">? Help</button></div>
   </header>
   <nav class="display-nav" aria-label="Workspace navigation">
     <div id="navLeft">
@@ -66,10 +66,12 @@
       <button id="displayBack" type="button" aria-label="Back"><span aria-hidden="true">‹</span> <span id="backLabel">Back</span></button>
     </div>
     <strong id="navTitle"></strong>
-    <div id="navRight">
-      <button id="displayStop" type="button" hidden>STOP PROCESS</button>
+    <div id="workspaceControls">
       <button id="displayQueue" type="button" aria-controls="embedView" title="Album staging and embedding queue">Staging</button>
+      <button id="displayStop" type="button" hidden>STOP</button>
+      <span id="searchStatus" role="status" hidden>Searching Art</span>
     </div>
+    <div id="navRight"></div>
   </nav>
   <div class="workspace">
     <aside class="library panel" aria-label="Media Library">
@@ -140,18 +142,17 @@
         <header id="reportHeading">
           <div><img id="reportThumb" alt=""><div><h2 id="reportName"></h2><span id="reportScope"></span></div></div>
           <section aria-live="polite"><div id="trackProgress"></div><progress id="trackMeter" aria-label="Verified tracks" value="0" max="1"></progress></section>
-          <nav id="reportActions" aria-label="Report actions">
+          <nav id="reportTools" aria-label="Track tools">
             <button id="showTracks" aria-controls="trackList">Tracks</button>
             <button id="reportRetry" data-processing-control hidden>Retry checks</button>
             <button id="reportRepair" data-processing-control hidden>Repair</button>
-            <button id="reportSave" data-processing-control hidden>Save COMP</button>
-            <button id="reportLaunch" data-processing-control hidden>Launch Review</button>
-            <button id="reportClose">Close report</button>
           </nav>
         </header>
         <div id="reportFeedback" role="status" hidden></div>
         <aside id="trackList" aria-label="Compilation tracks">
-          <input id="trackSearch" type="search" placeholder="Find a track or album" aria-label="Find a track or album">
+          <div id="trackSearchBar">
+            <input id="trackSearch" type="search" placeholder="Find a track or album" aria-label="Find a track or album">
+          </div>
           <nav id="trackScope" class="studio-tabs" aria-label="Track scope">
             <button id="allTracks">All tracks</button><button id="needsArt">Needs work</button>
           </nav>
@@ -165,6 +166,11 @@
             <button id="reviewNext" data-processing-control hidden>Review next</button>
           </div>
         </section>
+        <nav id="reportActions" aria-label="Report actions">
+          <button id="reportLaunch" data-processing-control hidden>Launch Review</button>
+          <button id="reportSave" data-processing-control hidden>Save COMP</button>
+          <button id="reportClose">Close Report</button>
+        </nav>
       </section>
       <aside id="albumReviewList" aria-label="Album review" hidden>
         <header>
@@ -261,6 +267,6 @@
       </div>
     </dialog>
   </template>
-  <dialog id="workspaceDialog" class="workspace-dialog"><div class="dialog-heading"><h2 id="dialogTitle">Workspace information</h2><button id="settingsFullscreen" type="button" aria-pressed="false" hidden>Full Screen</button><button id="closeDialog" type="button" aria-label="Close dialog">×</button></div><div id="dialogActivity" class="activity-status dialog-activity" role="status"><span class="status-current"></span><span class="status-workspace"></span><span class="status-outcome"></span><span class="status-rail" aria-hidden="true"><span class="status-progress"></span></span></div><div id="dialogBody"></div></dialog>
+  <dialog id="workspaceDialog" class="workspace-dialog"><div class="dialog-heading"><h2 id="dialogTitle">Workspace information</h2><button id="closeDialog" type="button" aria-label="Close dialog">×</button></div><div id="dialogActivity" class="activity-status dialog-activity" role="status"><span class="status-current"></span><span class="status-workspace"></span><span class="status-outcome"></span><span class="status-rail" aria-hidden="true"><span class="status-progress"></span></span></div><div id="dialogBody"></div></dialog>
 </body>
 </html>

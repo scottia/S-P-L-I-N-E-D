@@ -597,7 +597,7 @@ const displayProfiles = (() => {
     mounted = true;
     shell.append($("taskLayout").content.cloneNode(true));
     place(shell, query(".display-nav"));
-    place($("navRight"), "fullscreenButton", "selectedQuality");
+    place($("navRight"), "selectedQuality");
     place($("libraryHead"), brand);
     $("libraryHead").prepend(brand);
     $("libraryBody").prepend($("libraryHead"));
@@ -714,6 +714,7 @@ const displayProfiles = (() => {
     $("showTracks").onclick = () => {
       const open = $("taskReport").classList.toggle("show-tracks");
       setText($("showTracks"), open ? "Back to track" : "Tracks");
+      placeReportActions();
       if (open) requestAnimationFrame(revealTrack);
     };
     $("skipTrack").onclick = () => {
@@ -944,6 +945,11 @@ const displayProfiles = (() => {
     try { await runAction(action); }
     finally { stopping = false; syncStop(); }
   });
+  function placeReportActions() {
+    const report = $("taskReport");
+    const editing = task === "report" && !$("taskEditor").hidden && !report.classList.contains("show-tracks");
+    place(editing ? $("taskCommit") : report, "reportActions");
+  }
   function syncStop() {
     const button = $("displayStop");
     const action = stopAction();
@@ -953,10 +959,10 @@ const displayProfiles = (() => {
       || (activeArtworkDecision()?.search && currentAlbumSearch())
       || state.jobs.some(job => ownsBatch(job) && job.state === "running" &&
         (job.progress?.scan_preview || /^Searching artwork sources/i.test(job.progress?.message || ""))));
-    button.classList.toggle("searching-art", Boolean(searching));
+    $("searchStatus").hidden = !searching;
     button.title = state.artistArtSearch ? "Stop Artist Art search"
-      : searching ? "Stop Album artwork search" : "Stop Album or COMP processing";
-    setText(button, button.disabled ? "STOPPING" : searching ? "Searching Art" : phone() ? "STOP" : "STOP PROCESS");
+      : task === "report" ? "Stop COMP processing" : "Stop Album processing";
+    setText(button, button.disabled ? "STOPPING" : "STOP");
   }
   // Only the reviewed Artist scan owns this transition. A background job
   // or an old completion must never take over a different editor.
@@ -1062,7 +1068,8 @@ const displayProfiles = (() => {
     $("embedView").hidden = !queueOpen;
     const onArtist = task === "artist" && state.artist && !full && !drawer && !home;
     const staging = $("displayQueue");
-    place(onArtist ? $("albumActions") : $("navLeft"), staging);
+    if (onArtist && !stopAction()) place($("albumActions"), staging);
+    else if (staging.parentElement !== $("workspaceControls")) $("workspaceControls").prepend(staging);
     staging.hidden = queueOpen;
     const staged = state.jobs.filter(item => item.kind === "embed-album" && item.state === "staged").length;
     staging.classList.toggle("has-staged", staged > 0);
@@ -1089,8 +1096,10 @@ const displayProfiles = (() => {
     $("launchBio").hidden = !biography;
     $("taskOverview").hidden = between || task !== "artist" || welcome || biography;
     // Keep Settings available when the Library (and its footer) is closed.
-    const filterHost = side || full || drawer ? $("libraryTitle") : $("navRight");
-    place(filterHost, "mediaFilterToggle");
+    const filterHost = report ? $("trackSearchBar") : side || full || drawer ? $("libraryTitle") : $("navRight");
+    if ($("mediaFilterToggle").parentElement !== filterHost) {
+      filterHost.insertBefore($("mediaFilterToggle"), filterHost === $("navRight") ? $("selectedQuality") : null);
+    }
     const settingsHost = side || full || drawer ? $("libraryActions") : $("navRight");
     if ($("settingsButton").parentNode !== settingsHost) settingsHost.prepend($("settingsButton"));
     $("taskReport").hidden = !report;
@@ -1098,13 +1107,10 @@ const displayProfiles = (() => {
     $("taskEditor").hidden = between || task === "artist" || !!(report && !track);
     const parent = report ? $("taskReport") : $("taskBody");
     if ($("taskEditor").parentElement !== parent) parent.append($("taskEditor"));
-    const launching = $("searchButton").textContent.includes("STOP");
     syncStop();
     if ($("searchButton").textContent === "LAUNCH" && (task === "artist" || task === "art"))
       setText($("searchButton"), task === "artist" ? "Artist Albums" : "Find Images");
     place(task === "artist" ? $("albumActions") : $("candidateActions"), "searchButton");
-    $("searchButton").classList.toggle("stop-in-nav", launching);
-    $("searchButton").classList.toggle("searching-art", task === "art" && !!state.artistArtSearch || findingAlbumArt());
     if (task !== "artist" && $("candidateActions").firstElementChild !== $("searchButton"))
       $("candidateActions").prepend($("searchButton"));
     // The adaptive layout moves the portrait outside the original hero.
@@ -1157,6 +1163,7 @@ const displayProfiles = (() => {
       if (report) requestAnimationFrame(() => requestAnimationFrame(revealTrack));
     }
     lastTrack = key;
+    placeReportActions();
     if (changed || music !== ($("taskChoices").dataset.music === "true")) {
       $("taskChoices").scrollTop = 0;
       $("taskChoices").dataset.music = String(music);

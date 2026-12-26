@@ -522,8 +522,6 @@ dialog.comp-match-dialog[open]{margin:auto;position:fixed;inset:0;display:grid;g
 /* Keep the application status visible while Settings is open. The native
    bottom-right resize affordance remains available, with a usable small size. */
 .workspace-dialog.settings-dialog{position:fixed;top:64px;bottom:auto;margin:0 auto;height:min(760px,calc(100dvh - 74px));min-height:min(420px,calc(100dvh - 74px));max-height:calc(100dvh - 69px)}
-.workspace-dialog.settings-dialog.settings-fullscreen{inset:0;margin:0;width:100%!important;height:100dvh!important;min-width:0;min-height:0;max-width:none;max-height:none;border-radius:0;resize:none}
-.settings-dialog #settingsFullscreen:not([hidden]){width:auto;padding:0 10px;margin-left:auto;white-space:nowrap}
 .connection-test-result:not(:empty){max-width:880px;margin-top:8px;padding:9px;border:1px solid currentColor;border-radius:4px;color:var(--text);overflow-wrap:anywhere}
 .connection-test-result[data-tone=ready]{color:var(--green)}
 .connection-test-result[data-tone=error]{color:var(--danger,var(--pink))}
