@@ -1238,6 +1238,72 @@ class Postgres(unittest.TestCase):
             first.write_bytes(other.read_bytes())
             self.assertFalse(service._navidrome_comp_match(core.read_track(other)))
 
+    def test_navidrome_release_handoff_keeps_existing_provenance(self):
+        from webgui.services import core
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fixture(root / "music")
+        store = setup(root / "v4_common", root / "music", "Compilations", 64)
+        disposable_postgres(self, store)
+        navidrome_api(self, store)
+
+        with patch.object(core, "VERSION", "4.0.0-dev"):
+            with TestClient(create_app(store, token=TOKEN, start_worker=False)) as client:
+                client.headers["X-Splined"] = "review"
+                enroll(client)
+                # RC.23 stamped the catalog 4.0.0, while its audit used 4.0.0-dev.
+                with patch.object(core, "VERSION", "4.0.0"):
+                    self.assertEqual(client.post("/refresh").json(), {"tracks": 2})
+
+        with patch.object(core, "VERSION", "3.0.58"):
+            for launch in range(2):
+                with TestClient(create_app(store, token=TOKEN, start_worker=False)) as client:
+                    status = client.get("/api/status").json()
+                    migration = status["database_migration"]
+                    self.assertEqual(migration["applied"], [])
+                    self.assertEqual(migration["recommendations"], [])
+                    self.assertEqual(migration["catalog_older_major_records"], 0)
+                    self.assertEqual(migration["audit_older_major_records"], 0)
+                    if launch == 0:
+                        client.headers.update({"X-Splined": "review", "X-SPLINED-CSRF": status["csrf"]})
+                        self.assertEqual(client.post("/api/login", json=LOGIN).status_code, 200)
+                        self.assertEqual(client.post("/refresh").json(), {"tracks": 2})
+        with database.connect(store) as db:
+            for table in ("artists", "albums", "tracks"):
+                stamps = db.execute(f"SELECT DISTINCT splined_version FROM splined_workspace.{table}")
+                self.assertEqual(stamps.fetchall(), [{"splined_version": "4.0.0"}])
+            self.assertTrue(db.execute("SELECT 1 FROM splined_workspace.web_audit "
+                                       "WHERE application_version='4.0.0-dev'").fetchone())
+
+    def test_navidrome_new_import_uses_running_version_and_preserves_upgrade_warnings(self):
+        from webgui.services import core
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fixture(root / "music")
+        store = setup(root / "v4_common", root / "music", "Compilations", 64)
+        disposable_postgres(self, store)
+        navidrome_api(self, store)
+        with patch.object(core, "VERSION", "3.0.58"):
+            with TestClient(create_app(store, token=TOKEN, start_worker=False)) as client:
+                client.headers["X-Splined"] = "review"
+                enroll(client)
+                self.assertEqual(client.post("/refresh").json(), {"tracks": 2})
+            with database.connect(store) as db:
+                for table in ("artists", "albums", "tracks"):
+                    stamps = db.execute(f"SELECT DISTINCT splined_version FROM splined_workspace.{table}")
+                    self.assertEqual(stamps.fetchall(), [{"splined_version": "3.0.58"}])
+            app = create_app(store, token=TOKEN, start_worker=False)
+            with TestClient(app) as client:
+                self.assertEqual(client.get("/api/status").json()["database_migration"]["recommendations"], [])
+                workspace = app.state.context.runtime.database
+                self.assertEqual(workspace.upgrade_status("3.1.0")["recommendations"], [])
+                for newer in ("4.0.0", "10.0.0"):
+                    status = workspace.upgrade_status(newer)
+                    self.assertEqual(status["catalog_older_major_by_table"],
+                                     {"artists": 3, "albums": 2, "tracks": 2})
+                    self.assertGreater(status["audit_older_major_records"], 0)
+                    self.assertEqual(len(status["recommendations"]), 2)
+
     def test_connected_directory(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

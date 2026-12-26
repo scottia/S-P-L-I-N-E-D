@@ -45,6 +45,7 @@ from webgui.catalog import (
     embedded_track_artwork_bytes,
 )
 from webgui.runtime import Runtime
+from webgui.workspace_database import earlier_major_patterns
 from webgui.tempfiles import discard_committed_conversion, mark_conversion_backup
 from webgui import imaging
 from webgui import index_coordinator as indexer
@@ -1054,16 +1055,16 @@ class Services:
             ).fetchone()
             earlier_albums = set()
             if lease.mode == "full":
-                current_major = core.VERSION.split(".", 1)[0] + ".%"
+                earlier = earlier_major_patterns(core.VERSION)
                 earlier_albums = {
                     str(row["album_key"])
                     for row in db.execute(
                         "SELECT albums.album_key FROM albums JOIN artists USING(artist_key) "
-                        "WHERE (albums.splined_version<>'' AND albums.splined_version NOT LIKE ?) "
-                        "OR (artists.splined_version<>'' AND artists.splined_version NOT LIKE ?) "
+                        "WHERE albums.splined_version LIKE ANY(?) "
+                        "OR artists.splined_version LIKE ANY(?) "
                         "UNION SELECT album_key FROM tracks "
-                        "WHERE splined_version<>'' AND splined_version NOT LIKE ?",
-                        (current_major, current_major, current_major),
+                        "WHERE splined_version LIKE ANY(?)",
+                        (earlier, earlier, earlier),
                     )
                 }
         indexed_separator = ""

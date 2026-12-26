@@ -8,6 +8,8 @@ import logging
 import re
 import threading
 
+import splined as core
+
 from . import database, library
 from .navidrome_api import Navidrome
 from .setup import settings
@@ -305,7 +307,7 @@ class Directory:
                     item = self.artists[key]
                     artist, _ = self.identity(key)
                     copy.write_row((key, item["name"], artist["musicbrainz_artistid"], artist["primary_path"],
-                                    artist["album_count"], now, now, now, "4.0.0",
+                                    artist["album_count"], now, now, now, core.VERSION,
                                     item.get("sortName", ""), item["roles"], item.get("coverArt", "")))
             with cur.copy("""COPY nd_albums(album_key,artist_key,album_name,musicbrainz_albumid,
                     musicbrainz_releasegroupid,release_year,compilation,path,representative_file,
@@ -316,7 +318,7 @@ class Directory:
                     copy.write_row((key, owner, t.album, t.release_id, data.get("mbz_release_group_id") or "",
                                     str(data.get("date") or "")[:4], int(key in self.comp), str(file.parent),
                                     str(file), t.source_track, counts[key], int(bool(t.cover)),
-                                    str(self.music / t.cover) if t.cover else "", now, now, now, "4.0.0"))
+                                    str(self.music / t.cover) if t.cover else "", now, now, now, core.VERSION))
             with cur.copy("""COPY nd_tracks(track_key,album_key,path,title,artist_name,
                     musicbrainz_recordingid,musicbrainz_artistid,file_size,file_mtime_ns,
                     updated_at,splined_version) FROM STDIN""") as copy:
@@ -324,7 +326,7 @@ class Directory:
                     data = json.loads(t.participants)
                     copy.write_row((t.source_track, t.album_key, str(self.music / t.path), t.title,
                                     t.artist, t.recording, data.get("mbz_artist_id") or "",
-                                    data.get("size") or 0, 0, now, "4.0.0"))
+                                    data.get("size") or 0, 0, now, core.VERSION))
             for table, key, fields in (
                 ("artists", "artist_key", "artist_name musicbrainz_artistid primary_path album_count navidrome_sort_name navidrome_roles navidrome_cover navidrome_artist_id"),
                 ("albums", "album_key", "artist_key album_name musicbrainz_albumid musicbrainz_releasegroupid release_year compilation path representative_file tag_signature track_count cover_found cover_path"),
