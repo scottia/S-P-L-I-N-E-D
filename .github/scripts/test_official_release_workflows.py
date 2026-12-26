@@ -115,6 +115,21 @@ class OfficialReleaseWorkflowTests(unittest.TestCase):
                 self.assertEqual(workflow.splitlines()[0], f"name: {name}")
                 self.assertIn("workflow_dispatch:", workflow)
 
+    def test_release_version_is_optional_and_uses_one_plan_for_all_targets(self) -> None:
+        for workflow in (self.all, self.windows, self.webgui):
+            dispatch = workflow.split("  workflow_dispatch:\n")[1].split("\npermissions:")[0]
+            dispatch = dispatch.split("  workflow_call:")[0]
+            self.assertIn("    inputs:\n      release_version:", dispatch)
+            self.assertIn('type: string\n        required: false\n        default: ""', dispatch)
+        for caller in (self.windows, self.webgui):
+            self.assertIn("      release_version: ${{ inputs.release_version }}", caller)
+        self.assertIn("workflow_call:\n    inputs:\n      release_version:", self.all)
+        self.assertIn("REQUESTED_RELEASE_VERSION: ${{ inputs.release_version }}", self.all)
+        self.assertEqual(self.all.count("inputs.release_version"), 1)
+        self.assertIn('--release-version "$rc_reference"', self.all)
+        self.assertIn('echo "release_version=$release_version"', self.all)
+        self.assertIn('candidate["release_version"] != os.environ["RELEASE_VERSION"]', self.all)
+
     def test_target_workflows_call_the_same_internal_release_graph(self) -> None:
         for workflow, target in ((self.windows, "WINDOWS"), (self.webgui, "WEBGUI")):
             self.assertIn("uses: ./.github/workflows/01-build-all-release.yml", workflow)
