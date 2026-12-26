@@ -346,40 +346,46 @@ class Database:
             "cleanup": cleanup,
         }
 
-    def upgrade_status(self, application_version: str) -> dict[str, object]:
+    def upgrade_status(self, application_version: str, *, navidrome_connected=False) -> dict[str, object]:
         """Report older records without changing their original version stamps."""
         earlier = earlier_major_patterns(application_version)
         with closing(self.connect()) as db:
-            catalog_row = db.raw.execute(
-                "SELECT "
-                "(SELECT count(*) FROM artists WHERE splined_version LIKE ANY(%s)) AS artists,"
-                "(SELECT count(*) FROM albums WHERE splined_version LIKE ANY(%s)) AS albums,"
-                "(SELECT count(*) FROM tracks WHERE splined_version LIKE ANY(%s)) AS tracks",
-                (earlier, earlier, earlier),
-            ).fetchone()
-            catalog_by_table = {
-                name: int(catalog_row[name]) for name in ("artists", "albums", "tracks")
-            }
-            catalog = sum(catalog_by_table.values())
-            audit = int(
-                db.raw.execute(
-                    "SELECT count(*) AS n FROM web_audit WHERE application_version LIKE ANY(%s)",
-                    (earlier,),
-                ).fetchone()["n"]
-            )
+            # 3.0.58 shipped the v4 Navidrome workspace. An unchanged import
+            # deliberately retains its original stamps. Only treat that handoff
+            # as compatible when the committed directory is the active catalog.
+            compatible = ""
+            if (navidrome_connected and application_version.startswith("4.")
+                    and db.raw.execute("SELECT to_regclass('public.navidrome_import') AS id").fetchone()["id"]
+                    and db.raw.execute(
+                        "SELECT 1 FROM public.navidrome_import i JOIN catalog_index_state c "
+                        "ON c.active_generation_id=i.fingerprint "
+                        "WHERE i.singleton AND c.singleton AND c.catalog_state='ready' AND i.fingerprint<>''"
+                    ).fetchone()):
+                compatible = "3.0.58"
+            counts = db.raw.execute(
+                " UNION ALL ".join(
+                    f"SELECT '{table}' AS source, count(*) AS total, "
+                    f"count(*) FILTER (WHERE {column} <> %s) AS actionable "
+                    f"FROM {table} WHERE {column} LIKE ANY(%s)"
+                    for table, column in (("artists", "splined_version"), ("albums", "splined_version"),
+                                          ("tracks", "splined_version"), ("web_audit", "application_version"))
+                ), (compatible, earlier) * 4,
+            ).fetchall()
+            catalog_by_table = {r["source"]: r["total"] for r in counts if r["source"] != "web_audit"}
+            audit = next(r for r in counts if r["source"] == "web_audit")
         recommendations = []
-        if catalog:
+        if any(r["actionable"] for r in counts if r["source"] != "web_audit"):
             recommendations.append(
                 "Run Full Refresh Library Index to revalidate earlier-major catalog records"
             )
-        if audit:
+        if audit["actionable"]:
             recommendations.append(
                 "Review diagnostic retention because earlier-major audit records remain"
             )
         return {
             "application_version": application_version,
-            "catalog_older_major_records": catalog,
+            "catalog_older_major_records": sum(catalog_by_table.values()),
             "catalog_older_major_by_table": catalog_by_table,
-            "audit_older_major_records": audit,
+            "audit_older_major_records": audit["total"],
             "recommendations": recommendations,
         }
