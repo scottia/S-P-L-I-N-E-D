@@ -215,7 +215,7 @@ const displayProfiles = (() => {
   const focusFields = [
     "artist", "artistMetadata", "album", "compAlbums", "compGroups", "compTrack",
     "fallbackTracks", "fallbackTrack", "fallbackPreviewOnly", "fallbackPreviewMode",
-    "compReportVisible", "compPreviewMode", "compPendingOnly", "compCollapsed",
+    "compReportVisible", "compPreviewMode", "compFilter", "compCollapsed",
     "fallbackReportExpanded", "fallbackHelpExpanded", "artistInfoExpanded",
     "overviewSongsAndGenresVisible", "editorMode", "workspace", "mediaSelected",
     "artistBatchDefaultId", "fallbackTrackSelection", "mediaExcludedStates", "artistLetter",
@@ -701,15 +701,17 @@ const displayProfiles = (() => {
     list.onclick = () => $("albumGrid").classList.toggle("list-view");
     place($("albumGrid").parentElement, "overviewRecent");
     place($("trackList"), "fallbackReport", "fallbackHelp");
-    for (const id of ["allTracks", "needsArt"]) {
+    for (const id of ["allTracks", "needsArt", "coverMatch"]) {
       $(id).onclick = () => {
-        state.compPendingOnly = id === "needsArt";
+        state.compFilter = id;
         renderCompWorkspace();
+        sync();
         $("fallbackReport").scrollTop = 0;
       };
     }
     $("trackSearch").oninput = () => {
       renderCompWorkspace();
+      if (state.compFilter === "coverMatch") sync();
       $("fallbackReport").scrollTop = 0;
     };
     $("showTracks").onclick = () => {
@@ -1045,7 +1047,10 @@ const displayProfiles = (() => {
     if (!mounted) return;
     const decision = activeArtworkDecision();
     const report = state.compReportVisible || state.editorMode === "fallback" && state.album;
-    const track = state.compReportVisible ? state.compTrack : state.fallbackTrack;
+    // Keep an unrelated preview out of Cover Match without discarding edits.
+    // An active decision always keeps its editor, even if the search changes.
+    const outsideMatches = report && state.compFilter === "coverMatch" && $("trackSteps").hidden && !decision;
+    const track = outsideMatches ? null : state.compReportVisible ? state.compTrack : state.fallbackTrack;
     const active = report ? "report" : artistArtworkActive() ? "art" :
       state.editorMode === "album" && state.album ? "album" : "artist";
     const changed = task !== active;
@@ -1327,7 +1332,7 @@ const displayProfiles = (() => {
       state.fallbackTrack = null;
       state.fallbackPreviewMode = false;
     }
-    if (complete) state.compPendingOnly = false;
+    if (complete && state.compFilter === "needsArt") state.compFilter = "allTracks";
     state.compUpload = null;
     state.upscalePreview = null;
     renderHero(); renderPanes(); renderReview();

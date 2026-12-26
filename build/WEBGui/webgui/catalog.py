@@ -7,6 +7,7 @@ from collections import Counter, OrderedDict
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import lru_cache
 import hashlib
 import hmac
 from hashlib import sha256
@@ -18,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+from stat import S_ISREG
 import tempfile
 import time
 import psycopg
@@ -429,6 +431,21 @@ def inside(path: Path, root: Path) -> bool:
         return False
 
 
+
+
+def _comp_cover_files(folder, directory_stamp):
+    # One directory scan per album, even when checking hundreds of tracks.
+    return tuple(p for p in folder.iterdir() if p.stem.casefold() == "cover"
+                 and p.suffix.casefold() in IMAGE_EXTENSIONS)
+
+
+def _comp_cover_digest(path, stamp):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+_cached_comp_cover_files = lru_cache(maxsize=128)(_comp_cover_files)
+_cached_comp_cover_digest = lru_cache(maxsize=256)(_comp_cover_digest)
 
 
 def animated_canonical_cover(folder: Path) -> bool:
@@ -5076,6 +5093,27 @@ class Catalog:
             })
         return list(groups.values())
 
+    def comp_cover_digests(self, folder: Path, *, fresh=False) -> set[str]:
+        """Only physical album covers count. Never compare resized display thumbnails."""
+        digests = set()
+        try:
+            directory = folder.stat()
+            files = _comp_cover_files if fresh else _cached_comp_cover_files
+            digest = _comp_cover_digest if fresh else _cached_comp_cover_digest
+            paths = files(folder, (directory.st_ino, directory.st_mtime_ns))
+        except OSError:
+            return digests
+        for path in paths:
+            try:
+                stat = path.lstat()
+                if not S_ISREG(stat.st_mode):
+                    continue
+                stamp = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+                digests.add(digest(path, stamp))
+            except OSError:
+                continue
+        return digests
+
     def comp_track_status(
         self, album_id: str, track_key: str, *, expected_artwork_sha256: str = "",
     ) -> dict[str, object]:
@@ -5098,8 +5136,8 @@ class Catalog:
             if not inside(folder, self.music) or not inside(path, folder) or not path.is_file():
                 raise ValueError("COMP track is outside the configured music library")
             recorded = db.execute(
-                "SELECT artwork_sha256 FROM compilation_track_artwork WHERE track_path=? "
-                "AND outcome IN ('embedded-replaced','embedded-existing')", (str(path),),
+                "SELECT artwork_sha256,outcome,source_locator FROM compilation_track_artwork "
+                "WHERE track_path=?", (str(path),),
             ).fetchone()
 
         artwork = embedded_track_artwork_bytes(path, strict=True)
@@ -5114,11 +5152,15 @@ class Catalog:
                 pass
         side = self.comp_thumbnail_side
         preferred = width == height == side
-        if not recorded:
+        if not recorded or recorded["outcome"] not in ("embedded-replaced", "embedded-existing"):
+            reset = bool(recorded and recorded["outcome"] == "embedded-unresolved"
+                         and recorded["source_locator"] == "comp-cover-reset"
+                         and digest and recorded["artwork_sha256"] == digest)
             return {"status": states["pending_artwork"], "completed": False, "repairable": False,
                     "artwork_present": bool(width and height), "width": width, "height": height,
                     "thumbnail": _comp_row_thumbnail(artwork) if width and height else None,
-                    "save_existing_sha256": digest if preferred else "", "side": side}
+                    "cover_match_sha256": "", "reapply_matching": reset,
+                    "save_existing_sha256": digest if preferred and not reset else "", "side": side}
 
         # A repair verifies the newly written bytes before updating the saved
         # digest. Ordinary report reads must match the existing verified cover.
@@ -5131,6 +5173,8 @@ class Catalog:
                 "status": states[condition], "width": width, "height": height, "side": self.comp_thumbnail_side,
             }, album_id)
         return {"status": states[condition], "completed": True,
+                "cover_match_sha256": digest if preferred and matches and digest in self.comp_cover_digests(folder) else "",
+                "reapply_matching": False,
                 "repairable": bool(matches and width and height and not preferred),
                 "width": width, "height": height, "side": side,
                 "artwork_present": bool(width and height), "save_existing_sha256": "",

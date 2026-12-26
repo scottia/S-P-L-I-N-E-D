@@ -39,6 +39,8 @@ from splined_artist_separator import parse as parse_artist_separator, warning as
 
 from webgui.catalog import (
     Catalog,
+    WEB_COMP_CLASSIFICATION,
+    _comp_row_thumbnail,
     WEB_ALBUM_MISMATCH,
     AUDIO_EXTENSIONS,
     inside,
@@ -3274,7 +3276,12 @@ class Services:
                     "splined_version=excluded.splined_version"
                 )
                 if existing_only:
-                    conflict += " WHERE compilation_track_artwork.outcome='embedded-unresolved'"
+                    # A stale Save COMP request must not undo an explicit cover reset.
+                    conflict += (
+                        " WHERE compilation_track_artwork.outcome='embedded-unresolved' AND ("
+                        "compilation_track_artwork.source_locator<>'comp-cover-reset' OR "
+                        "compilation_track_artwork.artwork_sha256<>excluded.artwork_sha256)"
+                    )
                 if existing_only and not db.execute(
                     "SELECT 1 FROM tracks JOIN albums USING (album_key) "
                     "WHERE tracks.album_key=? AND tracks.track_key=? AND tracks.path=? AND albums.path=? "
@@ -3314,39 +3321,43 @@ class Services:
                     "DELETE FROM compilation_track_artwork WHERE track_path=?",
                     (track_path,),
                 )
-            total = int(
-                db.execute(
-                    "SELECT count(DISTINCT path) FROM tracks WHERE album_key=?",
-                    (row["album_key"],),
-                ).fetchone()[0]
-            )
-            completed = int(
-                db.execute(
-                    "SELECT count(DISTINCT tracks.path) FROM tracks JOIN compilation_track_artwork "
-                    "ON lower(compilation_track_artwork.track_path)=lower(tracks.path) "
-                    "WHERE tracks.album_key=? AND compilation_track_artwork.outcome "
-                    "IN ('embedded-replaced','embedded-existing')",
-                    (row["album_key"],),
-                ).fetchone()[0]
-            )
-            db.execute(
-                "INSERT INTO compilation_album_progress"
-                "(album_path,total_tracks,completed_tracks,status,updated_at,splined_version) "
-                "VALUES(?,?,?,?,?,?) ON CONFLICT(album_path) DO UPDATE SET "
-                "total_tracks=excluded.total_tracks,completed_tracks=excluded.completed_tracks,"
-                "status=excluded.status,updated_at=excluded.updated_at,"
-                "splined_version=excluded.splined_version",
-                (
-                    str(row["path"]),
-                    total,
-                    completed,
-                    "complete" if total and completed >= total else "incomplete",
-                    now,
-                    core.VERSION,
-                ),
-            )
+            self._update_comp_progress(db, row, now)
         self.catalog.invalidate_artist_projection()
         return recorded
+
+    @staticmethod
+    def _update_comp_progress(db, row, now):
+        total = int(
+            db.execute(
+                "SELECT count(DISTINCT path) FROM tracks WHERE album_key=?",
+                (row["album_key"],),
+            ).fetchone()[0]
+        )
+        completed = int(
+            db.execute(
+                "SELECT count(DISTINCT tracks.path) FROM tracks JOIN compilation_track_artwork "
+                "ON lower(compilation_track_artwork.track_path)=lower(tracks.path) "
+                "WHERE tracks.album_key=? AND compilation_track_artwork.outcome "
+                "IN ('embedded-replaced','embedded-existing')",
+                (row["album_key"],),
+            ).fetchone()[0]
+        )
+        db.execute(
+            "INSERT INTO compilation_album_progress"
+            "(album_path,total_tracks,completed_tracks,status,updated_at,splined_version) "
+            "VALUES(?,?,?,?,?,?) ON CONFLICT(album_path) DO UPDATE SET "
+            "total_tracks=excluded.total_tracks,completed_tracks=excluded.completed_tracks,"
+            "status=excluded.status,updated_at=excluded.updated_at,"
+            "splined_version=excluded.splined_version",
+            (
+                str(row["path"]),
+                total,
+                completed,
+                "complete" if total and completed >= total else "incomplete",
+                now,
+                core.VERSION,
+            ),
+        )
 
     def _comp_identity_verifier(self):
         """Verify each destination recording independently, using local evidence first."""
@@ -3394,10 +3405,7 @@ class Services:
 
         return verified_identity
 
-    @serialized
-    def save_existing_comp_artwork(self, artist_id, tracks):
-        """Record verified existing front covers for an explicit COMP report selection."""
-        results = []
+    def _comp_artwork_selection(self, artist_id, tracks):
         groups = {}
         for target in tracks:
             groups.setdefault(target["album_id"], []).append(target)
@@ -3417,10 +3425,18 @@ class Services:
                 raise ValueError("Choose a COMP album from the report")
             indexed = {record["track_key"]: record for record in self.indexed_tracks(album_id, wanted)}
             selected.append((album, targets, indexed))
+        return selected
+
+    @serialized
+    def save_existing_comp_artwork(self, artist_id, tracks):
+        """Record verified existing front covers for an explicit COMP report selection."""
+        results = []
+        selected = self._comp_artwork_selection(artist_id, tracks)
         verified_identity = self._comp_identity_verifier()
         operator_override = self.runtime.cfg.get("output", {}).get("skip_save_comp_identity_verification") is True
 
         for album, targets, indexed in selected:
+            covers = self.catalog.comp_cover_digests(Path(album["path"]))
             for target in targets:
                 key = target["track_key"]
                 record = indexed.get(key)
@@ -3428,13 +3444,89 @@ class Services:
                     reason = self._save_existing_comp_track(album, record, target["sha256"], verified_identity, operator_override)
                 except (OSError, ValueError):
                     reason = "Unable to verify the embedded artwork"
-                results.append({"album_id": album["album_key"], "track_key": key, "saved": not reason, "reason": reason})
+                results.append({"album_id": album["album_key"], "track_key": key, "saved": not reason, "reason": reason,
+                                "cover_match_sha256": target["sha256"] if not reason and target["sha256"] in covers else ""})
         self.audit("save-existing-comp-artwork", artist_id or "COMP report", {
             "saved": sum(result["saved"] for result in results),
             "skipped": sum(not result["saved"] for result in results),
             "reasons": [result["reason"] for result in results if not result["saved"]],
         })
         return results
+
+    def reset_cover_matches(self, artist_id, tracks):
+        """Reopen only verified COMP rows. Never write tags, audio or album covers."""
+        self.runtime.require_write()
+        selected = self._comp_artwork_selection(artist_id, tracks)
+        directory = self.catalog.navidrome_directory
+        side = self.catalog.comp_thumbnail_side
+        thumbnails = {}
+        stamps = {}
+        stale = "The tracks or album cover changed. Reopen the COMP report and check Cover Match again."
+        # Do the slow media reads before taking database locks. Check the bytes
+        # again even if the browser just displayed a green thumbnail.
+        for album, targets, indexed in selected:
+            folder = Path(album["path"])
+            covers = self.catalog.comp_cover_digests(folder, fresh=True)
+            for target in targets:
+                key, digest = target["track_key"], target["sha256"]
+                if key not in indexed or digest not in covers:
+                    raise ValueError(stale)
+                path = Path(indexed[key]["path"])
+                if (not inside(path, folder) or path in stamps or not path.is_file()
+                        or (directory and not directory.contains_track(album["album_key"], key, str(path)))):
+                    raise ValueError(stale)
+                stamps[path] = path.stat()
+                body = embedded_track_artwork_bytes(path, strict=True)
+                if not body or hashlib.sha256(body).hexdigest() != digest:
+                    raise ValueError(stale)
+                if digest not in thumbnails:
+                    with Image.open(BytesIO(body)) as image:
+                        if image.size != (side, side):
+                            raise ValueError(stale)
+                        image.verify()
+                    thumbnails[digest] = _comp_row_thumbnail(body)
+        for path, before in stamps.items():
+            after = path.stat()
+            if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
+                raise ValueError(stale)
+        now = tags.utc_now()
+        with closing(self.runtime.database.connect()) as db, db:
+            for album, targets, indexed in selected:
+                db.execute("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", ("comp:" + album["album_key"],))
+                if db.execute(
+                    "SELECT 1 FROM web_jobs WHERE kind IN ('comp','embed-album') AND payload->>'album_id'=? "
+                    "AND state NOT IN ('done','failed','cancelled') LIMIT 1", (album["album_key"],),
+                ).fetchone():
+                    raise ValueError("Finish queued work for this album before resetting cover matches")
+                covers = self.catalog.comp_cover_digests(Path(album["path"]), fresh=True)
+                if any(t["sha256"] not in covers for t in targets):
+                    raise ValueError(stale)
+                # Bind each digest to its own indexed key and path. A single
+                # stale/non-green ledger entry rolls the entire selection back.
+                keys = [t["track_key"] for t in targets]
+                changed = db.execute(
+                    "UPDATE compilation_track_artwork AS art SET outcome='embedded-unresolved',"
+                    "source_locator='comp-cover-reset' "
+                    "FROM unnest(?::text[],?::text[],?::text[]) AS wanted(key,path,digest) "
+                    "JOIN tracks t ON t.track_key=wanted.key AND t.path=wanted.path "
+                    "JOIN albums a ON a.album_key=t.album_key "
+                    "WHERE a.album_key=? AND a.path=? AND art.track_path=t.path AND art.artwork_sha256=wanted.digest "
+                    "AND art.outcome IN ('embedded-existing','embedded-replaced')",
+                    (keys, [str(indexed[k]["path"]) for k in keys], [t["sha256"] for t in targets],
+                     album["album_key"], str(album["path"])),
+                )
+                if changed.rowcount != len(targets):
+                    raise ValueError(stale)
+                db.execute(
+                    "DELETE FROM cache_entries WHERE album_key=? AND cache_type=? AND cache_key=ANY(?)",
+                    (album["album_key"], WEB_COMP_CLASSIFICATION, [WEB_COMP_CLASSIFICATION + ":" + k for k in keys]),
+                )
+                self._update_comp_progress(db, album, now)
+        self.catalog.invalidate_artist_projection()
+        self.audit("reset-comp-cover-matches", artist_id or "COMP report", {
+            "albums": len(selected), "reopened": len(tracks),
+        })
+        return {"reopened": len(tracks), "thumbnails": thumbnails}
 
     def _save_existing_comp_track(self, album, record, expected_sha256, verified_identity, operator_override):
         if record is None:
@@ -3545,6 +3637,8 @@ class Services:
             "bytes": len(body),
             "image": self.catalog.image(verified_body),
             "artwork_sha256": artwork_sha256,
+            "cover_match_sha256": artwork_sha256 if completed and artwork_sha256 in self.catalog.comp_cover_digests(
+                Path(row["path"])) else "",
             "upscaled": bool(rendered.get("upscaled")),
             "outcome": outcome,
         }
@@ -4080,6 +4174,17 @@ class Services:
                               "message": f"Verified {len(written)} of {len(keys)} · {source['album_name']}"})
         return written
 
+    @contextmanager
+    def _comp_review_workspace(self, row):
+        # The review runner reports progress for the requested subset. Even
+        # after Skip or Stop, the saved album totals must cover every track.
+        try:
+            with _temporary_workspace(self.runtime, "comp-work") as cache:
+                yield cache
+        finally:
+            with closing(self.runtime.database.connect()) as db, db:
+                self._update_comp_progress(db, row, tags.utc_now())
+
     def _run_comp_with_pinned_policy(self, payload, adapter):
         self.runtime.require_write()
         r = self.runtime
@@ -4211,7 +4316,7 @@ class Services:
             discovery_state = {}
             self._compilation_discovery_state = discovery_state
         summary = core.Summary()
-        with _temporary_workspace(r, "comp-work") as cache:
+        with self._comp_review_workspace(row) as cache:
             scan.run_manual_compilation_album(
                 core.AlbumDir(Path(row["path"]), selected_files),
                 tracks,
