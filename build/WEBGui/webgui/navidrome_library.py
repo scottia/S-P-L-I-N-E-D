@@ -41,10 +41,12 @@ class Directory:
         self.identities = {k: library.mbid(v.get("musicBrainzId") or "") or k
                            for k, v in self.artists.items()}
         self.albums = {}
+        self.track_locations = {}
         self.comp = set()
         self.primary = set()
         pending = defaultdict(set)
         for t in tracks:
+            self.track_locations[t.source_track] = (t.album_key, t.path)
             data = json.loads(t.participants)
             roles = data["roles"]
             primary = data.get("artist_id")
@@ -101,6 +103,11 @@ class Directory:
                       primary_path=str(path.parent.parent) if path else "", album_count=len(owned))
         aliases = [{**artist, "art004_album_key": k} for k in sorted(owned)] or [artist]
         return artist, aliases
+
+    def contains_track(self, album_id, key, path):
+        """An older artwork refresh could add a second, path-keyed workspace row."""
+        location = self.track_locations.get(key)
+        return bool(location and location[0] == album_id and str(self.music / location[1]) == path)
 
     def appearance(self, artist_id):
         paths = self.appearances.get(artist_id, {})

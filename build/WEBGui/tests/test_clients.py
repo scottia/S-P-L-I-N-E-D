@@ -934,6 +934,94 @@ class Postgres(unittest.TestCase):
         self.assertEqual(catalog.artist_query("B")["search_name"], "My query")
         self.assertEqual(catalog.artist_query("B")["biography"], "New biography")
 
+    def test_navidrome_comp_save_after_embedding_and_legacy_duplicate_rows(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root/"v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        rows = navidrome_api(self, store, artists=[
+            dict(id="A", name="10cc", roles=["artist"]),
+            dict(id="Owner", name="Various Artists", roles=["albumartist"]),
+            dict(id="Guest", name="Guest", roles=["artist"]),
+        ])
+        source, comp = rows
+        rows.clear()
+        audio = (music / comp["path"]).read_bytes()
+        titles = ["Dreadlock Holiday", "Wallstreet Shuffle", "Donna",
+                  "The Things We Do for Love", "I'm Not in Love"]
+        for i, title in enumerate(titles):
+            album = ["Jaar", "Jaar", "Jaar", "Billboard1977", "Billboard1975"][i]
+            for template, key, folder in ((source, "Record", "Record"), (comp, album, f"Compilations/{album}")):
+                rel = f"{folder}/{i}.mp3"
+                path = music / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(audio)
+                tags = ID3(path)
+                tags.setall("TIT2", [TIT2(encoding=3, text=title)])
+                tags.setall("TPE1", [TPE1(encoding=3, text="10cc")])
+                tags.save(path)
+                rows.append(dict(template, id=f"{key}-{i}", albumId=key, album=key,
+                                 artist="10cc", title=title, path=rel, mbzArtistId=ARTIST))
+
+        with TestClient(create_app(store, token=TOKEN, start_worker=False)) as client:
+            enroll(client)
+            client.headers["X-Splined"] = "review"
+            self.assertEqual(client.post("/refresh").json(), {"tracks": 10})
+            service = client.app.state.context.require()
+            catalog = service.catalog
+            image = BytesIO()
+            Image.new("RGB", (catalog.comp_thumbnail_side,) * 2, "green").save(image, "PNG")
+            digest = hashlib.sha256(image.getvalue()).hexdigest()
+            targets, originals = [], {}
+            for row in rows[1::2]:
+                album, key = "nd:house:1:" + row["albumId"], row["id"]
+                path = music / row["path"]
+                tags = ID3(path)
+                tags.setall("APIC", [APIC(mime="image/png", type=3, data=image.getvalue())])
+                tags.save(path)
+                originals[path] = path.read_bytes()
+                refreshed = service.hydrate_selected_tracks(album, [key])
+                self.assertEqual([t["track_key"] for t in refreshed], [key])
+                self.assertEqual(refreshed[0]["file_size"], path.stat().st_size)
+                targets.append(dict(album_id=album, track_key=key, sha256=digest))
+
+            def save(items):
+                return client.post("/api/fallback/save-existing-artwork", json={"artist_id":"A","tracks":items})
+
+            with patch("webgui.services.compilation.lookup_recording_artist_ids",
+                       side_effect=AssertionError("unexpected MusicBrainz lookup")):
+                first = save(targets[:3])
+                self.assertEqual(first.status_code, 200, first.text)
+                self.assertEqual([item["saved"] for item in first.json()], [True] * 3)
+                with catalog.connect() as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM tracks").fetchone()[0], 10)
+                    # Previously released builds inserted path keys alongside the imported IDs.
+                    for target in targets[3:]:
+                        item = db.execute("SELECT * FROM tracks WHERE track_key=?", (target["track_key"],)).fetchone()
+                        service._upsert(db, "tracks", dict(item, track_key=item["path"]), "track_key")
+                groups = service.comp_report("A")
+                tracks = [t for group in groups for t in group["tracks"]]
+                self.assertCountEqual([t["key"] for t in tracks], [t["track_key"] for t in targets])
+                self.assertEqual(sum(t["completed"] for t in tracks), 3)
+                for target in targets[3:]:
+                    album = target["album_id"]
+                    self.assertEqual([t["key"] for t in catalog.fallback_tracks(album)], [target["track_key"]])
+                    hydrated = service.hydrate_tracks(album, refresh_embedding_stats=False)
+                    self.assertEqual([t["track_key"] for t in hydrated], [target["track_key"]])
+                    self.assertEqual(catalog.comp_track_status(album, target["track_key"])["save_existing_sha256"], digest)
+                    self.assertEqual(save([dict(target, track_key=hydrated[0]["path"])]).status_code, 400)
+                self.assertEqual(save([dict(targets[3], track_key="Record-3")]).status_code, 400)
+                saved = save(targets[3:])
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertEqual([item["saved"] for item in saved.json()], [True, True])
+            with patch("webgui.catalog.embedded_track_artwork_bytes", side_effect=AssertionError("album-wide scan")):
+                self.assertTrue(catalog.album(targets[0]["album_id"])["fallback"])
+                self.assertTrue(client.app.state.context.navidrome_imports.restore())
+            self.assertEqual(sum(t["completed"] for g in service.comp_report("A") for t in g["tracks"]), 5)
+            for path, original in originals.items():
+                self.assertEqual(path.read_bytes(), original)
+
     def test_navidrome_save_without_musicbrainz_tags(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         music = root / "music"
@@ -1409,6 +1497,28 @@ class Postgres(unittest.TestCase):
                                      {"artists": 3, "albums": 2, "tracks": 2})
                     self.assertGreater(status["audit_older_major_records"], 0)
                     self.assertEqual(len(status["recommendations"]), 2)
+
+        # Only a live v4 directory matching this exact handoff is compatible.
+        with patch.object(core, "VERSION", "4.0.0"):
+            for launch in range(2):
+                with TestClient(create_app(store, token=TOKEN, start_worker=False)) as client:
+                    status = client.get("/api/status").json()["database_migration"]
+                    self.assertEqual(status["catalog_older_major_records"], 7)
+                    self.assertGreater(status["audit_older_major_records"], 0)
+                    self.assertEqual(status["recommendations"], [])
+            with database.connect(store) as db:
+                fingerprint = db.execute("SELECT fingerprint FROM public.navidrome_import").fetchone()["fingerprint"]
+                db.execute("UPDATE public.navidrome_import SET fingerprint='not-active'")
+            with TestClient(create_app(store, token=TOKEN, start_worker=False)) as client:
+                status = client.get("/api/status").json()["database_migration"]
+                self.assertEqual(len(status["recommendations"]), 2)
+            with database.connect(store) as db:
+                db.execute("UPDATE public.navidrome_import SET fingerprint=%s", (fingerprint,))
+                db.execute("UPDATE splined_workspace.tracks SET splined_version='3.0.57'")
+                db.execute("UPDATE splined_workspace.web_audit SET application_version='3.0.57'")
+            with TestClient(create_app(store, token=TOKEN, start_worker=False)) as client:
+                status = client.get("/api/status").json()["database_migration"]
+                self.assertEqual(len(status["recommendations"]), 2)
 
     def test_connected_directory(self):
         tmp = tempfile.TemporaryDirectory()

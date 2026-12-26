@@ -896,7 +896,10 @@ class Catalog:
             parameters,
         )
         result = {}
+        directory = self.navidrome_directory
         for row in rows:
+            if directory and not directory.contains_track(row["album_key"], row["track_key"], row["path"]):
+                continue
             evidence = self._matching_file_evidence(row["payload_json"], row["file_size"], row["file_mtime_ns"])
             if (evidence and evidence.get("path") == row["path"]
                     and evidence.get("artwork_sha256", row["artwork_sha256"]) == row["artwork_sha256"]
@@ -4623,8 +4626,12 @@ class Catalog:
             if row is not None:
                 row = self._restore_album_classifications(db, [row])[0]
             track_rows = db.execute(
-                "SELECT title,path FROM tracks WHERE album_key=? ORDER BY path COLLATE NOCASE", (album_id,),
+                "SELECT track_key,title,path FROM tracks WHERE album_key=? ORDER BY path COLLATE NOCASE", (album_id,),
             ).fetchall()
+            if directory := self.navidrome_directory:
+                track_rows = [item for item in track_rows if directory.contains_track(
+                    album_id, item["track_key"], item["path"]
+                )]
             track_titles = [item["title"] for item in track_rows[:12]]
         if row is None:
             raise KeyError("Album not found")
@@ -4646,7 +4653,9 @@ class Catalog:
         static_cover = (
             cover if cover is not None and cover.suffix.casefold() != ".webp" else None
         )
-        embedded_paths = [
+        # COMP validates its tracks individually. Opening a large Fallback
+        # report must not first decode every embedded cover for Save Album.
+        embedded_paths = [] if fallback else [
             Path(item["path"])
             for item in track_rows
             if inside(Path(item["path"]), folder)
@@ -4726,6 +4735,7 @@ class Catalog:
                     "SELECT track_path FROM compilation_track_artwork WHERE outcome IN ('embedded-replaced','embedded-existing')",
                 )}
             saved = self._saved_comp_classifications(db, [album_id])
+        directory = self.navidrome_directory
         tracks = [
             {
                 "key": row["track_key"], "path": row["path"],
@@ -4743,9 +4753,11 @@ class Catalog:
                     self.fallback_thumbnail_url(album_id, row["track_key"]),
                 ),
             }
-            for row in rows if inside(Path(row["path"]), folder)
+            for row in rows
+            if (not directory or directory.contains_track(album_id, row["track_key"], row["path"]))
+            and inside(Path(row["path"]), folder)
         ]
-        if not tracks:
+        if not tracks and not self.navidrome_connected:
             # Windows fills an older uncached fallback from this folder only.
             tracks = [
                 {
@@ -4978,6 +4990,8 @@ class Catalog:
         for row in rows:
             if membership is not None:
                 if (str(row["album_key"]), str(row["track_path"])) not in membership:
+                    continue
+                if not directory.contains_track(row["album_key"], row["track_key"], row["track_path"]):
                     continue
             else:
                 if not self.is_fallback_album(row):

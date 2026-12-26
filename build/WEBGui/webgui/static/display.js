@@ -894,8 +894,8 @@ const displayProfiles = (() => {
     setText($("backLabel"), queueOpen || home ? "Back" : task === "artist" || prior?.libraryOpen ? "Library" :
       phone() ? "Artist" : who || "Back");
     const count = artist?.albums?.length || 0;
-    setText($("artistSummary"), [count + (count === 1 ? " album" : " albums"),
-      (artist?.genres || state.artistMetadata?.genres || []).slice(0,2).join?.(" · ")].filter(Boolean).join(" · "));
+    setText($("artistSummary"), artist ? [count + (count === 1 ? " album" : " albums"),
+      (artist.genres || state.artistMetadata?.genres || []).slice(0,2).join?.(" · ")].filter(Boolean).join(" · ") : "");
 
     const report = task === "report";
     const name = report ? track ? compTrackTitle(track) : "" : task === "art" ? who : album?.name || "";
@@ -1107,7 +1107,9 @@ const displayProfiles = (() => {
     $("searchButton").classList.toggle("searching-art", task === "art" && !!state.artistArtSearch || findingAlbumArt());
     if (task !== "artist" && $("candidateActions").firstElementChild !== $("searchButton"))
       $("candidateActions").prepend($("searchButton"));
-    $("artistActions").hidden = !state.artist;
+    // The adaptive layout moves the portrait outside the original hero.
+    $("overviewScene").hidden = !state.artist || state.editorMode === "fallback";
+    $("artistActions").hidden = !state.artist || state.editorMode === "fallback";
     // Bulk staging belongs to the Artist. The queue only manages existing jobs.
     place(task === "album" && state.libraryMode === "albums" ? $("candidateActions") :
       $("artistFacts"), "embedAllAlbums");

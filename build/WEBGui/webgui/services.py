@@ -2008,6 +2008,42 @@ class Services:
     def _catalog_publication_checkpoint(self, _phase):
         """Failure-injection seam for atomic publication recovery tests."""
 
+    def _refresh_imported_files(self, album, indexed):
+        """After an artwork write only the file stamps belong to the local scan.
+
+        A tag scan keys tracks by filename. Upserting that result would give the
+        same song two identities and lose its imported credits on the next read.
+        """
+        directory = self.catalog.navidrome_directory
+        if directory is None:
+            raise ValueError("Wait for the Navidrome library to load")
+        folder = Path(album["path"])
+        if not inside(folder, self.runtime.music):
+            raise ValueError("Album is outside the configured music library")
+        refreshed = []
+        now = tags.utc_now()
+        for item in indexed:
+            if not directory.contains_track(album["album_key"], item["track_key"], item["path"]):
+                continue
+            path = Path(item["path"])
+            if not inside(path, folder) or path.is_symlink():
+                raise ValueError("Track is outside its indexed album")
+            stat = path.stat()
+            refreshed.append(dict(item, file_size=stat.st_size, file_mtime_ns=stat.st_mtime_ns,
+                                  updated_at=now))
+        with closing(self.runtime.database.connect()) as db, db:
+            for item in refreshed:
+                updated = db.execute(
+                    "UPDATE tracks SET file_size=?,file_mtime_ns=?,updated_at=? "
+                    "WHERE album_key=? AND track_key=? AND path=?",
+                    (item["file_size"], item["file_mtime_ns"], item["updated_at"],
+                     album["album_key"], item["track_key"], item["path"]),
+                )
+                if updated.rowcount != 1:
+                    raise ValueError("Navidrome track changed. Reopen the report")
+        self.catalog.invalidate_artist_projection()
+        return refreshed
+
     def hydrate_tracks(
         self,
         album_id,
@@ -2016,6 +2052,13 @@ class Services:
         force_tag_read=False,
     ):
         row = self.album_row(album_id)
+        if self.catalog.navidrome_connected:
+            with closing(self.runtime.database.connect()) as db:
+                indexed = db.execute("SELECT * FROM tracks WHERE album_key=?", (album_id,)).fetchall()
+            records = self._refresh_imported_files(row, indexed)
+            if refresh_embedding_stats:
+                self.refresh_embedding_stats(row)
+            return records
         files = self.album_files(row)
         with closing(self.runtime.database.connect()) as db:
             old = {
@@ -2083,6 +2126,8 @@ class Services:
         indexed = self.indexed_tracks(album_id, track_keys)
         if len(indexed) != len(track_keys):
             raise ValueError("Choose indexed COMP tracks")
+        if self.catalog.navidrome_connected:
+            return self._refresh_imported_files(row, indexed)
         files = [Path(item["path"]) for item in indexed]
         old = {str(item["path"]): item for item in indexed}
         records, _, _ = tags.inspect_album_tracks(
@@ -2103,13 +2148,15 @@ class Services:
     def reconcile_navidrome_artwork(self, cancelled):
         """Recover missing COMP evidence and stale negative album checks during import, never on artist clicks."""
         catalog = self.catalog
+        directory = catalog.navidrome_directory
         with closing(catalog.connect()) as db:
             saved = catalog._saved_comp_classifications(db)
             missing = [
                 (row["album_key"], row["track_key"]) for row in db.execute(
-                    "SELECT t.album_key,t.track_key FROM tracks t JOIN compilation_track_artwork a "
+                    "SELECT t.album_key,t.track_key,t.path FROM tracks t JOIN compilation_track_artwork a "
                     "ON a.track_path=t.path WHERE a.outcome IN ('embedded-existing','embedded-replaced')"
                 ) if row["track_key"] not in saved
+                and (not directory or directory.contains_track(row["album_key"], row["track_key"], row["path"]))
             ]
             mismatches = db.execute(
                 "SELECT a.*, array_agg(t.path ORDER BY t.path) AS indexed_paths, "
@@ -2239,11 +2286,13 @@ class Services:
         with closing(self.runtime.database.connect()) as db, db:
             tracks = list(
                 db.execute(
-                    "SELECT path,file_size,file_mtime_ns FROM tracks "
+                    "SELECT track_key,path,file_size,file_mtime_ns FROM tracks "
                     "WHERE album_key=? ORDER BY path COLLATE NOCASE",
                     (album_id,),
                 )
             )
+            if directory := self.catalog.navidrome_directory:
+                tracks = [t for t in tracks if directory.contains_track(album_id, t["track_key"], t["path"])]
             if not tracks:
                 return
             paths = [Path(item["path"]) for item in tracks]
@@ -3267,13 +3316,13 @@ class Services:
                 )
             total = int(
                 db.execute(
-                    "SELECT count(*) FROM tracks WHERE album_key=?",
+                    "SELECT count(DISTINCT path) FROM tracks WHERE album_key=?",
                     (row["album_key"],),
                 ).fetchone()[0]
             )
             completed = int(
                 db.execute(
-                    "SELECT count(*) FROM tracks JOIN compilation_track_artwork "
+                    "SELECT count(DISTINCT tracks.path) FROM tracks JOIN compilation_track_artwork "
                     "ON lower(compilation_track_artwork.track_path)=lower(tracks.path) "
                     "WHERE tracks.album_key=? AND compilation_track_artwork.outcome "
                     "IN ('embedded-replaced','embedded-existing')",
