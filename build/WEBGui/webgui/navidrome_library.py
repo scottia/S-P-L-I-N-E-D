@@ -83,6 +83,7 @@ class Directory:
                         t.path, self.albums[t.album_key][0], {self.identities[c] for c in t.credits})):
                     self.comp_by_album[t.album_key].update(keys)
         self.updated = ""
+        self.restoring_artwork = False
 
     def _song_identity(self, track):
         return library.song_title(track.title), frozenset(self.identities[c] for c in track.credits)
@@ -132,7 +133,7 @@ class Directory:
             result.append(dict(id=key, identity=key, identity_aliases=[], name=name,
                                albums=len(self.owned.get(key, set())),
                                roles=artist["roles"], status="unprocessed",
-                               portrait=catalog.artist_thumbnail_url(key), projection_pending=False))
+                               portrait=catalog.artist_thumbnail_url(key), projection_pending=self.restoring_artwork))
         return sorted(result, key=lambda row: (row["name"].casefold(), row["id"])), len(self.primary)
 
     def song_matches(self, connection, track, *, review=False):
@@ -400,8 +401,25 @@ class Imports:
         catalog.appearance_cache.clear()
         catalog.metadata_cache.clear()
         catalog.portrait_cache.clear()
+        # The browser can show the directory immediately and retry its
+        # existing artist-list request while old evidence is being repaired.
+        directory.restoring_artwork = True
         catalog.navidrome_directory = directory
         self.message = f"Navidrome · {count} tracks · {directory.updated}"
+
+    def _restore_artwork(self, directory):
+        # Manual refresh can already hold the processing lock. Release the
+        # import lock before taking it here on the background worker.
+        try:
+            service = self.context.require()
+            if service.catalog.navidrome_directory is directory:
+                service.reconcile_navidrome_artwork(
+                    lambda: self.stop.is_set() or service.catalog.navidrome_directory is not directory
+                )
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Artwork verification deferred (%s)", type(exc).__name__)
+        finally:
+            directory.restoring_artwork = False
 
     def restore(self):
         with self.lock:
@@ -414,8 +432,9 @@ class Imports:
                 previous = saved_directory(db, cfg)
             if previous:
                 self._install(catalog, *previous)
-                return True
-            return False
+        if previous:
+            self._restore_artwork(previous[0])
+        return bool(previous)
 
     def schedule(self, minutes=None):
         if not self.context.navidrome_connected:
@@ -478,7 +497,9 @@ class Imports:
                     database.refresh(db, tracks)
             if directory:
                 self._install(catalog, directory, len(tracks))
-            return len(tracks)
+        if directory:
+            self._restore_artwork(directory)
+        return len(tracks)
 
     def run(self):
         try:

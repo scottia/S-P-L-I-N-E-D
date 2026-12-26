@@ -411,7 +411,7 @@ class Postgres(unittest.TestCase):
         first = music / "Record/track.mp3"
         (first.parent / "second.mp3").write_bytes(first.read_bytes())
         rows.append(dict(rows[0], id="Record2", path="Record/second.mp3"))
-        for key in ("Lower", "Wrong", "Webp", "Broken", "Missing"):
+        for key in ("Lower", "Wrong", "Webp", "Broken", "Missing", "Upper", "Large", "Above", "OffSquare"):
             folder = music / key
             folder.mkdir()
             (folder / "track.mp3").write_bytes(first.read_bytes())
@@ -435,6 +435,9 @@ class Postgres(unittest.TestCase):
         for key in ("Record", "Lower", "Wrong"):
             dims = (1200, 1200) if key == "Lower" else (1800, 1804)
             Image.new("RGB", dims, "red").save(music / key / "Cover.JPG")
+        for key, dims in (("Upper", (2400, 2400)), ("Large", (3000, 3000)),
+                          ("Above", (3800, 3800)), ("OffSquare", (2400, 3300))):
+            Image.new("RGB", dims, "red").save(music / key / "cover.jpg")
         Image.new("RGB", (1800, 1800), "red").save(music / "Webp/cover.webp")
         (music / "Broken/cover.png").write_bytes(b"unreadable")
 
@@ -449,9 +452,13 @@ class Postgres(unittest.TestCase):
         with patch.object(service, "search_album", return_value={"candidates":[]}) as search:
             result = service.run_scan(payload, adapter)
             search.assert_called_once_with(prefix+"Missing", release_id=release)
-        self.assertEqual(result["total"], 6)
-        self.assertEqual(result["verified_existing"], 1)
-        self.assertEqual(result["covered_pending"], 4)
+        self.assertEqual(result["total"], 10)
+        self.assertEqual(result["verified_existing"], 3)
+        self.assertEqual(result["covered_pending"], 6)
+        for key in ("Upper", "Large"):
+            self.assertEqual(service.album_row(prefix+key)["status"], "processed")
+        for key in ("Above", "OffSquare"):
+            self.assertNotEqual(service.album_row(prefix+key)["status"], "processed")
         self.assertEqual(snapshot(), before)
         record = service.album_row(prefix+"Record")
         self.assertEqual(record["status"], "processed")
@@ -461,6 +468,59 @@ class Postgres(unittest.TestCase):
             self.assertNotEqual(service.album_row(prefix+key)["status"], "processed")
             album = client.get("/api/album", params={"id":prefix+key}).json()
             self.assertEqual(album["cover_file_present"], key != "Missing")
+
+    def test_connected_rechecks_only_stale_thumbnail_mismatches(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root / "v4_common", music, "Compilations", 1200)
+        disposable_postgres(self, store)
+        rows = navidrome_api(self, store)
+        rows[0].update(mbzAlbumId="dddddddd-dddd-4ddd-addd-dddddddddddd")
+        source = music / rows[0]["path"]
+        second = source.with_name("second.mp3")
+        second.write_bytes(source.read_bytes())
+        rows.append(dict(rows[0], id="second", path="Record/second.mp3"))
+        cover = source.with_name("cover.png")
+        Image.new("RGB", (3000, 3000), "red").save(cover)
+
+        def picture(path, size):
+            picture = BytesIO()
+            Image.new("RGB", size, "orange").save(picture, "JPEG")
+            tags = ID3(path)
+            tags.setall("APIC", [APIC(mime="image/jpeg", type=3, data=picture.getvalue())])
+            tags.save(path)
+
+        key = "nd:house:1:Record"
+        with TestClient(create_app(store, token=TOKEN, start_worker=False)) as client:
+            enroll(client)
+            imports = client.app.state.context.navidrome_imports
+            imports.refresh(manual=True)
+            service = client.app.state.context.require()
+            self.assertEqual(service.catalog.comp_thumbnail_side, 1200)
+            picture(source, (1200, 1200))
+            picture(second, (1200, 1199))
+            self.assertEqual(service.validate_album_embedding(key)["embedded_tracks"], 1)
+            self.assertTrue(imports.restore())
+            self.assertEqual(service.album_row(key)["embedded_tracks"], 1)
+            with patch("webgui.services.embedded_track_artwork_bytes") as read:
+                self.assertTrue(imports.restore())
+                read.assert_not_called()
+            # The files now agree with the configured size, but the original
+            # Navidrome snapshot and its album count have not changed.
+            picture(second, (1200, 1200))
+            with service.catalog.connect() as db:
+                db.execute("UPDATE albums SET embedded_validated_at=now()+interval '1 day' WHERE album_key=?", (key,))
+            before = {path: path.read_bytes() for path in (cover, source, second)}
+            imports.refresh(manual=True)
+            self.assertEqual(service.album_row(key)["embedded_tracks"], 2)
+            with patch("webgui.catalog.embedded_track_artwork_bytes", side_effect=AssertionError("reread")):
+                self.assertTrue(imports.restore())
+                overview = client.get("/api/artist/overview?id=A").json()["artist"]
+                record = next(a for a in overview["albums"] if a["id"] == key)
+                self.assertEqual((record["embedded"], record["embedded_validation"]), (2, "verified"))
+                self.assertFalse(overview["has_embedding_issues"])
+            self.assertEqual(before, {path: path.read_bytes() for path in before})
 
     def test_save_album_accepts_existing_front_covers_without_embedding(self):
         tmp = tempfile.TemporaryDirectory()
@@ -883,6 +943,8 @@ class Postgres(unittest.TestCase):
         rows = navidrome_api(self, store)
         for row in rows:
             row.update(mbzRecordingID="")
+        # Both credited artists have a primary song in the directory.
+        rows[0].update(artistId="Guest", mbzAlbumId="dddddddd-dddd-4ddd-addd-dddddddddddd")
         path = music / rows[1]["path"]
         with TestClient(create_app(store, token=TOKEN, start_worker=False)) as client:
             enroll(client)
@@ -897,6 +959,10 @@ class Postgres(unittest.TestCase):
             tags.save(path)
             original = path.read_bytes()
             self.assertEqual(client.post("/refresh").status_code, 200)
+            with client.app.state.context.require().catalog.connect() as db:
+                db.execute("UPDATE albums SET cover_found=1,cover_path=?,embedded_tracks=track_count,"
+                           "embedded_validation_status='verified',status='processed' WHERE album_key=?",
+                           (str(music / "Record/cover.png"), "nd:house:1:Record"))
             target = dict(album_id="nd:house:1:Compilations", track_key="Compilations1",
                           sha256=hashlib.sha256(image.getvalue()).hexdigest())
             with patch("webgui.services.compilation.lookup_recording_artist_ids",
@@ -905,10 +971,50 @@ class Postgres(unittest.TestCase):
             self.assertEqual(saved.status_code, 200, saved.text)
             self.assertTrue(saved.json()[0]["saved"], saved.text)
             self.assertEqual(path.read_bytes(), original)
+            # Neither reopening the report nor probing its thumbnails should
+            # be necessary to get the green COMP status back on the first click.
+            overview = client.get("/api/artist/overview?id=A").json()
+            self.assertEqual(overview["comp_albums"][0]["tracks"][0]["status"], "green")
             with database.connect(store) as db:
                 row = db.execute("SELECT * FROM splined_workspace.compilation_track_artwork").fetchone()
                 self.assertEqual(row["source_kind"], "navidrome-existing-artwork")
                 self.assertEqual((row["recording_mbid"],row["artist_mbid"]), ("",""))
+        with TestClient(create_app(store, token=TOKEN, start_worker=False)) as client:
+            imports = client.app.state.context.navidrome_imports
+            self.assertTrue(imports.restore())
+            catalog = client.app.state.context.require().catalog
+            with patch("webgui.catalog.embedded_track_artwork_bytes", side_effect=AssertionError("browse read audio")):
+                listed = {item["id"]: item for item in catalog.artist_list("")[0]}
+                for name in ("A", "Guest"):
+                    self.assertTrue(listed[name]["all_albums_complete"], listed[name])
+                    self.assertTrue(catalog.artist(name, require_eligible=True, materialize=True)["all_albums_complete"])
+                    track = catalog.artist_comp_albums(name, overview=True)[0]["tracks"][0]
+                    self.assertEqual(track["status"], "green")
+                    self.assertTrue(track["completed"])
+            # A pre-fix Save COMP could have a completion row and no cached
+            # thumbnail classification. Recover it once without opening COMP.
+            with catalog.connect() as db:
+                db.execute("DELETE FROM cache_entries WHERE cache_type='webgui-comp-classification-v1'")
+            check = catalog.comp_track_status
+
+            def during_recovery(*args):
+                self.assertFalse(imports.lock.locked())
+                self.assertTrue(all(a["projection_pending"] for a in catalog.artist_list("")[0]))
+                return check(*args)
+
+            with patch.object(catalog, "comp_track_status", side_effect=during_recovery) as recovered:
+                self.assertTrue(imports.restore())
+                recovered.assert_called_once()
+            self.assertEqual(catalog.artist_comp_albums("A")[0]["tracks"][0]["status"], "green")
+            self.assertFalse(any(a["projection_pending"] for a in catalog.artist_list("")[0]))
+            with patch("webgui.catalog.embedded_track_artwork_bytes") as read:
+                imports.refresh(manual=True)
+                read.assert_not_called()
+            self.assertEqual(catalog.artist_comp_albums("A")[0]["tracks"][0]["status"], "green")
+            catalog.comp_thumbnail_side = side // 2
+            self.assertTrue(imports.restore())
+            self.assertEqual(catalog.artist_comp_albums("A")[0]["tracks"][0]["status"], "purple")
+            self.assertEqual(path.read_bytes(), original)
 
     def test_guest_album_credits_preserve_featured_banner(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
