@@ -1,0 +1,161 @@
+name: 04. SPLINED v4 preview
+run-name: "${{ github.event_name == 'workflow_dispatch' && 'Publish v4 prerelease' || 'Check v4 preview packages' }}"
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'v4/**'
+      - '.github/workflows/04-v4-prerelease.yml'
+      - '.github/scripts/*v4_preview*'
+      - 'release/v4-preview.md'
+  workflow_dispatch:
+    inputs:
+      approved_main_sha:
+        description: "PUBLISH a new v4 prerelease. Enter the full approved main commit."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && 'splined-official-main-release' || format('v4-package-pr-{0}', github.event.number) }}
+  cancel-in-progress: false
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.source.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: source
+        env:
+          APPROVED_SHA: ${{ inputs.approved_main_sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$GITHUB_REPOSITORY" = scottia/S-P-L-I-N-E-D
+            test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+            version=$(python3 .github/scripts/v4_preview.py --publish)
+          else
+            test "$(git show -s --format=%P HEAD)" = "$PR_BASE $PR_HEAD"
+            version=$(python3 .github/scripts/v4_preview.py)
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "SPLINED $version from $GITHUB_SHA, v4 tree $(git rev-parse HEAD:v4)" >> "$GITHUB_STEP_SUMMARY"
+
+  webgui:
+    name: Verify v4 WebGUI archive and image
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      image_id: ${{ steps.package.outputs.image_id }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      VERSION: ${{ needs.source.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - name: Install the v4 test dependencies
+        run: python -m pip install -r v4/build/WEBGui/requirements-test.txt
+      - name: Test the proposed v4 clients' shared storage contract and WebGUI
+        if: github.event_name == 'pull_request'
+        working-directory: v4/build/WEBGui
+        run: |
+          set -euo pipefail
+          export SPLINED_TEST_PG_BIN=/usr/lib/postgresql/16/bin
+          test -x "$SPLINED_TEST_PG_BIN/initdb" || sudo apt-get install -y postgresql-16
+          test -x "$SPLINED_TEST_PG_BIN/initdb"
+          python -m unittest discover -s tests -v
+      - name: Build and smoke-test the pinned Compose package with disposable media
+        id: package
+        run: bash .github/scripts/build_v4_preview.sh
+      - id: upload
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: v4-webgui
+          path: out/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  windows:
+    name: Package v4 Windows portable
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: source
+    runs-on: windows-latest
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      RUSTUP_TOOLCHAIN: "1.99.0"
+      SPLINED_BUILD_COMMIT: ${{ github.sha }}
+      VERSION: ${{ needs.source.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: v4-cargo-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('v4/build/Windows/Cargo.lock') }}
+      - name: Check the built version and commit before creating the Windows ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-msvc --no-self-update
+          cargo build --locked --release --manifest-path v4/build/Windows/Cargo.toml --target x86_64-pc-windows-msvc
+          $exe = (Resolve-Path v4/build/Windows/target/x86_64-pc-windows-msvc/release/splined.exe).Path
+          $info = Join-Path $env:RUNNER_TEMP "identity.json"
+          $process = Start-Process -FilePath $exe -ArgumentList @("--write-build-info",('"' + $info + '"')) -WindowStyle Hidden -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "Windows build information unavailable" }
+          $actual = Get-Content -LiteralPath $info -Raw | ConvertFrom-Json
+          if ($actual.version -ne $env:VERSION -or $actual.commit -ne $env:GITHUB_SHA) { throw "Wrong Windows build" }
+          Compress-Archive -LiteralPath $exe -DestinationPath "splined-windows-x64-$env:VERSION.zip"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: v4-windows
+          path: splined-windows-x64-*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish opt-in prerelease without changing Latest
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: [source, webgui, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: "${{ needs.windows.outputs.artifact }},${{ needs.webgui.outputs.artifact }}"
+          path: out
+          merge-multiple: true
+      - name: Verify both assets and publish only the v4 tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_SHA: ${{ inputs.approved_main_sha }}
+          IMAGE_ID: ${{ needs.webgui.outputs.image_id }}
+          VERSION: ${{ needs.source.outputs.version }}
+        run: bash .github/scripts/publish_v4_preview.sh

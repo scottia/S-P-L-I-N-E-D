@@ -20,10 +20,9 @@ services:
       interval: 3s
       timeout: 3s
       retries: 25
-  splined-dev-v4:
-    image: dev-splined-v4:candidate
-    pull_policy: never
-    build: .
+  splined-v4:
+    image: ghcr.io/scottia/splined:v4.0.0
+    pull_policy: missing
     environment:
       SPLINED_WEB_TOKEN: ${SPLINED_WEB_TOKEN:?Set the administrator setup token}
     user: "${SPLINED_UID:-1000}:${SPLINED_GID:-1000}"

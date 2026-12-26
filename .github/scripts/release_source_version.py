@@ -58,7 +58,9 @@ def choose_official_release_version(
     Otherwise use an untagged committed version or allocate the next patch.
     """
     source = _numeric(source_version)
-    active = list(active_versions)
+    # Workflows 01–03 and 20 use the root clients. A separate v4
+    # prerelease tag must never change the patch line of a v3 build.
+    active = [version for version in active_versions if version[0] == source[0]]
     occupied = set(all_tags)
     if complete_existing_release:
         if not active or not latest_product_matches:
