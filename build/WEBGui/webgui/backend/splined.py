@@ -45,7 +45,7 @@ from interaction.picker_index import (
 )
 from interaction.result_filters import order_musicbrainz_results, musicbrainz_title_match
 
-USER_AGENT = "SPLINED/3.0.56 (https://github.com/scottia/S-P-L-I-N-E-D)"
+USER_AGENT = "SPLINED/3.0.58 (https://github.com/scottia/S-P-L-I-N-E-D)"
 MB_BASE = "https://musicbrainz.org/ws/2"
 MB_AUTHORIZE_URL = "https://musicbrainz.org/oauth2/authorize"
 MB_OAUTH_ENDPOINT = "https://musicbrainz.org/oauth2/token"
@@ -5269,7 +5269,7 @@ def resolve_scan_root(
 
 
 APP_NAME = "SPLINED"
-VERSION = "4.0.0-dev"
+VERSION = "3.0.58"
 CONFIG_VERSION = 5
 DEFAULT_ARTIST_SEPARATOR_REGEX = r"(?i)(?: / | feat\. | feat | ft\. | ft |; )"
 DEFAULT_ARTIST_SEPARATOR_PROFILE = "Navidrome default"
