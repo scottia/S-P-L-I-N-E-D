@@ -33,6 +33,7 @@ from mutagen.flac import FLAC, Picture
 from mutagen.id3 import APIC, ID3, ID3NoHeaderError
 from mutagen.mp4 import MP4, MP4Cover
 import requests
+from webgui import provider_requests
 from catalog_access import connect_catalog
 
 from splined_audio_integrity import assert_artwork_only
@@ -703,46 +704,29 @@ def _request_musicbrainz_entity(
     options: MusicBrainzOptions,
     entity: str,
 ) -> tuple[dict[str, Any] | None, str]:
-    last_error = ""
-    for attempt in range(options.retry_max):
-        last_request = getattr(http, "last_mb_request", None)
-        if last_request is not None:
-            wait = options.min_delay - (time.monotonic() - float(last_request))
-            if wait > 0:
-                time.sleep(wait)
-        try:
-            http.last_mb_request = time.monotonic()
-            response = http.get(
-                url,
-                params=params,
-                headers=headers,
-                timeout=options.recording_timeout,
-            )
-        except requests.RequestException as exc:
-            last_error = f"MusicBrainz transport failure: {type(exc).__name__}"
-            if attempt + 1 < options.retry_max:
-                continue
-            break
-        status = int(response.status_code)
-        if status == 404:
-            return None, f"MusicBrainz {entity} ID was not found"
-        if status in {401, 403}:
-            return None, "MusicBrainz authentication was rejected"
-        if status == 429 or 500 <= status <= 599:
-            last_error = f"MusicBrainz returned HTTP {status}"
-            if attempt + 1 < options.retry_max:
-                continue
-            break
-        if status != 200:
-            return None, f"MusicBrainz returned HTTP {status}"
-        try:
-            payload = response.json()
-        except ValueError:
-            return None, "MusicBrainz returned invalid JSON"
-        if not isinstance(payload, dict):
-            return None, f"MusicBrainz returned invalid {entity} data"
-        return payload, ""
-    return None, last_error or "MusicBrainz attempt budget exhausted"
+    try:
+        response = provider_requests.musicbrainz.get(
+            http, url, params=params, headers=headers, attempts=options.retry_max,
+            min_delay=options.min_delay, timeout=options.recording_timeout,
+        )
+    except provider_requests.ProviderDeferred as exc:
+        return None, str(exc)
+    except requests.RequestException as exc:
+        return None, f"MusicBrainz transport failure: {type(exc).__name__}"
+    status = int(response.status_code)
+    if status == 404:
+        return None, f"MusicBrainz {entity} ID was not found"
+    if status in {401, 403}:
+        return None, "MusicBrainz authentication was rejected"
+    if status != 200:
+        return None, f"MusicBrainz returned HTTP {status}"
+    try:
+        payload = response.json()
+    except ValueError:
+        return None, "MusicBrainz returned invalid JSON"
+    if not isinstance(payload, dict):
+        return None, f"MusicBrainz returned invalid {entity} data"
+    return payload, ""
 
 
 def lookup_recording_artist_ids(
@@ -977,122 +961,90 @@ def discover_recording_releases(
 
     query = f'recording:"{title}" AND artist:"{artist}" AND status:official'
     url = f"{core.MB_BASE}/recording/"
-    last_error = ""
-    for attempt in range(options.retry_max):
-        last_request = getattr(http, "last_mb_request", None)
-        if last_request is not None:
-            wait = options.min_delay - (time.monotonic() - float(last_request))
-            if wait > 0:
-                time.sleep(wait)
-        try:
-            http.last_mb_request = time.monotonic()
-            response = http.get(
-                url,
-                params={"query": query, "fmt": "json"},
-                headers=headers,
-                timeout=options.recording_timeout,
-            )
-        except requests.RequestException as exc:
-            last_error = f"MusicBrainz transport failure: {type(exc).__name__}"
-            if attempt + 1 < options.retry_max:
-                continue
-            break
-        status = int(response.status_code)
-        if status in {401, 403}:
-            return (), "MusicBrainz authentication was rejected"
-        if status == 429 or 500 <= status <= 599:
-            last_error = f"MusicBrainz returned HTTP {status}"
-            if attempt + 1 < options.retry_max:
-                continue
-            break
-        if status != 200:
-            return (), f"MusicBrainz returned HTTP {status}"
-        try:
-            payload = response.json()
-        except ValueError:
-            return (), "MusicBrainz returned invalid JSON"
-        if not isinstance(payload, dict):
-            return (), "MusicBrainz returned invalid Recording search data"
+    payload, error = _request_musicbrainz_entity(
+        http, url, {"query": query, "fmt": "json"}, headers, options, "Recording search",
+    )
+    if payload is None:
+        return (), error
 
-        found: list[DiscoveryCandidate] = []
-        seen: set[tuple[str, str]] = set()
-        for recording in payload.get("recordings", []):
-            if not isinstance(recording, dict):
+    found: list[DiscoveryCandidate] = []
+    seen: set[tuple[str, str]] = set()
+    for recording in payload.get("recordings", []):
+        if not isinstance(recording, dict):
+            continue
+        recording_ids = _mbids(recording.get("id"))
+        artist_ids = _credit_mbids(recording.get("artist-credit"))
+        if len(recording_ids) != 1 or not artist_ids:
+            continue
+        recording_id = next(iter(recording_ids))
+        recording_artist = _credit_text(recording.get("artist-credit"))
+        artist_key = _artist_key(artist_ids)
+        try:
+            score = int(recording.get("score") or 0)
+        except (TypeError, ValueError):
+            score = 0
+        for release in recording.get("releases", []):
+            if not isinstance(release, dict):
                 continue
-            recording_ids = _mbids(recording.get("id"))
-            artist_ids = _credit_mbids(recording.get("artist-credit"))
-            if len(recording_ids) != 1 or not artist_ids:
+            release_ids = _mbids(release.get("id"))
+            classification = _release_class(release)
+            if (
+                len(release_ids) != 1
+                or classification is None
+                or str(release.get("status") or "").strip().casefold()
+                != "official"
+            ):
                 continue
-            recording_id = next(iter(recording_ids))
-            recording_artist = _credit_text(recording.get("artist-credit"))
-            artist_key = _artist_key(artist_ids)
-            try:
-                score = int(recording.get("score") or 0)
-            except (TypeError, ValueError):
-                score = 0
-            for release in recording.get("releases", []):
-                if not isinstance(release, dict):
-                    continue
-                release_ids = _mbids(release.get("id"))
-                classification = _release_class(release)
-                if (
-                    len(release_ids) != 1
-                    or classification is None
-                    or str(release.get("status") or "").strip().casefold()
-                    != "official"
-                ):
-                    continue
-                release_id = next(iter(release_ids))
-                identity = (recording_id, release_id)
-                if identity in seen:
-                    continue
-                seen.add(identity)
-                release_class, class_rank = classification
-                group = release.get("release-group")
-                group = group if isinstance(group, dict) else {}
-                release_artist = _credit_text(release.get("artist-credit"))
-                found.append(
-                    DiscoveryCandidate(
-                        recording_id,
-                        str(recording.get("title") or "").strip(),
-                        recording_artist,
-                        artist_key,
-                        release_id,
-                        next(iter(_mbids(group.get("id"))), ""),
-                        release_class,
-                        class_rank,
-                        str(release.get("title") or "").strip(),
-                        release_artist or recording_artist,
-                        str(release.get("date") or "").strip(),
-                        str(release.get("country") or "").strip(),
-                        score,
-                        str(group.get("title") or "").strip(),
-                        (
-                            "exact-recording"
-                            if recording_id in tagged_recordings
-                            else "same-artist-title"
-                        ),
-                    )
+            release_id = next(iter(release_ids))
+            identity = (recording_id, release_id)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            release_class, class_rank = classification
+            group = release.get("release-group")
+            group = group if isinstance(group, dict) else {}
+            release_artist = _credit_text(release.get("artist-credit"))
+            found.append(
+                DiscoveryCandidate(
+                    recording_id,
+                    str(recording.get("title") or "").strip(),
+                    recording_artist,
+                    artist_key,
+                    release_id,
+                    next(iter(_mbids(group.get("id"))), ""),
+                    release_class,
+                    class_rank,
+                    str(release.get("title") or "").strip(),
+                    release_artist or recording_artist,
+                    str(release.get("date") or "").strip(),
+                    str(release.get("country") or "").strip(),
+                    score,
+                    str(group.get("title") or "").strip(),
+                    (
+                        "exact-recording"
+                        if recording_id in tagged_recordings
+                        else "same-artist-title"
+                    ),
                 )
-        found.sort(
-            key=lambda item: (
-                item.recording_artist.casefold(),
-                (item.release_date[:3] + "0s")
-                if len(item.release_date) >= 4 and item.release_date[:4].isdigit()
-                else "Unknown",
-                item.class_rank,
-                item.release_date or "9999-99-99",
-                -item.score,
-                item.release_title.casefold(),
-                item.release_mbid,
             )
+    found.sort(
+        key=lambda item: (
+            item.recording_artist.casefold(),
+            (item.release_date[:3] + "0s")
+            if len(item.release_date) >= 4 and item.release_date[:4].isdigit()
+            else "Unknown",
+            item.class_rank,
+            item.release_date or "9999-99-99",
+            -item.score,
+            item.release_title.casefold(),
+            item.release_mbid,
         )
-        if not found:
-            return (), (
-                "No Official Album, Soundtrack, or Compilation match was found"
-            )
-        return tuple(found), ""
-    return (), last_error or "MusicBrainz attempt budget exhausted"
+    )
+    if not found:
+        return (), (
+            "No Official Album, Soundtrack, or Compilation match was found"
+        )
+    return tuple(found), ""
 
 
 def _artist_name_key(value: Any) -> str:
@@ -2045,130 +1997,80 @@ def resolve_release_by_id(
             f"{type(exc).__name__}",
         )
     url = f"{core.MB_BASE}/release/{release_id}"
-    last_error = ""
-    for attempt in range(options.retry_max):
-        last_request = getattr(http, "last_mb_request", None)
-        if last_request is not None:
-            wait = options.min_delay - (time.monotonic() - float(last_request))
-            if wait > 0:
-                time.sleep(wait)
-        try:
-            http.last_mb_request = time.monotonic()
-            response = http.get(
-                url,
-                params={
-                    "inc": "artist-credits+recordings+release-groups",
-                    "fmt": "json",
-                },
-                headers=headers,
-                timeout=options.recording_timeout,
-            )
-        except requests.RequestException as exc:
-            last_error = f"MusicBrainz transport failure: {type(exc).__name__}"
-            if attempt + 1 < options.retry_max:
-                continue
-            break
-        status = int(response.status_code)
-        if status == 404:
-            return ReleaseResolution(
-                (), "musicbrainz", "MusicBrainz Release ID was not found"
-            )
-        if status in {401, 403}:
-            return ReleaseResolution(
-                (), "musicbrainz", "MusicBrainz authentication was rejected"
-            )
-        if status == 429 or 500 <= status <= 599:
-            last_error = f"MusicBrainz returned HTTP {status}"
-            if attempt + 1 < options.retry_max:
-                continue
-            break
-        if status != 200:
-            return ReleaseResolution(
-                (), "musicbrainz", f"MusicBrainz returned HTTP {status}"
-            )
-        try:
-            payload = response.json()
-        except ValueError:
-            return ReleaseResolution(
-                (), "musicbrainz", "MusicBrainz returned invalid JSON"
-            )
-        if not isinstance(payload, dict):
-            return ReleaseResolution(
-                (), "musicbrainz", "MusicBrainz returned invalid Release data"
-            )
-        if str(payload.get("status") or "").strip().casefold() != "official":
-            return ReleaseResolution(
-                (),
-                "musicbrainz",
-                "Release is not Official",
-            )
-        matched_recording: dict[str, Any] | None = None
-        for medium in payload.get("media", []):
-            if not isinstance(medium, dict):
-                continue
-            for item in medium.get("tracks", []):
-                if not isinstance(item, dict):
-                    continue
-                recording = item.get("recording")
-                if (
-                    isinstance(recording, dict)
-                    and recording_id in _mbids(recording.get("id"))
-                ):
-                    matched_recording = recording
-                    break
-            if matched_recording is not None:
-                break
-        if matched_recording is None:
-            return ReleaseResolution(
-                (),
-                "musicbrainz",
-                "Release does not contain the selected Recording ID",
-            )
-        if not artists.issubset(
-            _credit_mbids(matched_recording.get("artist-credit"))
-        ):
-            return ReleaseResolution(
-                (),
-                "musicbrainz",
-                "Release recording Artist ID does not match the selected Artist ID",
-            )
-        group = payload.get("release-group")
-        group = group if isinstance(group, dict) else {}
-        classification = _release_class(payload)
-        if classification is not None:
-            release_class, class_rank = classification
-        else:
-            primary_type = (
-                str(group.get("primary-type") or "release")
-                .strip()
-                .casefold()
-            )
-            release_class = primary_type or "release"
-            class_rank = 3
-        candidate = ReleaseCandidate(
-            recording_id,
-            release_id,
-            next(iter(_mbids(group.get("id"))), ""),
-            release_class,
-            class_rank,
-            0,
-            str(payload.get("title") or "").strip(),
-            _credit_text(payload.get("artist-credit")),
-            artist_mbids_key,
-            str(payload.get("date") or ""),
-        )
+    payload, error = _request_musicbrainz_entity(
+        http, url, {"inc": "artist-credits+recordings+release-groups", "fmt": "json"},
+        headers, options, "Release",
+    )
+    if payload is None:
+        return ReleaseResolution((), "musicbrainz", error)
+    if str(payload.get("status") or "").strip().casefold() != "official":
         return ReleaseResolution(
-            (candidate,),
-            "musicbrainz-manual-release",
-            recording_title=str(matched_recording.get("title") or "").strip(),
-            recording_artist=_credit_text(
-                matched_recording.get("artist-credit")
-            ),
+            (),
+            "musicbrainz",
+            "Release is not Official",
         )
+    matched_recording: dict[str, Any] | None = None
+    for medium in payload.get("media", []):
+        if not isinstance(medium, dict):
+            continue
+        for item in medium.get("tracks", []):
+            if not isinstance(item, dict):
+                continue
+            recording = item.get("recording")
+            if (
+                isinstance(recording, dict)
+                and recording_id in _mbids(recording.get("id"))
+            ):
+                matched_recording = recording
+                break
+        if matched_recording is not None:
+            break
+    if matched_recording is None:
+        return ReleaseResolution(
+            (),
+            "musicbrainz",
+            "Release does not contain the selected Recording ID",
+        )
+    if not artists.issubset(
+        _credit_mbids(matched_recording.get("artist-credit"))
+    ):
+        return ReleaseResolution(
+            (),
+            "musicbrainz",
+            "Release recording Artist ID does not match the selected Artist ID",
+        )
+    group = payload.get("release-group")
+    group = group if isinstance(group, dict) else {}
+    classification = _release_class(payload)
+    if classification is not None:
+        release_class, class_rank = classification
+    else:
+        primary_type = (
+            str(group.get("primary-type") or "release")
+            .strip()
+            .casefold()
+        )
+        release_class = primary_type or "release"
+        class_rank = 3
+    candidate = ReleaseCandidate(
+        recording_id,
+        release_id,
+        next(iter(_mbids(group.get("id"))), ""),
+        release_class,
+        class_rank,
+        0,
+        str(payload.get("title") or "").strip(),
+        _credit_text(payload.get("artist-credit")),
+        artist_mbids_key,
+        str(payload.get("date") or ""),
+    )
     return ReleaseResolution(
-        (),
-        "musicbrainz",
-        last_error or "MusicBrainz attempt budget exhausted",
+        (candidate,),
+        "musicbrainz-manual-release",
+        recording_title=str(matched_recording.get("title") or "").strip(),
+        recording_artist=_credit_text(
+            matched_recording.get("artist-credit")
+        ),
     )
 
 

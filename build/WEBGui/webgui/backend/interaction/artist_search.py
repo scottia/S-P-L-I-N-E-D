@@ -15,6 +15,7 @@ import re
 from PIL import Image, ImageOps
 import requests
 import splined as core
+from webgui import provider_requests
 
 
 MUSICBRAINZ_API = "https://musicbrainz.org/ws/2"
@@ -38,8 +39,8 @@ def _musicbrainz_artist_match(
         return artist, str(UUID(artist_mbid.strip()))
     except (ValueError, AttributeError):
         pass
-    response = http.get(
-        f"{MUSICBRAINZ_API}/artist",
+    response = provider_requests.musicbrainz.get(
+        http, f"{MUSICBRAINZ_API}/artist", headers={}, attempts=1, min_delay=1.05,
         params={"query": f'artist:"{artist}"', "fmt": "json", "limit": "10"},
         timeout=15,
     )
@@ -240,15 +241,7 @@ def _fanart_references(artist_mbid: str, credential_dir: Path, http: requests.Se
 
 
 def _deezer_references(artist: str, http: requests.Session) -> list[tuple[str, str]]:
-    response = http.get(
-        "https://api.deezer.com/search/artist",
-        params={"q": artist, "limit": 15}, timeout=15,
-    )
-    response.raise_for_status()
-    payload = response.json()
-    values = payload.get("data", []) if isinstance(payload, dict) else []
-    if not isinstance(values, list):
-        return []
+    values = provider_requests.deezer_search(http, "artist", artist, 15)
     references: list[tuple[str, str]] = []
     seen_ids: set[int] = set()
     for item in values:
@@ -459,6 +452,9 @@ def discover_artist_images(
             continue
         try:
             references.extend(search())
+        except (provider_requests.ProviderRejected, provider_requests.ProviderDeferred) as error:
+            core.debug_log(f"artist.provider source={source_key} reason={error}")
+            warnings.append(str(error))
         except (OSError, ValueError, requests.RequestException) as error:
             warnings.append(f"{source}: request failed ({type(error).__name__})")
     downloads: list[tuple[str, str]] = []

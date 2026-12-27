@@ -23,6 +23,7 @@ import tempfile
 import threading
 import time
 
+import requests
 from PIL import Image, ImageOps
 from psycopg import sql
 from psycopg.errors import SerializationFailure
@@ -50,7 +51,7 @@ from webgui.catalog import (
 from webgui.runtime import Runtime
 from webgui.workspace_database import earlier_major_patterns
 from webgui.tempfiles import discard_committed_conversion, mark_conversion_backup
-from webgui import imaging
+from webgui import imaging, provider_requests
 from webgui import index_coordinator as indexer
 from webgui import index_batch_policy
 from webgui.comp_report_policy import comp_report_policy, pin_comp_report_policy
@@ -3444,11 +3445,24 @@ class Services:
                     reason = self._save_existing_comp_track(album, record, target["sha256"], verified_identity, operator_override)
                 except (OSError, ValueError):
                     reason = "Unable to verify the embedded artwork"
+                cover_match = not reason and target["sha256"] in covers
                 results.append({"album_id": album["album_key"], "track_key": key, "saved": not reason, "reason": reason,
-                                "cover_match_sha256": target["sha256"] if not reason and target["sha256"] in covers else ""})
+                                "cover_match_sha256": target["sha256"] if cover_match else ""})
+                # Keep the browser result and the per-track diagnostic in
+                # agreement without a separate PostgreSQL write for each row.
+                core.runtime_log("info", (
+                    f"comp.save.track album={sanitize_text(album['album_key'], limit=150)!r} "
+                    f"key={sanitize_text(key, limit=150)!r} "
+                    f"title={sanitize_text((record or {}).get('title'), limit=180)!r} "
+                    f"outcome={'skipped' if reason else 'saved'} "
+                    f"cover_match={cover_match} reason={reason!r}"
+                ))
+        saved = sum(result["saved"] for result in results)
+        skipped = len(results) - saved
+        core.runtime_log("info", f"comp.save.done selected={len(results)} saved={saved} skipped={skipped}")
         self.audit("save-existing-comp-artwork", artist_id or "COMP report", {
-            "saved": sum(result["saved"] for result in results),
-            "skipped": sum(not result["saved"] for result in results),
+            "saved": saved,
+            "skipped": skipped,
             "reasons": [result["reason"] for result in results if not result["saved"]],
         })
         return results
@@ -4561,11 +4575,27 @@ class Services:
             locations.append(("release-group", group_id))
         http = core.Http()
         for entity, identity in locations:
-            response = http.get(
-                f"https://coverartarchive.org/{entity}/{identity}/front",
-                headers={"Accept": "image/*"},
-            )
-            if int(getattr(response, "status_code", 500)) >= 400:
+            # Many release rows share one release group. A missing front
+            # image must neither hammer CAA nor prevent the other lookup.
+            key = (entity, identity)
+            try:
+                provider_requests.cover_failures.check(key)
+                response = http.get(
+                    f"https://coverartarchive.org/{entity}/{identity}/front",
+                    headers={"Accept": "image/*"},
+                )
+            except provider_requests.ProviderDeferred:
+                continue
+            except requests.RequestException as exc:
+                provider_requests.cover_failures.defer(key, 15, type(exc).__name__)
+                core.debug_log(f"comp.preview.miss {entity}={identity} reason={type(exc).__name__}")
+                continue
+            status = response.status_code
+            if status >= 400:
+                core.debug_log(f"comp.preview.miss {entity}={identity} status={status}")
+                if status in (404, 429) or status >= 500:
+                    delay = provider_requests.retry_after(response) or (60 if status == 404 else 15)
+                    provider_requests.cover_failures.defer(key, delay, f"HTTP {status}")
                 continue
             body = bytes(getattr(response, "content", b"") or b"")
             if not body or len(body) > 25 * 1024 * 1024:

@@ -1714,6 +1714,9 @@ function albumRow(album, child) {
   shell.append(button, categorize); return shell;
 }
 
+// COMP cards can have no static cover. Re-rendering progress must not
+// request that same missing image on every tick. Allow a later retry.
+const missingAlbumThumbnails = new Map();
 function albumArtworkNode(album, className, alt, placeholderClass = className, eager = false, previous = null) {
   const placeholder = () => node("span", `${placeholderClass} album-artwork-placeholder`.trim(), "🎵");
   const fallback = album?.fallback || ["fallback", "misc-curated"].includes(album?.library_group);
@@ -1723,8 +1726,18 @@ function albumArtworkNode(album, className, alt, placeholderClass = className, e
     previous.alt = alt;
     return previous;
   }
+  const thumbnail = typeof source === "string" && source.startsWith("/api/album/thumbnail?");
+  if (thumbnail && missingAlbumThumbnails.get(source) > Date.now()) return placeholder();
   const artwork = image(source, className, alt, eager);
-  artwork.addEventListener("error", () => artwork.replaceWith(placeholder()), {once: true});
+  artwork.addEventListener("error", () => {
+    if (thumbnail && artwork.isConnected) {
+      missingAlbumThumbnails.set(source, Date.now() + 30000);
+      if (missingAlbumThumbnails.size > 256) {
+        missingAlbumThumbnails.delete(missingAlbumThumbnails.keys().next().value);
+      }
+    }
+    artwork.replaceWith(placeholder());
+  }, {once: true});
   return artwork;
 }
 

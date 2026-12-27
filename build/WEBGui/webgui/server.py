@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 import splined as core
 from interaction.status import use_adapter
 from splined_artist_separator import parse as parse_artist_separator, warning as separator_warning
-from webgui.catalog import ASSETS, ArtistProjectionPending
+from webgui.catalog import ASSETS, AlbumThumbnailMissing, ArtistProjectionPending
 from webgui.workspace_database import Database, deployment_database_url
 from webgui.runtime import Runtime
 from webgui.settings_archive import export_archive, reset_archive, restore_archive
@@ -1168,10 +1168,20 @@ def create_app(storage=None, *, token=None, start_worker=True):
 
     @app.get("/api/album/thumbnail")
     def album_thumbnail(id: str):
-        return FileResponse(
-            context.require().catalog.album_thumbnail(id),
-            headers={"Cache-Control": "private, max-age=300"},
-        )
+        catalog = context.require().catalog
+        try:
+            cover = catalog.album_thumbnail(id)
+        except AlbumThumbnailMissing as missing:
+            # A stale card or a COMP album with no static cover is an
+            # expected miss. Keep the browser's placeholder and allow a
+            # subsequent refresh to fetch a newly indexed or saved cover.
+            core.debug_log(
+                f"album.thumbnail.missing album={sanitize_text(id, limit=150)!r} "
+                f"reason={missing.args[0]!r}"
+            )
+            return JSONResponse({"error": missing.args[0]}, status_code=404,
+                                headers={"Cache-Control": "no-store"})
+        return FileResponse(cover, headers={"Cache-Control": "private, max-age=300"})
 
     @app.get("/api/library/changes")
     def library_changes():
@@ -1609,7 +1619,20 @@ def create_app(storage=None, *, token=None, start_worker=True):
     @app.get("/api/jobs")
     def jobs():
         context.require()
-        return context.jobs.list() if context.jobs else []
+        # PostgreSQL job payloads are JSONB and JobQueue.list normalizes both
+        # timestamps. Encode this snapshot once in the sync worker. Returning
+        # a list sends every nested history entry through jsonable_encoder on
+        # the event loop, the stack in both fatal crash reports.
+        queue = context.jobs
+        stage = "snapshot"
+        try:
+            snapshot = queue.list() if queue else []
+            stage = "encode"
+            return JSONResponse(snapshot)
+        except Exception as exc:
+            # No job payload, decision or path belongs in a polling error.
+            core.runtime_log("error", f"webgui.jobs.failed stage={stage} error={type(exc).__name__}")
+            raise
 
     @app.get("/api/jobs/control-state")
     def job_control_state():

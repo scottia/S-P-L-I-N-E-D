@@ -78,6 +78,10 @@ WEB_COVER_CLASSIFICATION = "webgui-album-cover-classification-v1"
 WEB_COMP_CLASSIFICATION = "webgui-comp-classification-v1"
 
 
+class AlbumThumbnailMissing(KeyError):
+    """The album or its usable local cover is absent from this snapshot."""
+
+
 class ArtistProjectionPending(RuntimeError):
     """The requested inventory's local Artist projection is still warming."""
 
@@ -1334,7 +1338,9 @@ class Catalog:
                 [
                     candidate
                     for candidate in folder.iterdir()
-                    if (not static_only or candidate.suffix.casefold() != ".webp")
+                    if candidate.stem.casefold() in {stem, "cover"}
+                    and candidate.suffix.casefold() in IMAGE_EXTENSIONS
+                    and (not static_only or candidate.suffix.casefold() != ".webp")
                     and self.readable_image_path(candidate)
                 ],
                 key=lambda candidate: candidate.name.casefold(),
@@ -4157,10 +4163,18 @@ class Catalog:
                 (album_id,),
             ).fetchone()
         if row is None:
-            raise KeyError("Album not found")
-        cover = self.album_cover_path(row, static_only=self.is_fallback_album(row))
+            raise AlbumThumbnailMissing("Album is no longer indexed")
+        static_only = self.is_fallback_album(row)
+        cover = self.album_cover_path(row, static_only=static_only)
         if cover is None:
-            raise KeyError("Saved album artwork is unavailable")
+            folder = Path(row["path"])
+            if not inside(folder, self.music) or not folder.is_dir():
+                raise AlbumThumbnailMissing("Album folder unavailable")
+            if static_only and Path(row["cover_path"] or "").suffix.casefold() == ".webp":
+                raise AlbumThumbnailMissing("COMP album has no readable static cover alongside WebP")
+            if row["cover_path"]:
+                raise AlbumThumbnailMissing("Indexed cover missing or unreadable")
+            raise AlbumThumbnailMissing("No saved album cover")
         return cover
 
     def _overview_identity(self, db, artist_id, *, require_eligible=True):

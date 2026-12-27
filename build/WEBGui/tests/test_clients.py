@@ -305,6 +305,38 @@ class Postgres(unittest.TestCase):
                 enroll(client)
                 self.assertEqual(client.get("/tracks").status_code, 200)
 
+    def test_job_history_poll_uses_direct_json(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fixture(root/"music")
+        store = setup(root/"v4_common", root/"music", "Compilations", 64)
+        disposable_postgres(self, store)
+        with TestClient(create_app(store, token=TOKEN)) as client:
+            enroll(client)
+            service = client.app.state.context.require()
+            # Use a full PostgreSQL history window including nested job JSON,
+            # an active decision and non-ASCII names. Polling must bypass the
+            # recursive FastAPI encoder even for the active row.
+            from contextlib import closing
+            with closing(service.runtime.database.connect()) as db, db:
+                db.execute("""
+                    INSERT INTO web_jobs (id,kind,state,payload,progress,result)
+                    SELECT 'history-' || n, 'comp',
+                           CASE WHEN n=1 THEN 'waiting' ELSE 'done' END,
+                           jsonb_build_object('album_id','Björk','track_keys', jsonb_build_array('track-' || n)),
+                           jsonb_build_object('completed',n),
+                           jsonb_build_object('items',jsonb_build_array(true,null))
+                    FROM generate_series(1,200) n
+                """)
+            with patch("fastapi.routing.jsonable_encoder", side_effect=AssertionError("recursive encoding")):
+                for _ in range(3):
+                    snapshot = client.get("/api/jobs").json()
+                    self.assertEqual(len(snapshot), 200)
+                    active = next(item for item in snapshot if item["state"] == "waiting")
+                    self.assertEqual(active["payload"], {"album_id": "Björk", "track_keys": ["track-1"]})
+                    self.assertEqual(active["result"]["items"], [True, None])
+                    self.assertTrue(active["revision"])
+                    self.assertIsInstance(active["created_at"], str)
+
     def test_independent_workspace(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -716,8 +748,17 @@ class Postgres(unittest.TestCase):
                 return data.getvalue()
 
             common, distinct = picture("orange"), picture("green")
+            thumb = "/api/album/thumbnail"
+            with patch.object(core, "debug_log") as log:
+                self.assertEqual(client.get(thumb, params={"id": "absent"}).status_code, 404)
+                self.assertEqual(client.get(thumb, params={"id": album}).status_code, 404)
+                Image.new("RGB", (80, 80), "red").save(folder/"cover.webp", "WEBP")
+                self.assertEqual(client.get(thumb, params={"id": album}).status_code, 404)
+                self.assertIn("no longer indexed", str(log.call_args_list))
+                self.assertIn("No saved album cover", str(log.call_args_list))
             cover = folder/"Cover.JPG"
             cover.write_bytes(common)
+            self.assertEqual(client.get(thumb, params={"id": album}).content, common)
             targets = []
             for i, path in enumerate(paths):
                 body = distinct if i == 2 else common
@@ -738,7 +779,20 @@ class Postgres(unittest.TestCase):
                 return client.post("/api/fallback/reset-cover-matches",
                                    json={"tracks": items, "confirmed": True, **options})
 
-            self.assertEqual([r["cover_match_sha256"] for r in save(targets[:3])], [digest, digest, ""])
+            with patch.object(core, "runtime_log") as log:
+                result = save(targets[:3] + [dict(targets[3], sha256="0"*64)])
+            self.assertEqual([r["cover_match_sha256"] for r in result], [digest, digest, "", ""])
+            self.assertFalse(result[3]["saved"])
+            events = [args[1] for args, _ in log.call_args_list if args[1].startswith("comp.save.")]
+            self.assertEqual(len(events), 5)
+            for i, event in enumerate(events[:4]):
+                self.assertIn(f"jaar-{i}", event)
+                self.assertIn("outcome=saved" if i < 3 else "outcome=skipped", event)
+                self.assertIn(f"cover_match={i < 2}", event)
+                self.assertNotIn(digest, event)
+                self.assertNotIn(str(folder), event)
+            self.assertIn(result[3]["reason"], events[3])
+            self.assertEqual(events[-1], "comp.save.done selected=4 saved=3 skipped=1")
             self.assertEqual([status(i)["cover_match_sha256"] for i in range(4)], [digest, digest, "", ""])
             self.assertEqual(reset(targets[:1], confirmed=False).status_code, 400)
             self.assertEqual(reset(targets[:1]).status_code, 403)
