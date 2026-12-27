@@ -704,15 +704,16 @@ const displayProfiles = (() => {
     for (const id of ["allTracks", "needsArt", "coverMatch"]) {
       $(id).onclick = () => {
         state.compFilter = id;
-        renderCompWorkspace();
+        renderCompWorkspace(true);
         sync();
         $("fallbackReport").scrollTop = 0;
       };
     }
     $("trackSearch").oninput = () => {
-      renderCompWorkspace();
-      if (state.compFilter === "coverMatch") sync();
+      const outside = $("trackSteps").hidden;
       $("fallbackReport").scrollTop = 0;
+      searchCompRows();
+      if (state.compFilter === "coverMatch" && outside !== $("trackSteps").hidden) sync();
     };
     $("showTracks").onclick = () => {
       const open = $("taskReport").classList.toggle("show-tracks");

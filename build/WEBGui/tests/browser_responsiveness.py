@@ -1,0 +1,198 @@
+"""Offline WebGUI regression. Run with Python Playwright and Chromium.
+
+Set SPLINED_TEST_BROWSER_CHANNEL to msedge or chrome to use an installed
+browser. Requests are intercepted locally. No media or database required.
+"""
+from pathlib import Path
+import os
+from playwright.sync_api import sync_playwright
+
+STATIC = Path(__file__).resolve().parents[1] / "webgui" / "static"
+FILES = {p.name for p in STATIC.iterdir() if p.is_file()}
+
+
+def serve(route):
+    name = route.request.url.split("?")[0].split("/")[-1] or "index.html"
+    if name in FILES:
+        return route.fulfill(path=STATIC / name)
+    return route.fulfill(json={"authenticated": False})
+
+
+def exercise(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 960})
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("() => typeof applyPreviewEffects === 'function' && !!state.server")
+    page.evaluate("""() => {
+      document.body.className='authenticated';
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write",comp_report_policy:{classification:{track_rows:{green:{},blue:{},purple:{}}}}};
+      state.editorMode="fallback";
+      state.libraryMode="fallback";
+      state.album={id:"x",name:"Test compilation",tracks:994};
+      state.fallbackTracks=Array.from({length:994},(_,i)=>({key:"k"+i,title:"Song "+i,file:i+" - Song "+i+".mp3",status:"blue",checking:true}));
+      state.fallbackReportExpanded=true;
+      state.jobs=Array.from({length:200}, (_,i)=>({id:i,kind:"comp",state:"done"}));
+      document.documentElement.dataset.library="closed";
+      renderCompWorkspace();
+      renderProcessingStatus();displayProfiles.sync();
+    }""")
+
+    page.wait_for_selector("#trackSearch")
+    page.evaluate("""() => {
+      const list=$("fallbackReport");
+      list.scrollTop = 12500;
+      window.keep=list.children[270];
+      window.unchanged=list.children[401].firstElementChild;
+      window.oldScroll=list.scrollTop;
+      window.patch = (i,status,match=false) => {
+        const item=state.fallbackTracks[i];
+        applyCompTrackStatus(item,{status,completed:status==="green",cover_match_sha256:match?"digest":""});
+        patchCompChecks([item]);
+      };
+      patch(1,"green",true);
+      patch(500,"green");
+      patch(6,"blue");
+    }""")
+    assert page.evaluate("""()=>keep===$("fallbackReport").children[270]
+      && unchanged===$("fallbackReport").children[401].firstElementChild
+      && oldScroll>0 && $("fallbackReport").scrollTop===oldScroll
+      && $("trackProgress").textContent==="2 of 994 verified"
+      && $("coverMatch").textContent.includes("(1)")""")
+    page.evaluate("""()=>{$("needsArt").click(); patch(99,"green",true)}""")
+    assert page.locator(".fallback-track:not([hidden])").count() == 991
+    page.evaluate("""()=>{$("coverMatch").click(); patch(54,"green",true)}""")
+    assert page.locator(".fallback-track:not([hidden])").all_text_contents()[1].find("Song 54") >= 0
+    page.evaluate("""()=>{ $("allTracks").click(); state.csrf="test";
+      window.metrics=[]; const priorFetch=window.fetch;
+      window.fetch=(url,opts)=>{
+        if(url==="/api/audit/events")metrics.push(JSON.parse(opts.body));
+        return priorFetch(url,opts);
+      }
+    }""")
+    page.locator("#trackSearch").fill("Song 83")
+    page.wait_for_function("""()=>compRowView.visible.length===11""")
+    assert page.locator(".fallback-track:not([hidden])").count() == 11
+    page.evaluate("""()=>{ $("fallbackReport").dispatchEvent(new Event("scroll")); }""")
+    page.wait_for_timeout(250)
+    page.evaluate("()=>responsiveness.flush()")
+    assert page.evaluate("""()=>metrics.some(m=>m.action==="browser-responsiveness" &&
+        m.details.input.count && m.details.scroll.count && !JSON.stringify(m).includes("Song 83"))""")
+    page.evaluate("""() => {
+      $("trackSearch").value="";
+      renderCompWorkspace(true);
+    }""")
+
+    page.evaluate("""async () => {
+      const check=(ok, msg)=>{if(!ok)throw Error(msg)};
+      const tracks=state.fallbackTracks.slice(0,9);
+      state.fallbackTracks=tracks;
+      state.album.tracks=tracks.length;
+      const targets=tracks.map(track=>({albumId:"x",track}));
+      let reads=0, outstanding=0, peak=0;
+      const originalFetch=window.fetch;
+      window.fetch=async (url, options)=>{
+        if (!url.includes("track-status")) return originalFetch(url,options);
+        reads++;
+        outstanding++;
+        peak=Math.max(peak,outstanding);
+        await new Promise(resolve=>setTimeout(resolve,1));
+        outstanding--;
+        return Response.json({status:"green",completed:true,cover_match_sha256:"digest"});
+      };
+      const completed=await checkCompTracks(targets,()=>true, changed=>{
+        patchCompChecks(changed);
+        stopCompReads();
+      });
+      check(!completed && reads===3 && tracks.filter(track=>track.checkStopped).length===6,"Stop checks");
+      await checkCompTracks(targets.slice(3),()=>true,patchCompChecks);
+      renderCompWorkspace();
+      check(peak===3 && reads===9 && $("trackProgress").textContent==="9 of 9 verified","Resume checks");
+      check($("reportLaunch").hidden && $("reportSave").hidden,"No writes after completion");
+      state.compFilter="coverMatch";
+      $("trackSearch").value="Song 3";
+      searchCompRows();
+      check(compRowView.visible.length===1 && $("reportReapply").textContent.endsWith("(1)"),"Reapply scope");
+      state.fallbackTrack={...tracks[3]};
+      showCompSelection(tracks[3]);
+      check(!$("trackSteps").hidden && $("nextTrack").disabled,"Filtered selection");
+      state.jobs=[{id:1,kind:"comp",state:"running"}];
+      renderProcessingStatus();
+      check(compRowView.selected.row.getAttribute("aria-disabled")==="true","Lock");
+      state.jobs=[{id:2,kind:"embed-album",state:"staged",payload:{album_id:"x",name:"Test",tracks:9}}];
+      state.queueControls={};
+      renderProcessingStatus();
+      check(!compRowView.selected.row.hasAttribute("aria-disabled"),"Unlock");
+      renderQueue();
+      const card=$("embedQueue").firstElementChild;
+      renderQueue();
+      check(card===$("embedQueue").firstElementChild,"Staged card churn");
+      state.jobs[0].state="running";
+      renderQueue();
+      check(card!==$("embedQueue").firstElementChild,"Stale card");
+      state.jobs=[];
+      state.editorMode="artist";
+      state.artist={id:"artist"};
+      state.compReportVisible=true;
+      state.compGroups=[{id:"a",name:"One",tracks:tracks.slice(0,4)},{id:"b",name:"Two",tracks:tracks.slice(4)}];
+      renderCompWorkspace();
+      const row=compRowView.entries.get(tracks[7]).row;
+      state.compTrack={...tracks[7],albumId:"b"};
+      showCompSelection(tracks[7]);
+      check(row.getAttribute("aria-current")==="true" && $("trackPosition").textContent==="8 / 9","Artist navigation");
+      state.compFilter="needsArt";
+      for(const t of tracks)t.checking=true;
+      renderCompWorkspace();
+      patch(0,"green");
+      patch(4,"green");
+      check(compRowView.visible.length===7 && compRowView.sections.every(s=>s.verified===1),"Artist counters");
+      window.fetch=originalFetch;
+      state.compReportVisible=false;
+      state.artist=null;
+    }""")
+    page.evaluate("""() => {
+      state.fallbackTrack=null;
+      window.oldFetch=window.fetch;
+      window.requests=[];
+      window.fetch=async (url,options)=>{
+        if(!url.includes("/api/preview/render")) return oldFetch(url,options);
+        return new Promise(resolve=>requests.push({options, resolve}));
+      };
+      state.editorMode="album";
+      state.album={id:"album",name:"Record",cover:"/art-1"};
+      $("selectedFrame").replaceChildren(node("img","selected-image"));
+      applyPreviewEffects();
+    }""")
+    page.wait_for_timeout(300)
+    assert page.evaluate("()=>requests.length===0"), "Unedited saved cover triggered a render"
+    page.evaluate("""() => {
+      state.selectedCover={image:"/candidate"};
+      applyPreviewEffects();applyPreviewEffects();
+    }""")
+    page.wait_for_function("()=>requests.length>0")
+    page.evaluate("""()=>{applyPreviewEffects();applyPreviewEffects()}""")
+    page.wait_for_timeout(300)
+    assert page.evaluate('()=>requests.length===1 && requests[0].options.priority==="high"')
+    page.evaluate("""()=>{state.selectedCover={image:"/art-2"};applyPreviewEffects();}""")
+    page.wait_for_function("()=>requests.length>1")
+    assert page.evaluate("()=>requests[0].options.signal.aborted")
+    page.evaluate("""()=>requests[1].resolve(Response.json({image:"/fresh"}))""")
+    page.wait_for_function("""()=>state.renderedPreview.album?.image==="/fresh" """)
+    page.evaluate("""()=>{requests[0].resolve(Response.json({image:"/stale"}));applyPreviewEffects()}""")
+    page.wait_for_timeout(300)
+    assert page.evaluate("""()=>requests.length===2 && state.renderedPreview.album.image==="/fresh" &&
+      $("selectedFrame").querySelector("img").getAttribute("src")==="/fresh" """)
+    assert not errors, errors
+
+
+if __name__ == "__main__":
+    with sync_playwright() as playwright:
+        channel = os.getenv("SPLINED_TEST_BROWSER_CHANNEL")
+        browser = playwright.chromium.launch(channel=channel, headless=True)
+        try:
+            exercise(browser)
+            print("PASS WebGUI responsiveness and COMP interactions")
+        finally:
+            browser.close()

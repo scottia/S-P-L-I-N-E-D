@@ -555,10 +555,13 @@ const artEditor = (() => {
       [item.kind, await renderArtistPreview("/api/preview/render", item)])) : [];
     if (!art) {
       const payload = coverPayload();
-      await fitCover(payload);
-      const result = await post("/api/preview/render", payload);
+      const renderKey = squareRenderKey(payload);
+      const cached = [state.renderedPreview.album, state.upscalePreview].find(result => result?.renderKey === renderKey);
+      if (!cached) await fitCover(payload);
+      if (generation !== previewGeneration || request !== state.selectionRequest) return;
+      const result = cached || await postPreview("/api/preview/render", payload);
       await criticalImage(result.image).decode();
-      rendered.push(["album", result]);
+      rendered.push(["album", {...result, renderKey}]);
     }
     if (generation !== previewGeneration || request !== state.selectionRequest ||
         art !== active() || key !== JSON.stringify(current())) return;
