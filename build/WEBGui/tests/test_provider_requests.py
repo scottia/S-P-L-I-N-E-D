@@ -116,6 +116,23 @@ class ProviderRequests(TestCase):
         for start, end in zip(starts, starts[1:]):
             self.assertAlmostEqual(end - start, self.options.min_delay)
 
+    def test_stop_while_waiting_for_another_session_prevents_dispatch(self):
+        from threading import Event
+        waiting, stopped = Event(), Event()
+        def cancelled():
+            result = stopped.is_set()
+            waiting.set()
+            return result
+
+        with patch.object(core, "ui_cancelled", side_effect=cancelled), ThreadPoolExecutor(1) as worker:
+            with providers.musicbrainz.lock:
+                queued = worker.submit(self.lookup)
+                self.assertTrue(waiting.wait(timeout=5))
+                stopped.set()
+            with self.assertRaises(core.InteractionCancelled):
+                queued.result(timeout=5)
+        self.http.get.assert_not_called()
+
     def test_early_wake_cannot_shorten_minimum_delay(self):
         self.http.get.return_value = reply(200)
         self.lookup()

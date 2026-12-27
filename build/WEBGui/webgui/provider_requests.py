@@ -164,6 +164,8 @@ class MusicBrainzRequests:
                     raise
                 if self.last_start is not None:
                     self._wait_until(self.last_start + spacing, check_cancelled)
+                # STOP may have arrived while another search held the lock.
+                check_cancelled()
                 self.last_start = time.perf_counter()
                 try:
                     response = http.get(url, params=params, headers=headers, timeout=options.recording_timeout)

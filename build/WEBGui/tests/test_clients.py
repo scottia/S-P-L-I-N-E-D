@@ -1505,6 +1505,10 @@ class Postgres(unittest.TestCase):
             imports = app.state.context.navidrome_imports
             imports.refresh(manual=True)
             self.assertTrue(service._navidrome_comp_match(track))
+            # Remote fallback reads the current JSON when the review starts.
+            options = {"retry_max": 10, "min_delay": 1.2, "recording_timeout": 8}
+            (service.runtime.credentials / "musicbrainz.json").write_text(
+                json.dumps({"options": options}), encoding="utf-8")
             for title, extra, reason, error in (
                 ("Song (Alternate)", False, "alternate version", "MusicBrainz returned HTTP 503"),
                 ("Song", True, "extra credits", ""),
@@ -1521,10 +1525,11 @@ class Postgres(unittest.TestCase):
                     scan.run_manual_compilation_album(
                         core.AlbumDir(path.parent, [path]), [track], http=Mock(), config_file=store.config_file,
                         cfg={"mode": "read"}, sources=[], cache=root, format_order=[], summary=core.Summary(),
-                        api_queried=set(), unresolved_items=[], state={"mb_options": Mock()},
+                        api_queried=set(), unresolved_items=[], state={},
                         target_track_paths={str(path)}, local_artwork_lookup=service._comp_local_artwork_rows,
                         selected_artist_name="Artist", selected_artist_id=ARTIST, musicbrainz_results_first=True)
                 mb.assert_called_once()
+                self.assertEqual(vars(mb.call_args.args[-1]), options)
                 self.assertFalse(choose.call_args.kwargs["local_first"])
                 self.assertEqual(choose.call_args.args[0], response.candidates)
                 cover = choose.call_args.kwargs["existing_rows"][0]
