@@ -215,7 +215,7 @@ const displayProfiles = (() => {
   const focusFields = [
     "artist", "artistMetadata", "album", "compAlbums", "compGroups", "compTrack",
     "fallbackTracks", "fallbackTrack", "fallbackPreviewOnly", "fallbackPreviewMode",
-    "compReportVisible", "compPreviewMode", "compPendingOnly", "compCollapsed",
+    "compReportVisible", "compPreviewMode", "compFilter", "compCollapsed",
     "fallbackReportExpanded", "fallbackHelpExpanded", "artistInfoExpanded",
     "overviewSongsAndGenresVisible", "editorMode", "workspace", "mediaSelected",
     "artistBatchDefaultId", "fallbackTrackSelection", "mediaExcludedStates", "artistLetter",
@@ -425,6 +425,7 @@ const displayProfiles = (() => {
     returning = true;
     try {
       ++state.selectionRequest; ++state.searchRequest; ++state.artistMetadataRequest;
+      abortCompReads();
       ++state.compTrackRequest; ++state.fallbackTrackRequest; ++state.compReportRequest;
       state.artistArtSearch?.abort();
       state.artistArtSearch = null;
@@ -597,7 +598,7 @@ const displayProfiles = (() => {
     mounted = true;
     shell.append($("taskLayout").content.cloneNode(true));
     place(shell, query(".display-nav"));
-    place($("navRight"), "fullscreenButton", "selectedQuality");
+    place($("navRight"), "selectedQuality");
     place($("libraryHead"), brand);
     $("libraryHead").prepend(brand);
     $("libraryBody").prepend($("libraryHead"));
@@ -700,20 +701,23 @@ const displayProfiles = (() => {
     list.onclick = () => $("albumGrid").classList.toggle("list-view");
     place($("albumGrid").parentElement, "overviewRecent");
     place($("trackList"), "fallbackReport", "fallbackHelp");
-    for (const id of ["allTracks", "needsArt"]) {
+    for (const id of ["allTracks", "needsArt", "coverMatch"]) {
       $(id).onclick = () => {
-        state.compPendingOnly = id === "needsArt";
+        state.compFilter = id;
         renderCompWorkspace();
+        sync();
         $("fallbackReport").scrollTop = 0;
       };
     }
     $("trackSearch").oninput = () => {
       renderCompWorkspace();
+      if (state.compFilter === "coverMatch") sync();
       $("fallbackReport").scrollTop = 0;
     };
     $("showTracks").onclick = () => {
       const open = $("taskReport").classList.toggle("show-tracks");
       setText($("showTracks"), open ? "Back to track" : "Tracks");
+      placeReportActions();
       if (open) requestAnimationFrame(revealTrack);
     };
     $("skipTrack").onclick = () => {
@@ -928,6 +932,7 @@ const displayProfiles = (() => {
   // that Album, scrolling through a report or looking at the Queue.
   function stopAction() {
     if (artistArtworkActive() && state.artistArtSearch) return activateCandidateWork;
+    if ((compReads.checks || compReads.preview) && !compReviewLocked()) return stopCompReads;
     if (state.launchActive || activeLaunchJobs().length ||
         ["scan","comp","direct-musicbrainz"].includes(activeArtworkDecision()?.jobKind)) return stopCandidateWork;
     return null;
@@ -944,19 +949,36 @@ const displayProfiles = (() => {
     try { await runAction(action); }
     finally { stopping = false; syncStop(); }
   });
+  function placeReportActions() {
+    const report = $("taskReport");
+    // Keep a single action row. The compact Tracks view hides the editor footer.
+    const summary = task !== "report" || !$("reportSummary").hidden;
+    const footer = report.classList.contains("show-tracks") ? report : $("taskCommit");
+    place(summary ? $("reviewNext").parentElement : footer, "reportActions");
+  }
   function syncStop() {
     const button = $("displayStop");
     const action = stopAction();
     button.disabled = stopping || state.launchStopping;
     button.hidden = !action && !button.disabled;
-    const searching = !!action && !button.disabled && (state.artistArtSearch || findingAlbumArt() || compReviewSearching()
-      || (activeArtworkDecision()?.search && currentAlbumSearch())
-      || state.jobs.some(job => ownsBatch(job) && job.state === "running" &&
-        (job.progress?.scan_preview || /^Searching artwork sources/i.test(job.progress?.message || ""))));
-    button.classList.toggle("searching-art", Boolean(searching));
+    const status = $("searchStatus");
+    status.hidden = !action || button.disabled;
     button.title = state.artistArtSearch ? "Stop Artist Art search"
-      : searching ? "Stop Album artwork search" : "Stop Album or COMP processing";
-    setText(button, button.disabled ? "STOPPING" : searching ? "Searching Art" : phone() ? "STOP" : "STOP PROCESS");
+      : action === stopCompReads ? "Stop COMP checks and track preview"
+      : task === "report" ? "Stop COMP processing" : "Stop Album processing";
+    setText(button, button.disabled ? "STOPPING" : "STOP");
+    if (status.hidden) return;
+    if (action === stopCompReads) {
+      setText(status, compReads.preview ? "Loading Art" : "Checking Art");
+      return;
+    }
+    const decision = activeArtworkDecision();
+    const searching = state.artistArtSearch || findingAlbumArt() || compReviewSearching()
+      || (decision?.search && currentAlbumSearch())
+      || state.jobs.some(job => ownsBatch(job) && job.state === "running" &&
+        (job.progress?.scan_preview || /^Searching artwork sources/i.test(job.progress?.message || "")));
+    const waiting = decision || activeLaunchJobs().some(job => job.state === "waiting");
+    setText(status, searching ? "Searching Art" : waiting ? "Review waiting" : "Processing");
   }
   // Only the reviewed Artist scan owns this transition. A background job
   // or an old completion must never take over a different editor.
@@ -1025,7 +1047,10 @@ const displayProfiles = (() => {
     if (!mounted) return;
     const decision = activeArtworkDecision();
     const report = state.compReportVisible || state.editorMode === "fallback" && state.album;
-    const track = state.compReportVisible ? state.compTrack : state.fallbackTrack;
+    // Keep an unrelated preview out of Cover Match without discarding edits.
+    // An active decision always keeps its editor, even if the search changes.
+    const outsideMatches = report && state.compFilter === "coverMatch" && $("trackSteps").hidden && !decision;
+    const track = outsideMatches ? null : state.compReportVisible ? state.compTrack : state.fallbackTrack;
     const active = report ? "report" : artistArtworkActive() ? "art" :
       state.editorMode === "album" && state.album ? "album" : "artist";
     const changed = task !== active;
@@ -1062,7 +1087,8 @@ const displayProfiles = (() => {
     $("embedView").hidden = !queueOpen;
     const onArtist = task === "artist" && state.artist && !full && !drawer && !home;
     const staging = $("displayQueue");
-    place(onArtist ? $("albumActions") : $("navLeft"), staging);
+    if (onArtist && !stopAction()) place($("albumActions"), staging);
+    else if (staging.parentElement !== $("workspaceControls")) $("workspaceControls").prepend(staging);
     staging.hidden = queueOpen;
     const staged = state.jobs.filter(item => item.kind === "embed-album" && item.state === "staged").length;
     staging.classList.toggle("has-staged", staged > 0);
@@ -1089,8 +1115,10 @@ const displayProfiles = (() => {
     $("launchBio").hidden = !biography;
     $("taskOverview").hidden = between || task !== "artist" || welcome || biography;
     // Keep Settings available when the Library (and its footer) is closed.
-    const filterHost = side || full || drawer ? $("libraryTitle") : $("navRight");
-    place(filterHost, "mediaFilterToggle");
+    const filterHost = report ? $("trackSearchBar") : side || full || drawer ? $("libraryTitle") : $("navRight");
+    if ($("mediaFilterToggle").parentElement !== filterHost) {
+      filterHost.insertBefore($("mediaFilterToggle"), filterHost === $("navRight") ? $("selectedQuality") : null);
+    }
     const settingsHost = side || full || drawer ? $("libraryActions") : $("navRight");
     if ($("settingsButton").parentNode !== settingsHost) settingsHost.prepend($("settingsButton"));
     $("taskReport").hidden = !report;
@@ -1098,13 +1126,10 @@ const displayProfiles = (() => {
     $("taskEditor").hidden = between || task === "artist" || !!(report && !track);
     const parent = report ? $("taskReport") : $("taskBody");
     if ($("taskEditor").parentElement !== parent) parent.append($("taskEditor"));
-    const launching = $("searchButton").textContent.includes("STOP");
     syncStop();
     if ($("searchButton").textContent === "LAUNCH" && (task === "artist" || task === "art"))
       setText($("searchButton"), task === "artist" ? "Artist Albums" : "Find Images");
     place(task === "artist" ? $("albumActions") : $("candidateActions"), "searchButton");
-    $("searchButton").classList.toggle("stop-in-nav", launching);
-    $("searchButton").classList.toggle("searching-art", task === "art" && !!state.artistArtSearch || findingAlbumArt());
     if (task !== "artist" && $("candidateActions").firstElementChild !== $("searchButton"))
       $("candidateActions").prepend($("searchButton"));
     // The adaptive layout moves the portrait outside the original hero.
@@ -1157,6 +1182,7 @@ const displayProfiles = (() => {
       if (report) requestAnimationFrame(() => requestAnimationFrame(revealTrack));
     }
     lastTrack = key;
+    placeReportActions();
     if (changed || music !== ($("taskChoices").dataset.music === "true")) {
       $("taskChoices").scrollTop = 0;
       $("taskChoices").dataset.music = String(music);
@@ -1306,7 +1332,7 @@ const displayProfiles = (() => {
       state.fallbackTrack = null;
       state.fallbackPreviewMode = false;
     }
-    if (complete) state.compPendingOnly = false;
+    if (complete && state.compFilter === "needsArt") state.compFilter = "allTracks";
     state.compUpload = null;
     state.upscalePreview = null;
     renderHero(); renderPanes(); renderReview();

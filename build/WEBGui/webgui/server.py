@@ -1377,8 +1377,7 @@ def create_app(storage=None, *, token=None, start_worker=True):
         services.ensure_tracks(id)
         return services.catalog.fallback_tracks(id)
 
-    @app.post("/api/fallback/save-existing-artwork")
-    def save_existing_comp_artwork(payload: dict):
+    def comp_artwork_selection(payload):
         artist_id = payload.get("artist_id", "")
         tracks = payload.get("tracks")
         if not isinstance(artist_id, str) or not isinstance(tracks, list) or not tracks or any(
@@ -1389,7 +1388,26 @@ def create_app(storage=None, *, token=None, start_worker=True):
             for track in tracks
         ):
             raise ValueError("Choose verified embedded artwork from the COMP report")
-        return context.require().save_existing_comp_artwork(artist_id, tracks)
+        return artist_id, tracks
+
+    @app.post("/api/fallback/save-existing-artwork")
+    def save_existing_comp_artwork(payload: dict):
+        return context.require().save_existing_comp_artwork(*comp_artwork_selection(payload))
+
+    @app.post("/api/fallback/reset-cover-matches")
+    def reset_cover_matches(payload: dict):
+        if payload.get("confirmed") is not True:
+            raise ValueError("Confirm the Cover Match reset first")
+        artist_id, tracks = comp_artwork_selection(payload)
+        if not artist_id and len({t["album_id"] for t in tracks}) != 1:
+            raise ValueError("Choose tracks from one COMP album")
+        services = context.require()
+        if not services.runtime.processing.acquire(blocking=False):
+            raise ValueError("Finish active processing before resetting cover matches")
+        try:
+            return services.reset_cover_matches(artist_id, tracks)
+        finally:
+            services.runtime.processing.release()
 
     @app.get("/api/fallback/track")
     def track(id: str, key: str):
@@ -1403,7 +1421,7 @@ def create_app(storage=None, *, token=None, start_worker=True):
     def fallback_thumbnail(id: str, key: str):
         return Response(
             context.require().catalog.fallback_thumbnail(id, key),
-            media_type="image/png",
+            media_type="image/jpeg",
             headers={"Cache-Control": "private, max-age=300"},
         )
 

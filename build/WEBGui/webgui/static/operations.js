@@ -15,7 +15,7 @@ async function runAction(action) {
   const control = state.clickedActionControl;
   state.clickedActionControl = null;
   const label = control && String(control.getAttribute("aria-label") || control.textContent || "").trim();
-  const activity = control && label !== "STOP PROCESS" ? {label: label || "Working…", control} : null;
+  const activity = control && control.id !== "displayStop" && label !== "STOP PROCESS" ? {label: label || "Working…", control} : null;
   if (activity) {
     workspaceActions.add(activity);
     control.setAttribute("aria-busy", "true");
@@ -83,7 +83,6 @@ function processingBlocked(job = processingQueueJob()) {
 }
 
 function processingControlBlocked(control, blocked) {
-  if (control.id === "reportLaunch" && compReviewSearching()) return false;
   if (control.id === "searchButton" && (artistArtworkActive() || findingAlbumArt())) return false;
   if (["writeButton", "upscaleButton"].includes(control.id) && artistArtworkSelection()) return false;
   if (control.textContent === "STOP PROCESS") return false;
@@ -203,7 +202,6 @@ async function runProcessingCommand(message, action) {
 document.addEventListener("click", event => {
   const control = event.target.closest?.("button");
   if (control && control.textContent !== "STOP PROCESS" && !(control.id === "searchButton" && (state.artistArtSearch || findingAlbumArt()))
-      && !(control.id === "reportLaunch" && compReviewSearching())
       && (control.getAttribute("aria-busy") === "true"
     || (control.matches(processingControls) && processingControlBlocked(control, processingBlocked())))) {
     event.preventDefault();
@@ -229,16 +227,8 @@ function dialog(title, kind = "") {
   stagedAlbumReview = null;
   $("dialogTitle").textContent = title; clear($("dialogBody"));
   $("workspaceDialog").classList.toggle("settings-dialog", kind === "settings");
-  $("settingsFullscreen").hidden = kind !== "settings";
-  if (kind !== "settings" || !$("workspaceDialog").open) setSettingsFullscreen(false);
   if (!$("workspaceDialog").open) $("workspaceDialog").showModal();
   return $("dialogBody");
-}
-function setSettingsFullscreen(expanded) {
-  $("workspaceDialog").classList.toggle("settings-fullscreen", expanded);
-  const button = $("settingsFullscreen");
-  button.setAttribute("aria-pressed", String(expanded));
-  button.textContent = expanded ? "Exit Full Screen" : "Full Screen";
 }
 async function sessionStatus() {
   const status = await api("/api/status"); state.csrf = status.csrf; state.server = status;
@@ -1078,7 +1068,7 @@ async function enqueueComp(albumId, keys, artistId = "", signal = null) {
   await reviewJob(result.id, true);
 }
 function compBulkLaunchTargets(tracks) {
-  return tracks.filter(track => !track.checking && !track.checkError && ["blue", "purple"].includes(track.status));
+  return tracks.filter(track => !track.checking && !track.checkStopped && !track.checkError && ["blue", "purple"].includes(track.status));
 }
 function fallbackCompLaunchTargets(trackKey = "") {
   if (trackKey) {
@@ -1158,6 +1148,7 @@ async function launchCandidateWork(signal = null) {
 }
 async function stopCandidateWork(related = null) {
   if (state.launchStopping) return;
+  abortCompReads();
   state.stopGeneration = (state.stopGeneration || 0) + 1;
   const request = state.selectionRequest;
   const batch = typeof displayProfiles !== "undefined" && state.jobs.some(displayProfiles.ownsBatch);
@@ -1272,7 +1263,7 @@ async function activateCompTrackWork(target) {
   if (state.launchActive) {
     setStatus(state.activeCompLaunch === identity
       ? "This COMP track is already processing"
-      : "COMP processing is active · finish it or press STOP PROCESS before starting another track", "busy");
+      : "COMP processing is active · finish it or press STOP before starting another track", "busy");
     renderCandidateLaunchControl();
     return;
   }
@@ -2064,17 +2055,20 @@ async function refreshVisibleCompTrackStatuses(targets) {
   const unique = [...new Map((targets || []).filter(target => target?.albumId && target?.trackKey)
     .map(target => [target.albumId + "\u0000" + target.trackKey, target])).values()];
   if (!unique.length) return;
-  const results = await Promise.allSettled(unique.map(target =>
-    api("/api/fallback/track-status?id=" + encodeURIComponent(target.albumId)
-      + "&key=" + encodeURIComponent(target.trackKey))));
-  results.forEach((result, index) => {
-    const target = unique[index];
-    assignVisibleCompTrackStatus(target.albumId, target.trackKey,
-      result.status === "fulfilled" ? result.value : {
-        status: "check-error", repairable: false,
-        checkError: result.reason?.message || "Thumbnail validation failed",
-      });
-  });
+  const selection = state.selectionRequest, report = state.compReportRequest;
+  const current = () => selection === state.selectionRequest && report === state.compReportRequest;
+  for await (const {batch, results} of compStatusBatches(unique, current)) {
+    if (!current()) return;
+    results.forEach((result, index) => {
+      const target = batch[index];
+      assignVisibleCompTrackStatus(target.albumId, target.trackKey,
+        result.status === "fulfilled" ? result.value : {
+          status: "check-error", repairable: false,
+          checkError: result.reason?.message || "Thumbnail validation failed",
+        });
+    });
+  }
+  if (!current()) return;
   if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
   refreshCompLibraryStatus(); renderHero(); renderCandidates(); renderReview();
 }
@@ -4350,26 +4344,6 @@ $("pauseAfterAlbum").addEventListener("click", () => runAction(() => queueAction
   state.queueControls.pause_after_album ? "resume-queue" : "pause-after", null, null, null, "embed-album")));
 $("pauseAllAlbums").addEventListener("click", () => runAction(() => queueAction(
   state.queueControls.pause_all_albums ? "resume-all" : "pause-all", null, null, null, "embed-album")));
-function fullscreenElement() {
-  return document.fullscreenElement || document.webkitFullscreenElement || null;
-}
-function updateFullscreenButton() {
-  $("fullscreenButton").textContent = fullscreenElement() ? "⛶ Exit Full Screen" : "⛶ Full Screen";
-}
-$("fullscreenButton").addEventListener("click", () => runAction(async () => {
-  if (fullscreenElement()) {
-    const exit = document.exitFullscreen || document.webkitExitFullscreen;
-    if (!exit) throw new Error("This browser cannot exit full screen from the page");
-    await exit.call(document);
-  } else {
-    const enter = document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen;
-    if (!enter) throw new Error("This browser does not support page full screen; use Add to Home Screen instead");
-    await enter.call(document.documentElement);
-  }
-  updateFullscreenButton();
-}));
-document.addEventListener("fullscreenchange", updateFullscreenButton);
-document.addEventListener("webkitfullscreenchange", updateFullscreenButton);
 document.addEventListener("click", event => {
   const button = event.target.closest?.("button");
   if (!button || !document.body.classList.contains("authenticated")) return;
@@ -4407,18 +4381,11 @@ async function applyLibraryChanges() {
 $("applyLibraryChanges").addEventListener("click", () => runAction(applyLibraryChanges));
 $("indexStopProcess").addEventListener("click", () => runAction(runIndexControl));
 $("closeDialog").addEventListener("click", () => { state.reviewJobId = null; });
-$("settingsFullscreen").addEventListener("click", () => setSettingsFullscreen(!$("workspaceDialog").classList.contains("settings-fullscreen")));
-$("workspaceDialog").addEventListener("cancel", event => {
-  if (event.currentTarget.classList.contains("settings-fullscreen")) {
-    event.preventDefault();
-    setSettingsFullscreen(false);
-  } else state.reviewJobId = null;
-});
+$("workspaceDialog").addEventListener("cancel", () => { state.reviewJobId = null; });
 $("workspaceDialog").addEventListener("close", () => {
   if (!$("workspaceDialog").open) {
     stagedAlbumReview = null;
     if ($("workspaceDialog").classList.contains("settings-dialog")) applyStatusBarPreferences();
-    setSettingsFullscreen(false);
   }
 });
 $("musicbrainzButton").addEventListener("click", () => runAction(chooseMusicBrainz));

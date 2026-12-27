@@ -662,7 +662,15 @@ class Postgres(unittest.TestCase):
             verified = status()
             self.assertEqual(verified["status"], "green")
             self.assertFalse(verified["save_existing_sha256"])
-            self.assertEqual(client.get(verified["thumbnail"]).status_code, 200)
+            icon = client.get(verified["thumbnail"])
+            self.assertEqual(icon.status_code, 200)
+            self.assertEqual(icon.headers["content-type"], "image/jpeg")
+            with Image.open(BytesIO(icon.content)) as opened:
+                self.assertEqual(opened.size, (80, 80))
+            preview = client.get("/api/fallback/track", params={"id": group["id"], "key": key}).json()
+            self.assertEqual((preview["width"], preview["height"]), (side, side))
+            self.assertEqual(preview["status"], "green")
+            self.assertEqual(path.read_bytes(), original)
             self.assertEqual(client.get("/api/artist/comp-report?id=A").json()[0]["tracks"][0]["status"], "green")
             changed = artwork(side, "red")
             self.assertEqual(status()["status"], "purple")
@@ -676,6 +684,109 @@ class Postgres(unittest.TestCase):
             with catalog.connect() as db:
                 db.execute("UPDATE compilation_track_artwork SET outcome='embedded-unresolved' WHERE track_path=?", (str(path),))
             self.assertEqual(status()["status"], "blue")
+
+    def test_comp_cover_match_reopens_only_verified_identical_covers(self):
+        from webgui.services import core, compilation
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root/"v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        rows = navidrome_api(self, store)
+        template = rows.pop()
+        audio = (music/template["path"]).read_bytes()
+        folder = music/"Compilations"/"Jaar"
+        folder.mkdir(parents=True)
+        paths = [folder/f"{i}.mp3" for i in range(4)]
+        for i, path in enumerate(paths):
+            path.write_bytes(audio)
+            rows.append(dict(template, id=f"jaar-{i}", albumId="jaar", album="Jaar",
+                             path=path.relative_to(music).as_posix()))
+        with TestClient(create_app(store, token=TOKEN, start_worker=False)) as client:
+            enroll(client)
+            client.headers["X-Splined"] = "review"
+            self.assertEqual(client.post("/refresh").json(), {"tracks": 5})
+            service = client.app.state.context.require()
+            service.runtime.cfg["output"]["skip_save_comp_identity_verification"] = True
+            catalog = service.catalog
+            album = "nd:house:1:jaar"
+            def picture(color):
+                data = BytesIO()
+                Image.new("RGB", (catalog.comp_thumbnail_side,) * 2, color).save(data, "JPEG")
+                return data.getvalue()
+
+            common, distinct = picture("orange"), picture("green")
+            cover = folder/"Cover.JPG"
+            cover.write_bytes(common)
+            targets = []
+            for i, path in enumerate(paths):
+                body = distinct if i == 2 else common
+                tags = ID3(path)
+                tags.setall("APIC", [APIC(mime="image/jpeg", type=3, data=body)])
+                tags.save(path)
+                targets.append(dict(album_id=album, track_key=f"jaar-{i}", sha256=hashlib.sha256(body).hexdigest()))
+            original = [path.read_bytes() for path in paths]
+            digest = targets[0]["sha256"]
+
+            def status(i):
+                return catalog.comp_track_status(album, f"jaar-{i}")
+
+            def save(items):
+                return client.post("/api/fallback/save-existing-artwork", json={"tracks": items}).json()
+
+            def reset(items, **options):
+                return client.post("/api/fallback/reset-cover-matches",
+                                   json={"tracks": items, "confirmed": True, **options})
+
+            self.assertEqual([r["cover_match_sha256"] for r in save(targets[:3])], [digest, digest, ""])
+            self.assertEqual([status(i)["cover_match_sha256"] for i in range(4)], [digest, digest, "", ""])
+            self.assertEqual(reset(targets[:1], confirmed=False).status_code, 400)
+            self.assertEqual(reset(targets[:1]).status_code, 403)
+            service.runtime.cfg["mode"] = "write"
+            # Explicitly review already-green tracks without a reset. Each
+            # must reach local discovery. Skipping keeps verification intact.
+            with patch.object(core, "read_input", return_value="b") as ask, \
+                 patch.object(core, "compilation_resolve_interactive_identity", side_effect=AssertionError("release search")), \
+                 patch.object(core, "compilation_credential_options", return_value=Mock()), \
+                 patch.object(compilation, "lookup_recording_artist_ids", side_effect=AssertionError("recording lookup")):
+                service.run_comp(dict(album_id=album, track_keys=["jaar-0", "jaar-1"]), Mock())
+            self.assertEqual(ask.call_count, 2)
+            self.assertTrue(all(call.kwargs["local_first"] for call in ask.call_args_list))
+            self.assertEqual([status(i)["cover_match_sha256"] for i in range(4)], [digest, digest, "", ""])
+            with catalog.connect() as db:
+                progress = db.execute("SELECT * FROM compilation_album_progress WHERE album_path=?", (str(folder),)).fetchone()
+                self.assertEqual((progress["completed_tracks"], progress["total_tracks"]), (3, 4))
+            self.assertEqual(reset([targets[0]] * 2).status_code, 400)
+            self.assertEqual(reset(targets[:3]).status_code, 400)  # same dimensions, different cover
+            self.assertEqual(reset([targets[0], targets[3]]).status_code, 400)  # pending identical cover
+            self.assertEqual(status(0)["status"], "green")  # atomic rollback
+            cover.write_bytes(distinct)
+            self.assertEqual(reset(targets[:2]).status_code, 400)
+            cover.write_bytes(common)
+            paths[1].write_bytes(original[2])
+            self.assertEqual(status(1)["status"], "purple")
+            self.assertFalse(status(1)["cover_match_sha256"])
+            self.assertEqual(reset(targets[:2]).status_code, 400)
+            paths[1].write_bytes(original[1])
+            result = reset(targets[:2])
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json()["reopened"], 2)
+            self.assertTrue(result.json()["thumbnails"][digest])
+            self.assertEqual([status(i)["status"] for i in range(4)], ["blue", "blue", "green", "blue"])
+            self.assertEqual([status(i)["reapply_matching"] for i in range(4)], [True, True, False, False])
+            self.assertFalse(status(0)["save_existing_sha256"])
+            self.assertFalse(save(targets[:1])[0]["saved"])
+            self.assertTrue(status(3)["save_existing_sha256"])
+            self.assertEqual([path.read_bytes() for path in paths], original)
+            self.assertEqual(cover.read_bytes(), common)
+            with catalog.connect() as db:
+                progress = db.execute("SELECT * FROM compilation_album_progress WHERE album_path=?", (str(folder),)).fetchone()
+                self.assertEqual((progress["completed_tracks"], progress["status"]), (1, "incomplete"))
+            paths[0].write_bytes(original[2])
+            self.assertFalse(status(0)["reapply_matching"])
+            self.assertTrue(save([dict(targets[0], sha256=targets[2]["sha256"])])[0]["saved"])
+            self.assertEqual(status(0)["status"], "green")
+            self.assertFalse(status(0)["cover_match_sha256"])
 
     def test_comp_reuses_verified_cover_across_compilations(self):
         from webgui.services import core, scan, compilation
@@ -994,6 +1105,18 @@ class Postgres(unittest.TestCase):
                 first = save(targets[:3])
                 self.assertEqual(first.status_code, 200, first.text)
                 self.assertEqual([item["saved"] for item in first.json()], [True] * 3)
+                # Opening one verified track in a multi-track report must not
+                # re-check the other files or enumerate the album again.
+                album, key = targets[1]["album_id"], targets[1]["track_key"]
+                directory = catalog.navidrome_directory
+                with patch.object(catalog, "fallback_tracks", side_effect=AssertionError("album scan")), \
+                     patch.object(directory, "contains_track", wraps=directory.contains_track) as contains:
+                    preview = catalog.fallback_track_preview(album, key)
+                self.assertEqual((preview["key"], preview["title"]), (key, titles[1]))
+                self.assertTrue(preview["image"])
+                self.assertEqual({call.args[:2] for call in contains.call_args_list}, {(album, key)})
+                with self.assertRaises(KeyError):
+                    catalog.fallback_track_preview(album, targets[3]["track_key"])
                 with catalog.connect() as db:
                     self.assertEqual(db.execute("SELECT count(*) FROM tracks").fetchone()[0], 10)
                     # Previously released builds inserted path keys alongside the imported IDs.
@@ -1009,6 +1132,8 @@ class Postgres(unittest.TestCase):
                     self.assertEqual([t["key"] for t in catalog.fallback_tracks(album)], [target["track_key"]])
                     hydrated = service.hydrate_tracks(album, refresh_embedding_stats=False)
                     self.assertEqual([t["track_key"] for t in hydrated], [target["track_key"]])
+                    with self.assertRaises(KeyError):
+                        catalog.fallback_track_preview(album, hydrated[0]["path"])
                     self.assertEqual(catalog.comp_track_status(album, target["track_key"])["save_existing_sha256"], digest)
                     self.assertEqual(save([dict(target, track_key=hydrated[0]["path"])]).status_code, 400)
                 self.assertEqual(save([dict(targets[3], track_key="Record-3")]).status_code, 400)

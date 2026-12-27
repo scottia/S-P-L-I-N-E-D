@@ -7,6 +7,7 @@ from collections import Counter, OrderedDict
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import lru_cache
 import hashlib
 import hmac
 from hashlib import sha256
@@ -18,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+from stat import S_ISREG
 import tempfile
 import time
 import psycopg
@@ -431,6 +433,21 @@ def inside(path: Path, root: Path) -> bool:
 
 
 
+def _comp_cover_files(folder, directory_stamp):
+    # One directory scan per album, even when checking hundreds of tracks.
+    return tuple(p for p in folder.iterdir() if p.stem.casefold() == "cover"
+                 and p.suffix.casefold() in IMAGE_EXTENSIONS)
+
+
+def _comp_cover_digest(path, stamp):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+_cached_comp_cover_files = lru_cache(maxsize=128)(_comp_cover_files)
+_cached_comp_cover_digest = lru_cache(maxsize=256)(_comp_cover_digest)
+
+
 def animated_canonical_cover(folder: Path) -> bool:
     try:
         path = folder / "cover.webp"
@@ -506,8 +523,8 @@ def embedded_track_artwork_bytes(path: Path, *, strict: bool = False) -> bytes |
     return artwork
 
 
-def _comp_row_thumbnail(artwork: bytes) -> str | None:
-    """Render a list preview from the front picture already read for the report."""
+def _comp_row_jpeg(artwork: bytes) -> bytes | None:
+    """Render a small list image without preparing a full-size editor preview."""
     try:
         with Image.open(BytesIO(artwork)) as image:
             if image.format not in {"JPEG", "PNG", "WEBP"} or image.width * image.height > 64 * 1024 * 1024:
@@ -517,7 +534,12 @@ def _comp_row_thumbnail(artwork: bytes) -> str | None:
             ImageOps.exif_transpose(image).convert("RGB").save(output, format="JPEG", quality=82)
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         return None
-    return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+    return output.getvalue()
+
+
+def _comp_row_thumbnail(artwork: bytes) -> str | None:
+    thumbnail = _comp_row_jpeg(artwork)
+    return "data:image/jpeg;base64," + base64.b64encode(thumbnail).decode("ascii") if thumbnail else None
 
 
 def embedded_track_image(path: Path, *, cache: Path | None = None) -> bytes | None:
@@ -881,11 +903,14 @@ class Catalog:
             "status": "green" if width == height == side else "purple",
         }, album_id)])
 
-    def _saved_comp_classifications(self, db, album_ids=None):
+    def _saved_comp_classifications(self, db, album_ids=None, *, track_key=None):
         if not isinstance(self.database, Database) or album_ids == []:
             return {}
         scope = "" if album_ids is None else " AND tracks.album_key IN (" + ",".join("?" for _ in album_ids) + ")"
         parameters = (WEB_COMP_CLASSIFICATION + ":", WEB_COMP_CLASSIFICATION, *(album_ids or ()))
+        if track_key is not None:
+            scope += " AND tracks.track_key=?"
+            parameters += (track_key,)
         rows = db.execute(
             "SELECT tracks.track_key,tracks.album_key,tracks.path,tracks.file_size,tracks.file_mtime_ns,"
             "cache_entries.payload_json,cache_entries.updated_at AS verified_at,artwork.artwork_sha256 "
@@ -4710,6 +4735,10 @@ class Catalog:
         }
 
     def fallback_tracks(self, album_id: str) -> list[dict[str, object]]:
+        return self._fallback_rows(album_id)
+
+    def _fallback_rows(self, album_id: str, *, track_key: str | None = None) -> list[dict[str, object]]:
+        """Apply the same report eligibility checks to the list or to one selected row."""
         with closing(self.connect()) as db:
             album = db.execute(
                 "SELECT albums.album_key,albums.path,albums.compilation,albums.musicbrainz_albumid,"
@@ -4725,16 +4754,25 @@ class Catalog:
             if not inside(folder, self.music):
                 raise ValueError("Fallback Album is outside the configured music library")
             has_ledger = db.execute("SELECT 1 FROM (SELECT table_name AS name, 'table' AS type FROM information_schema.tables WHERE table_schema=current_schema()) AS local_tables WHERE type='table' AND name='compilation_track_artwork'").fetchone() is not None
-            rows = db.execute(
-                "SELECT track_key, path, title, artist_name FROM tracks WHERE album_key=? ORDER BY path COLLATE NOCASE",
-                (album_id,),
-            ).fetchall()
+            query = "SELECT track_key, path, title, artist_name FROM tracks WHERE album_key=?"
+            if track_key is None:
+                rows = db.execute(query + " ORDER BY path COLLATE NOCASE", (album_id,)).fetchall()
+            else:
+                rows = db.execute(query + " AND track_key=?", (album_id, track_key)).fetchall()
+                # Only a genuinely unindexed standalone folder has path keys.
+                # A missing key must never fall through to another file in an indexed album.
+                if not rows and (self.navidrome_connected or db.execute(
+                    "SELECT 1 FROM tracks WHERE album_key=? LIMIT 1", (album_id,)
+                ).fetchone()):
+                    return []
             completed = set()
             if has_ledger:
-                completed = {str(row[0]).casefold() for row in db.execute(
-                    "SELECT track_path FROM compilation_track_artwork WHERE outcome IN ('embedded-replaced','embedded-existing')",
-                )}
-            saved = self._saved_comp_classifications(db, [album_id])
+                ledger = "SELECT track_path FROM compilation_track_artwork WHERE outcome IN ('embedded-replaced','embedded-existing')"
+                records = db.execute(ledger) if track_key is None else db.execute(
+                    ledger + " AND track_path=?", (rows[0]["path"] if rows else track_key,)
+                )
+                completed = {str(row[0]).casefold() for row in records}
+            saved = self._saved_comp_classifications(db, [album_id], track_key=track_key)
         directory = self.navidrome_directory
         tracks = [
             {
@@ -4757,8 +4795,12 @@ class Catalog:
             if (not directory or directory.contains_track(album_id, row["track_key"], row["path"]))
             and inside(Path(row["path"]), folder)
         ]
-        if not tracks and not self.navidrome_connected:
-            # Windows fills an older uncached fallback from this folder only.
+        if not tracks and not self.navidrome_connected and (track_key is None or not rows):
+            if track_key is None:
+                paths = sorted(folder.iterdir(), key=lambda item: item.name.casefold())
+            else:
+                candidate = folder / Path(track_key).name
+                paths = [candidate] if str(candidate) == track_key and inside(candidate, folder) else []
             tracks = [
                 {
                     "key": str(path), "path": str(path), "title": path.stem,
@@ -4769,9 +4811,7 @@ class Catalog:
                     ),
                     "thumbnail": None,
                 }
-                for path in sorted(
-                    folder.iterdir(), key=lambda item: item.name.casefold()
-                )
+                for path in paths
                 if path.is_file()
                 and not path.is_symlink()
                 and path.suffix.casefold() in AUDIO_EXTENSIONS
@@ -4779,9 +4819,10 @@ class Catalog:
         return tracks
 
     def fallback_track_preview(self, album_id: str, track_key: str) -> dict[str, object]:
-        track = next((item for item in self.fallback_tracks(album_id) if item["key"] == track_key), None)
-        if track is None:
+        rows = self._fallback_rows(album_id, track_key=track_key)
+        if not rows:
             raise KeyError("COMP track not found")
+        track = rows[0]
         folder = self.storage.path("comp_report") if self.storage else None
         artwork = embedded_track_image(Path(track["path"]), cache=folder)
         metadata: dict[str, object] = {"image": None, "width": 0, "height": 0, "bytes": 0}
@@ -4812,11 +4853,11 @@ class Catalog:
         folder, path = Path(row["album_path"]), Path(row["track_path"])
         if not recorded or not inside(folder, self.music) or not inside(path, folder):
             raise KeyError("Recorded COMP thumbnail not found")
-        folder = self.storage.path("comp_report") if self.storage else None
-        artwork = embedded_track_image(path, cache=folder)
-        if not artwork:
+        artwork = embedded_track_artwork_bytes(path)
+        thumbnail = _comp_row_jpeg(artwork) if artwork else None
+        if not thumbnail:
             raise KeyError("Recorded COMP thumbnail is unavailable")
-        return artwork
+        return thumbnail
 
     def artist_comp_albums(self, artist_id: str, *, overview=False) -> list[dict[str, object]]:
         """Return indexed COMP cards without touching every track on disk."""
@@ -5052,6 +5093,27 @@ class Catalog:
             })
         return list(groups.values())
 
+    def comp_cover_digests(self, folder: Path, *, fresh=False) -> set[str]:
+        """Only physical album covers count. Never compare resized display thumbnails."""
+        digests = set()
+        try:
+            directory = folder.stat()
+            files = _comp_cover_files if fresh else _cached_comp_cover_files
+            digest = _comp_cover_digest if fresh else _cached_comp_cover_digest
+            paths = files(folder, (directory.st_ino, directory.st_mtime_ns))
+        except OSError:
+            return digests
+        for path in paths:
+            try:
+                stat = path.lstat()
+                if not S_ISREG(stat.st_mode):
+                    continue
+                stamp = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+                digests.add(digest(path, stamp))
+            except OSError:
+                continue
+        return digests
+
     def comp_track_status(
         self, album_id: str, track_key: str, *, expected_artwork_sha256: str = "",
     ) -> dict[str, object]:
@@ -5074,8 +5136,8 @@ class Catalog:
             if not inside(folder, self.music) or not inside(path, folder) or not path.is_file():
                 raise ValueError("COMP track is outside the configured music library")
             recorded = db.execute(
-                "SELECT artwork_sha256 FROM compilation_track_artwork WHERE track_path=? "
-                "AND outcome IN ('embedded-replaced','embedded-existing')", (str(path),),
+                "SELECT artwork_sha256,outcome,source_locator FROM compilation_track_artwork "
+                "WHERE track_path=?", (str(path),),
             ).fetchone()
 
         artwork = embedded_track_artwork_bytes(path, strict=True)
@@ -5090,11 +5152,15 @@ class Catalog:
                 pass
         side = self.comp_thumbnail_side
         preferred = width == height == side
-        if not recorded:
+        if not recorded or recorded["outcome"] not in ("embedded-replaced", "embedded-existing"):
+            reset = bool(recorded and recorded["outcome"] == "embedded-unresolved"
+                         and recorded["source_locator"] == "comp-cover-reset"
+                         and digest and recorded["artwork_sha256"] == digest)
             return {"status": states["pending_artwork"], "completed": False, "repairable": False,
                     "artwork_present": bool(width and height), "width": width, "height": height,
                     "thumbnail": _comp_row_thumbnail(artwork) if width and height else None,
-                    "save_existing_sha256": digest if preferred else "", "side": side}
+                    "cover_match_sha256": "", "reapply_matching": reset,
+                    "save_existing_sha256": digest if preferred and not reset else "", "side": side}
 
         # A repair verifies the newly written bytes before updating the saved
         # digest. Ordinary report reads must match the existing verified cover.
@@ -5107,6 +5173,8 @@ class Catalog:
                 "status": states[condition], "width": width, "height": height, "side": self.comp_thumbnail_side,
             }, album_id)
         return {"status": states[condition], "completed": True,
+                "cover_match_sha256": digest if preferred and matches and digest in self.comp_cover_digests(folder) else "",
+                "reapply_matching": False,
                 "repairable": bool(matches and width and height and not preferred),
                 "width": width, "height": height, "side": side,
                 "artwork_present": bool(width and height), "save_existing_sha256": "",
