@@ -761,6 +761,7 @@ async function writeArtwork() {
     if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
     if (result.image) Object.assign(track, {image: result.image, width: result.width, height: result.height, bytes: result.bytes});
     await refreshVisibleCompTrackStatuses([{albumId: scope.album_id, trackKey: scope.track_key}]);
+    if (result.musicbrainz_retry) offerUploadedCompRetry(scope.album_id, result);
     state.upscalePreview = null; state.renderedPreview.comp = null; state.fx.comp = {};
     if (state.fit) delete state.fit.comp;
     state.compThumbnailPreview = null; state.pendingCompWrite = null;
@@ -769,7 +770,9 @@ async function writeArtwork() {
     const finished = result.completed && typeof displayProfiles !== "undefined" && displayProfiles.finishCompResults(selectedScope);
     setStatus(result.completed
       ? `Embedded COMP track · ${result.file} · ${result.width} × ${result.height}` + (finished ? " · COMP Report complete" : "")
-      : `Artwork embedded and verified · ${result.file} · authoritative IDs remain unresolved, so this track stays blue`, "ready");
+      : result.musicbrainz_retry ? `Artwork embedded · ${result.musicbrainz_retry.message} · Retry verification without uploading again`
+      : `Artwork embedded and verified · ${result.file} · authoritative IDs remain unresolved, so this track stays blue`,
+      result.musicbrainz_retry ? "error" : "ready");
     return;
   }
   if (state.editorMode === "album") {
@@ -2161,6 +2164,18 @@ async function refreshOpenCompReport() {
   refreshCompLibraryStatus(); renderHero(); renderCandidates(); renderReview();
   await refreshVisibleCompTrackStatuses(targets);
 }
+function offerUploadedCompRetry(albumId, result) {
+  // Only retry verification of the picture we just read back. A replaced
+  // picture, a completed track or a different report gets no retry action.
+  const group = compReportGroups().find(group => group.id === albumId);
+  const track = group?.tracks.find(item => item.key === result.track_key);
+  if (!track || !result.artwork_sha256 || track.save_existing_sha256 !== result.artwork_sha256
+      || displayedCompTrackStatus(track) !== "blue" || track.completed) return;
+  track.saveMusicBrainzRetry = result.musicbrainz_retry;
+  track.saveError = `Artwork embedded · ${result.musicbrainz_retry.message} · Retry verification without uploading again`;
+  renderCompWorkspace();
+}
+
 async function refreshQueuedAlbumAfterSave(job = null) {
   if (job?.kind === "comp") {
     const artistId = String(job.payload?.artist_id || "");
@@ -2175,6 +2190,7 @@ async function refreshQueuedAlbumAfterSave(job = null) {
       const selection = () => artistId ? state.compTrack : state.fallbackTrack;
       const selected = selection();
       await refreshVisibleCompTrackStatuses(trackKeys.map(trackKey => ({albumId, trackKey})));
+      if (inScope()) for (const result of job.result?.upload_retries || []) offerUploadedCompRetry(albumId, result);
       if (!inScope() || !selected || selected !== selection() || (artistId && selected.albumId !== albumId)
           || !trackKeys.includes(selected.key) || compTrackVerified(selected)) return;
       const saved = await api("/api/fallback/track?id=" + encodeURIComponent(albumId)

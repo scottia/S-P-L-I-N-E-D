@@ -650,6 +650,74 @@ class Postgres(unittest.TestCase):
             self.assertEqual((visible["embedded_validation"], visible["embedded"]), ("verified", 2))
             self.assertTrue(visible["static_cover_found"])
 
+    def test_manual_upload_checks_current_credits_and_retries_without_reembedding(self):
+        from webgui import provider_requests as providers
+        from webgui.services import compilation, core
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store, _ = connected_categories(self, root)
+        disposable_postgres(self, store)
+        app = create_app(store, token=TOKEN, start_worker=False)
+        client = self.enterContext(TestClient(app))
+        enroll(client)
+        client.headers["X-Splined"] = "review"
+        self.assertEqual(client.post("/refresh").json(), {"tracks": 4})
+        service = app.state.context.require()
+        group = client.get("/api/artist/comp-report?id=A").json()[0]
+        key = group["tracks"][0]["key"]
+        payload = dict(artist_id="A", album_id=group["id"], track_keys=[key])
+        path = root / "music/Collections/Charts/track.mp3"
+        credits = [ARTIST, "cccccccc-cccc-4ccc-accc-cccccccccccc", "dddddddd-dddd-4ddd-addd-dddddddddddd"]
+        tags = ID3(path)
+        tags.add(TXXX(encoding=3, desc="MusicBrainz Artist Id", text=["; ".join(credits)]))
+        tags.save()
+        original_ids = core.read_track(path).artist_mbid
+        with service.catalog.connect() as db:
+            db.execute("UPDATE albums SET musicbrainz_albumid=''")
+        service.runtime.cfg["mode"] = "write"
+        options = {"retry_max": 1, "min_delay": 0.05, "recording_timeout": 8}
+        (service.runtime.credentials / "musicbrainz.json").write_text(json.dumps({"options": options}))
+        http = Mock()
+        ok = Mock(status_code=200)
+        ok.json.return_value = {"id": RECORDING, "artist-credit": [{"artist": {"id": i}} for i in credits]}
+        http.get.side_effect = [Mock(status_code=503, headers={}), ok]
+        image = BytesIO()
+        Image.new("RGB", (600, 600), "orange").save(image, format="JPEG")
+        def choose(*args, **kwargs):
+            return json.dumps({"action":"webgui-embed-upload", "artwork":{"image": service.catalog.image(image.getvalue())}})
+        with patch.object(service, "_navidrome_comp_match", return_value=False), \
+             patch.object(service, "_comp_local_artwork_rows", return_value=[]), \
+             patch.object(core, "compilation_resolve_interactive_identity",
+                          return_value=compilation.DiscoveryResolution((), "MusicBrainz returned HTTP 503")), \
+             patch.object(core, "read_input", side_effect=choose) as ask, \
+             patch.object(core, "Http", return_value=http), \
+             patch.object(providers, "musicbrainz", providers.MusicBrainzRequests()):
+            result = service.run_comp(payload, Mock())
+            self.assertEqual((result["installed"], result["unresolved"]), (1, 1))
+            retry, = result["upload_retries"]
+            self.assertIn("503", retry["musicbrainz_retry"]["message"])
+            self.assertEqual(retry["track_key"], key)
+            embedded = path.read_bytes()
+            status = service.catalog.comp_track_status(group["id"], key)
+            self.assertEqual(status["save_existing_sha256"], retry["artwork_sha256"])
+            target = dict(track_key=key, album_id=group["id"], sha256=retry["artwork_sha256"])
+            saved = client.post("/api/fallback/save-existing-artwork", json={
+                "artist_id": "A", "tracks": [target], "musicbrainz_retry": True,
+            })
+            self.assertTrue(saved.json()[0]["saved"], saved.text)
+            self.assertEqual(http.get.call_count, 2)
+            ask.assert_called_once()
+            self.assertEqual(path.read_bytes(), embedded)
+            self.assertEqual(core.read_track(path).artist_mbid, original_ids)
+            # A later independent upload can now use the saved local credits
+            # immediately, even though the discovery service is still down.
+            image = BytesIO()
+            Image.new("RGB", (600, 600), "purple").save(image, format="JPEG")
+            second = service.run_comp(payload, Mock())
+            self.assertEqual((second["installed"], second["unresolved"]), (1, 0))
+            self.assertNotIn("upload_retries", second)
+            self.assertEqual(http.get.call_count, 2)
+            self.assertEqual(core.read_track(path).artist_mbid, original_ids)
+
     def test_save_comp_retries_only_transient_musicbrainz_failures(self):
         from webgui import provider_requests as providers
         from webgui.services import core

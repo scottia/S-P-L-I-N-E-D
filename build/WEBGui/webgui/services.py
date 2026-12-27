@@ -3623,7 +3623,8 @@ class Services:
             row["album_key"], [track_key]
         )
         refreshed = refreshed_rows[0] if refreshed_rows else record
-        authority_validated = matched or self._comp_track_authority_validated(path)
+        with provider_requests.musicbrainz_lookup() as lookup:
+            authority_validated = matched or self._comp_track_authority_validated(path)
         completed = self._record_comp_track_artwork(
             row,
             refreshed,
@@ -3659,6 +3660,7 @@ class Services:
             "status": "green" if completed else "blue",
             "completed": completed,
             "authority_required": not completed,
+            **({"musicbrainz_retry": lookup.retry_info()} if not completed and lookup.failure else {}),
             "width": info["width"],
             "height": info["height"],
             "bytes": len(body),
@@ -4332,11 +4334,37 @@ class Services:
                 track, recording_mbid, artist_mbids
             )
 
+        upload_retries = []
+        pending_uploads = {}
+        verify_identity = self._comp_identity_verifier()
+
+        def verify_uploaded_identity(track):
+            if callable(progress):
+                progress({"message": "Checking uploaded artwork credits · " + str(track.title or track.path.name)})
+            if self._navidrome_comp_match(track):
+                return True
+            recording = core.valid_mbid(str(track.recording_mbid or ""))
+            artists = compilation._mbids(track.artist_mbid or "")
+            if not recording or not artists:
+                return False
+            with provider_requests.musicbrainz_lookup() as lookup:
+                verified = verify_identity(recording, artists, lookup=lookup)
+            if not verified and lookup.failure:
+                pending_uploads[str(track.path)] = lookup.retry_info()
+            return verified
+
         def refresh_verified_track(track, artwork):
             track_key = keys_by_path.get(str(Path(track.path)), "")
             self.hydrate_selected_tracks(
                 row["album_key"], [track_key]
             )
+            # Only offer a verification retry after a successful write and readback.
+            if retry_info := pending_uploads.pop(str(track.path), None):
+                upload_retries.append({
+                    "track_key": track_key,
+                    "artwork_sha256": hashlib.sha256(artwork).hexdigest(),
+                    "musicbrainz_retry": retry_info,
+                })
 
         discovery_state = getattr(self, "_compilation_discovery_state", None)
         if discovery_state is None:
@@ -4365,13 +4393,16 @@ class Services:
                 refresh_verified_track=refresh_verified_track,
                 embed_matching_tracks=embed_matching_tracks,
                 local_artwork_lookup=self._comp_local_artwork_rows,
-                verify_comp_identity=self._comp_identity_verifier(),
+                verify_comp_identity=verify_identity,
+                verify_uploaded_identity=verify_uploaded_identity,
                 musicbrainz_results_first=True,
                 selected_artist_name=str(payload.get("artist_name", "")),
                 selected_artist_id=str(payload.get("selected_artist_mbid", "")),
             )
         self.refresh_comp_track_baseline(row)
         result = asdict(summary)
+        if upload_retries:
+            result["upload_retries"] = upload_retries
         states = comp_report_policy()["batch"]["completion_states"]
         result["batch_state"] = (
             states[2] if summary.failed

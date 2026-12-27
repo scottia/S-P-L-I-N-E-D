@@ -1579,6 +1579,7 @@ def run_manual_compilation_album(
     embed_matching_tracks: Any | None = None,
     local_artwork_lookup: Any | None = None,
     verify_comp_identity: Any | None = None,
+    verify_uploaded_identity: Any | None = None,
     musicbrainz_results_first: bool = False,
     selected_artist_name: str = "",
     selected_artist_id: str = "",
@@ -2603,6 +2604,21 @@ def run_manual_compilation_album(
                     selected, cfg
                 )
             if mode == "write":
+                # A manual upload can follow failed discovery. Check the file's
+                # original credits independently of the chosen picture, just
+                # as Save COMP would. Never validate an unconfirmed ID edit.
+                if (selected.ref.id == "uploaded-cover" and selected.source == "local-files"
+                        and verify_uploaded_identity and not authority_completion_validated
+                        and not authority_edit_pending and len(recording_ids) == 1
+                        and authority["recording_id"] == recording_ids[0]
+                        and authority["artist_id"] in artist_ids):
+                    before = track.path.stat()
+                    authority_completion_validated = verify_uploaded_identity(track)
+                    after = track.path.stat()
+                    if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
+                        raise ValueError("Track changed during verification. Reopen the report and check it again")
+                    if core.ui_cancelled():
+                        raise core.InteractionCancelled()
                 core.compilation_replace_embedded(
                     track.path, artwork, image_format, info
                 )
@@ -2656,6 +2672,8 @@ def run_manual_compilation_album(
                 summary.read_only += 1
                 action = "READ-ONLY (would replace embedded art)"
                 semantic = core.yellow
+        except core.InteractionCancelled:
+            raise
         except QueuedArtworkVerificationError:
             # A queued WebGUI write that cannot be read back must fail the job,
             # not fall through as an ordinary per-track provider miss.
