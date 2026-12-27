@@ -1289,9 +1289,9 @@ def _search_recording_candidates(
     found: list[DiscoveryCandidate] = []
     detailed = 0
     recording_policy = comp_report_policy()["recording_search"]
-    for hit in payload.get("recordings", []):
-        if not isinstance(hit, dict):
-            continue
+    # Inspect all supplied releases before requesting any missing details.
+    hits = (hit for hit in payload.get("recordings", []) if isinstance(hit, dict))
+    for hit in sorted(hits, key=lambda item: not item.get("releases")):
         if artist_mbid and artist_mbid not in _credit_mbids(hit.get("artist-credit")):
             continue
         try:
@@ -1306,7 +1306,7 @@ def _search_recording_candidates(
         if not rank_by_search_score and recording_id != tagged_recording_mbid:
             score = min(score, int(recording_policy["maximum_non_exact_score"]))
         recording = hit
-        if not hit.get("releases") and detailed < int(recording_policy["detail_lookup_limit"]):
+        if not found and not hit.get("releases") and detailed < int(recording_policy["detail_lookup_limit"]):
             detailed += 1
             details, lookup_error = _request_musicbrainz_entity(
                 http,
@@ -1581,10 +1581,8 @@ def _interactive_work_candidates(
                 match_basis="related-work",
                 comp_release_only=True,
             ))
-            if len(lookup.get("releases") or []) >= 25 and found:
-                break
-        if found:
-            return found, ""
+            if found:
+                return found, ""
     return [], last_error
 
 
@@ -1608,7 +1606,6 @@ def _same_title_artist_album_candidates(core, http, headers, options, artist_mbi
         recording_id = next(iter(_mbids(hit.get("id"))), "")
         if not recording_id:
             continue
-        releases = []
         for offset in range(0, 500, 100):
             page, error = _request_musicbrainz_entity(
                 http, f"{core.MB_BASE}/release",
@@ -1619,16 +1616,18 @@ def _same_title_artist_album_candidates(core, http, headers, options, artist_mbi
             if page is None:
                 return matches, error
             rows = page.get("releases") or []
-            releases.extend(release for release in rows if
+            releases = [release for release in rows if
                 str((release.get("release-group") or {}).get("primary-type") or "").casefold() == "album"
-                and artist_mbid in _credit_mbids(release.get("artist-credit")))
+                and artist_mbid in _credit_mbids(release.get("artist-credit"))]
+            matches.extend(item for item in _project_discovery_candidates(
+                hit | {"releases": releases},
+                score=min(int(hit["score"]), policy["maximum_non_exact_score"]),
+                match_basis="same-artist-title", comp_release_only=True,
+            ) if _artist_names_compatible(artist_name, item.release_artist))
+            if matches:
+                return matches, ""
             if not rows or offset + len(rows) >= int(page.get("release-count", offset + len(rows))):
                 break
-        matches.extend(item for item in _project_discovery_candidates(
-            hit | {"releases": releases},
-            score=min(int(hit["score"]), policy["maximum_non_exact_score"]),
-            match_basis="same-artist-title", comp_release_only=True,
-        ) if _artist_names_compatible(artist_name, item.release_artist))
     return matches, ""
 
 
@@ -1803,7 +1802,7 @@ def resolve_interactive_identity_matches(
                     comp_release_only=True,
                 )
             )
-            if _discovery_family_count(candidates) <= 1:
+            if not candidates:
                 work_candidates, work_error = _interactive_work_candidates(
                     core,
                     http,
@@ -1821,18 +1820,9 @@ def resolve_interactive_identity_matches(
                 "official release was found."
             )
 
-    finalized_exact = _finalize_discovery_candidates(candidates)
-    needs_artist_album = not any(
-        item.release_class == "album"
-        and _artist_names_compatible(item.release_artist, friendly_artist)
-        for item in finalized_exact
-    )
-    should_search = (
-        not finalized_exact
-        or _discovery_family_count(finalized_exact) <= 1
-        or needs_artist_album
-    )
-    if should_search and local_title:
+    # Return the complete first usable response now. Additional recording
+    # and work queries are recovery, never a prerequisite to presenting art.
+    if not candidates and local_title:
         for candidate_artist_mbid, candidate_artist_name, _artist_score in resolved_artists:
             query = (
                 f"{_recording_title_clause(local_title)} "
@@ -1859,7 +1849,10 @@ def resolve_interactive_identity_matches(
                     f"{candidate_artist_name}: {search_error}"
                 )
 
-    if exact_valid and finalized_exact and needs_artist_album and local_title:
+            if candidates:
+                break
+
+    if exact_valid and not candidates and local_title:
         albums, search_error = _same_title_artist_album_candidates(
             core, http, headers, options, focused_artist_mbid, friendly_artist, local_title,
         )

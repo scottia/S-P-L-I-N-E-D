@@ -1522,6 +1522,7 @@ class Postgres(unittest.TestCase):
         Image.new("RGB", (180, 180), "blue").save(cover)
         first = music / rows[1]["path"]
         keys = [rows[1]["id"], "Copy", "Another"]
+        self.preferred_client = client
         return service, store, keys, first, duplicate, another, unrelated, cover
 
     def test_preferred_album_matches_whole_report(self):
@@ -1583,6 +1584,92 @@ class Postgres(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cover changed"):
             apply(keys, True)
         self.assertEqual(first.read_bytes(), saved)
+
+    def test_local_preferences_multiple_covers_and_verified_opt_in(self):
+        from webgui.services import core
+        service, store, keys, first, copy, other, alternate, cover = self.preferred_album_library()
+        album = "nd:house:1:Compilations/Other"
+        adapter = Mock()
+        adapter.cancelled.return_value = False
+        originals = [cover.parent / f"Second{i}.mp3" for i in (1, 2)]
+        untouched = {p: p.read_bytes() for p in [first, alternate, cover, *originals]}
+        with patch.object(core, "musicbrainz_request", side_effect=AssertionError("remote query")):
+            offers = service.comp_local_matches("A", [dict(album_id=album, track_key=k) for k in keys[1:]])
+            one = next(o for o in offers if o["keys"] == ["Copy"])
+            two = next(o for o in offers if "Another" in o["keys"])
+            a = dict(ref=one["ref"], track_keys=["Copy"])
+            b = dict(ref=two["ref"], track_keys=["Another"])
+            job = dict(artist_id="A", album_id=album, track_keys=keys[1:], local_matches=[a, b])
+            with patch.object(service, "refresh_comp_track_baseline", wraps=service.refresh_comp_track_baseline) as refresh:
+                result = service.run_comp(job, adapter)
+                self.assertEqual(refresh.call_count, 1)
+            self.assertEqual(result, dict(installed=2, verified=2, originals=0))
+            saved = ID3(copy).getall("APIC")[0].data
+            self.assertNotEqual(saved, ID3(other).getall("APIC")[0].data)
+            # The second track became verified. Reject the whole selection
+            # before installing a different cover on the first track.
+            a.update(ref=two["ref"], verified_keys=["Copy"])
+            with self.assertRaisesRegex(ValueError, "report changed"):
+                service.run_comp(job, adapter)
+            self.assertEqual(ID3(copy).getall("APIC")[0].data, saved)
+            job.update(track_keys=["Copy"], local_matches=[a])
+            self.assertEqual(service.run_comp(job, adapter)["verified"], 1)
+            self.assertEqual(ID3(copy).getall("APIC")[0].data, ID3(other).getall("APIC")[0].data)
+            for path, data in untouched.items():
+                self.assertEqual(path.read_bytes(), data)
+
+    def test_report_local_scan_and_confirmed_original_subset(self):
+        from webgui.services import core
+        service, store, keys, first, copy, other, alternate, cover = self.preferred_album_library()
+        album = "nd:house:1:Compilations/Other"
+        targets = [dict(album_id=album, track_key=k) for k in [*keys[1:], "Alternate"]]
+        adapter = Mock()
+        adapter.cancelled.return_value = False
+        src, sibling = [cover.parent / f"Second{i}.mp3" for i in (1, 2)]
+        initial = {file: file.read_bytes() for file in (first, copy, other, alternate, src, sibling, cover)}
+        with patch.object(core, "musicbrainz_request", side_effect=AssertionError("remote query")):
+            client = self.preferred_client
+            response = client.post("/api/comp/local-matches", json={"tracks": targets})
+            self.assertEqual(response.status_code, 200, response.text[:250])
+            offers = response.json()
+            self.assertEqual(len(offers), 2)
+            second = next(item for item in offers if item["title"] == "Second record")
+            self.assertEqual(second["keys"], sorted(keys[1:]))
+            self.assertEqual({item["key"] for item in second["originals"]}, {"Second1", "Second2"})
+            self.assertFalse(any("Alternate" in item["keys"] for item in offers))
+            artist = service.comp_local_matches("A", [*targets, dict(album_id="nd:house:1:Compilations", track_key=keys[0])])
+            self.assertEqual(next(i for i in artist if i["ref"] == second["ref"])["keys"], sorted(keys))
+            self.assertTrue(all(path.read_bytes() == data for path, data in initial.items()))
+            choice = dict(track_keys=["Copy"], ref=second["ref"], original_keys=["Second1"])
+            job = dict(album_id=album, track_keys=["Copy"], local_matches=[choice])
+            with patch.object(client.app.state.context, "jobs") as queue:
+                enqueue = queue.enqueue_comp_batch
+                enqueue.return_value = {"id": "batch"}
+                response = client.post("/api/jobs/comp-batch", json={"artist_id": "A", "groups": [job]})
+                self.assertEqual(response.status_code, 200, response.text[:250])
+                self.assertEqual(enqueue.call_args.args[0][0]["local_matches"], [choice])
+            with self.assertRaisesRegex(ValueError, "Confirm"):
+                service.run_comp(job, adapter)
+            choice.update(confirm_originals=True, original_keys=["Second2"])
+            with self.assertRaisesRegex(ValueError, "original"):
+                service.run_comp(job, adapter)
+            self.assertEqual(copy.read_bytes(), initial[copy])
+            choice.update(original_keys=["Second1"])
+            result = service.run_comp(job, adapter)
+            self.assertEqual(result, dict(installed=1, verified=1, originals=1))
+            self.assertEqual(ID3(src).getall("APIC")[0].data, ID3(copy).getall("APIC")[0].data)
+            for file in (first, alternate, sibling, other, cover):
+                self.assertEqual(file.read_bytes(), initial[file])
+            refreshed = service.comp_local_matches("", [dict(album_id="nd:house:1:Compilations", track_key=keys[0])])
+            self.assertTrue(any(o["verified_comp"] and not o["originals"] for o in refreshed))
+            with self.assertRaisesRegex(ValueError, "report changed"):
+                service.run_comp(job, adapter)
+            choice.update(track_keys=["Another"], original_keys=[])
+            job.update(track_keys=["Another"])
+            Image.new("RGB", (180, 180), "yellow").save(cover)
+            with self.assertRaisesRegex(ValueError, "cover or song changed"):
+                service.run_comp(job, adapter)
+            self.assertEqual(other.read_bytes(), initial[other])
 
     def test_album_report_preferences_are_confined_and_verified_by_song(self):
         from webgui.services import core, scan, compilation

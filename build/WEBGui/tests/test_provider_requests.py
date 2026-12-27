@@ -532,6 +532,87 @@ class ProviderRequests(TestCase):
                 self.assertIn(reason, str(issues))
         self.http.get.assert_called_once()
 
+    def test_comp_discovery_stops_at_first_usable_response(self):
+        from types import SimpleNamespace
+        artist, recording, release = [f"{letter*8}-aaaa-4aaa-aaaa-aaaaaaaaaaaa" for letter in "abc"]
+        track = SimpleNamespace(artist="Artist", title="Song", artist_mbid=artist, recording_mbid=recording)
+        credit = [{"artist": {"id": artist, "name": "Artist"}}]
+        self.http.get.side_effect = [
+            reply(200, dict(id=artist, name="Artist")), reply(503),
+            reply(200, {"id": recording, "title": "Song", "artist-credit": credit,
+                        "releases": [{"id": release, "title": "Only album", "status": "Official",
+                                      "release-group": {"primary-type": "Album"}}]}),
+        ]
+        with patch.object(core, "mb_headers", return_value=({}, None)), \
+             providers.musicbrainz_lookup(share_failures=True):
+            result = compilation.resolve_interactive_identity_matches(core, self.http, None, {}, track, self.options)
+        self.assertEqual([c.release_mbid for c in result.candidates], [release])
+        self.assertEqual(self.http.get.call_count, 3)
+
+    def test_recording_search_uses_complete_hits_before_requesting_missing_details(self):
+        artist, recording, release = [f"{letter*8}-aaaa-4aaa-aaaa-aaaaaaaaaaaa" for letter in "abc"]
+        hit = {"id": recording, "artist-credit": [{"artist": {"id": artist, "name": "Artist"}}],
+               "title": "Song", "score": 100}
+        album = {"id": release, "title": "Only album", "status": "Official",
+                 "release-group": {"primary-type": "Album"}}
+        self.http.get.side_effect = [reply(200, {"recordings": [
+            dict(hit, id="dddddddd-aaaa-4aaa-aaaa-aaaaaaaaaaaa"), dict(hit, releases=[album])]})]
+        found, error = compilation._search_recording_candidates(
+            core, self.http, {}, self.options, "Song", artist_mbid=artist, tagged_recording_mbid=recording)
+        self.assertFalse(error)
+        self.assertEqual([c.release_mbid for c in found], [release])
+        self.assertEqual(self.http.get.call_count, 1)
+
+    def test_interactive_failure_budget_does_not_restart_at_each_endpoint(self):
+        self.http.get.side_effect = [reply(503), reply(200), reply(503), reply(503), reply(503)]
+        with providers.musicbrainz_lookup(share_failures=True) as lookup:
+            self.assertEqual(self.lookup("first"), ({}, ""))
+            self.assertIn("503", self.lookup("second")[1])
+            self.assertIn("503", self.lookup("third")[1])
+            self.assertTrue(lookup.retry_info())
+        self.assertEqual(self.http.get.call_count, 5)
+        self.http.get.side_effect = [reply(200)]
+        with providers.musicbrainz_lookup(True, share_failures=True):
+            self.assertEqual(self.lookup("second"), ({}, ""))
+
+    def test_caa_multipicture_jpeg_previews_only_the_main_picture(self):
+        art = BytesIO()
+        Image.new("RGB", (90, 70), "red").save(
+            art, "MPO", save_all=True, append_images=[Image.new("RGB", (45, 35), "blue")])
+        response = reply(200)
+        response.content = art.getvalue()
+        with Image.open(BytesIO(response.content)) as original:
+            self.assertEqual((original.format, original.n_frames), ("MPO", 2))
+            expected = original.convert("RGB").tobytes()
+        from webgui.catalog import Catalog
+        self.http.get.return_value = response
+        root = Path(self.enterContext(TemporaryDirectory()))
+        service = Mock()
+        service.catalog = Catalog(root, root, root, root, cache=root)
+        with patch.object(core, "Http", return_value=self.http):
+            result = Services.musicbrainz_artwork_preview(service, {
+                "release_id": "2f8df4a1-0d9f-44e1-8eee-54bac9a4c132"})
+        with Image.open(service.catalog.image_source(result["image"])) as main:
+            self.assertEqual((main.format, main.size), ("PNG", (90, 70)))
+            self.assertEqual(main.convert("RGB").tobytes(), expected)
+        self.assertEqual(self.http.get.call_count, 1)
+
+    def test_group_art_converts_decodable_format_after_release_connection_failure(self):
+        art = BytesIO()
+        Image.new("RGB", (80, 60), "blue").save(art, "GIF")
+        ok = reply(200)
+        ok.content = art.getvalue()
+        self.http.get.side_effect = [requests.ConnectionError(), ok]
+        service = Mock()
+        service.catalog.image.side_effect = lambda data: data
+        with patch.object(core, "Http", return_value=self.http):
+            result = Services.musicbrainz_artwork_preview(service, {
+                "release_id": "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb",
+                "release_group_id": "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"})
+        self.assertEqual(result["entity"], "release-group")
+        with Image.open(BytesIO(result["image"])) as image:
+            self.assertEqual((image.format, image.size), ("PNG", (80, 60)))
+
     def test_missing_front_skips_repeat_but_preserves_group_fallback(self):
         image = BytesIO()
         Image.new("RGB", (32, 32)).save(image, "PNG")

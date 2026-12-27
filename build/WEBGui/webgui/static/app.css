@@ -381,6 +381,55 @@ html[data-theme=light] .classification-neutral{background:#5f6670}
 .workspace-dialog{max-width:min(1000px,94vw)}
 dialog.comp-match-dialog[open]{margin:auto;position:fixed;inset:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;gap:14px;width:min(550px,94vw);height:fit-content;max-height:85dvh;padding:18px;overflow:hidden;border:1px solid var(--line);border-radius:16px;background:var(--panel);color:var(--text)}
 .comp-match-dialog::backdrop{background:#0009}
+dialog.local-match-dialog[open]{
+  position:fixed;inset:0;margin:auto;width:min(1100px,95vw);height:min(820px,92dvh);
+  display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;gap:14px;padding:18px;
+  border-radius:16px;overflow:hidden;background:var(--panel);border:1px solid var(--line);color:var(--text)
+}
+.local-match-dialog::backdrop{background:#000a}
+.local-match-dialog [hidden]{display:none!important}
+.local-match-dialog h2{margin:0 0 4px;font-size:1.25rem}
+.local-match-dialog small{color:var(--muted);font-size:.85em}
+.local-match-dialog button{border:1px solid var(--line);background:var(--card);color:var(--text);padding:7px 12px;border-radius:18px;min-height:36px}
+.local-match-dialog button:hover:not(:disabled){border-color:var(--cyan);background:var(--selected)}
+.local-match-dialog button:disabled{opacity:.45}
+.local-match-heading,.local-match-tools,.local-match-actions{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.local-match-heading input,.local-match-dialog select{min-width:0;background:var(--window);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:8px}
+.local-match-heading input{width:min(45%,360px)}
+.local-match-dialog input[type=checkbox]{width:19px;height:19px;flex:none;accent-color:var(--green)}
+.local-match-columns{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:14px;min-height:0}
+.local-match-columns section{display:grid;grid-template-rows:42px minmax(0,1fr);min-height:0}
+.local-match-columns section>strong{align-self:center}
+.local-match-scroll{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.local-match-dialog .local-match-source,.local-match-track{
+  width:100%;display:grid;align-items:center;gap:10px;text-align:left;min-height:66px;padding:8px;
+  content-visibility:auto;contain-intrinsic-block-size:auto 66px
+}
+.local-match-dialog .local-match-source{grid-template-columns:46px minmax(0,1fr) auto;border-radius:10px;margin-bottom:5px;white-space:normal}
+.local-match-source img{width:46px;height:46px;object-fit:contain;border-radius:5px}
+.local-match-track{grid-template-columns:minmax(0,1fr) minmax(0,1fr);border-bottom:1px solid var(--line)}
+.local-match-dialog label{display:flex;align-items:center;gap:8px;min-width:0;cursor:pointer}
+.local-match-dialog label span{min-width:0}
+.local-match-columns span strong,.local-match-columns span small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.local-match-columns span small{margin-top:4px}
+.local-match-prefer,.local-match-originals summary{cursor:pointer;color:var(--cyan)}
+.local-match-dialog small.verified{color:var(--green)}
+.local-match-originals{grid-row:3;border-top:1px solid var(--line);padding-top:10px}
+.local-match-originals .local-match-scroll{max-height:16dvh}
+.local-match-originals button{margin:6px}
+.local-match-originals label{min-height:34px}
+.local-match-actions{grid-row:4;justify-content:flex-end;flex-wrap:wrap}
+.local-match-actions small{margin-right:auto}
+.local-match-actions .local-match-apply:not(:disabled){background:var(--green);color:var(--window);font-weight:700}
+@media(max-width:780px){
+  dialog.local-match-dialog[open]{padding:10px;gap:6px;height:96dvh}
+  .local-match-columns{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,2fr) minmax(0,3fr);gap:4px}
+  .local-match-actions small{width:100%}
+  .local-match-actions button{font-size:.85em;padding:6px}
+  .local-match-heading h2{font-size:1rem}
+  .local-match-originals .local-match-scroll{max-height:12dvh}
+}
+
 .comp-match-heading{display:flex;gap:14px;align-items:center}
 .comp-match-heading img{width:78px;height:78px;border-radius:8px;object-fit:contain}
 .comp-match-heading strong{font-size:18px}

@@ -998,6 +998,13 @@ def _manual_emit_existing_artwork(
     cover_stem: str = "cover",
 ) -> list[dict[str, Any]]:
     """Expose local Artist Albums and embedded front art beside MusicBrainz results."""
+    eligible_rows, items = local_artwork_choices(rows, cache, cover_stem)
+    core.emit_ui("musicbrainz_existing", items=items)
+    return eligible_rows
+
+
+def local_artwork_choices(rows, cache, cover_stem):
+    """Validate local cover bytes for both interactive and report-wide matching."""
     items: list[dict[str, Any]] = []
     eligible_rows: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -1068,8 +1075,7 @@ def _manual_emit_existing_artwork(
                 "format": str(row.get("cover_format") or cover.suffix.lstrip(".")),
             }
         )
-    core.emit_ui("musicbrainz_existing", items=items)
-    return eligible_rows
+    return eligible_rows, items
 
 
 def _manual_remote_candidates(
@@ -1806,7 +1812,7 @@ def run_manual_compilation_album(
                     discovery_identity = identity_cache.get(cache_key)
                     used_discovery_cache = True
                 options = None if local_first else _manual_musicbrainz_options(config_file, cfg, state)
-                with provider_requests.musicbrainz_lookup(retry_musicbrainz) as lookup:
+                with provider_requests.musicbrainz_lookup(retry_musicbrainz, share_failures=True) as lookup:
                     retry_musicbrainz = False
                     if advanced_search is not None and options is not None:
                         if discovery_identity is None:

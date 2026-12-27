@@ -530,6 +530,7 @@ class JobQueue:
                     if kind != "comp" or (
                         old["payload"].get("artist_id") == payload.get("artist_id")
                         and old["payload"].get("track_keys") == payload.get("track_keys")
+                        and old["payload"].get("local_matches") == payload.get("local_matches")
                     ):
                         correlation = payload.get("_audit", {})
                         self.services.audit(
@@ -603,6 +604,7 @@ class JobQueue:
                         row for row in active
                         if row["payload"].get("artist_id") == payload.get("artist_id")
                         and row["payload"].get("track_keys") == payload.get("track_keys")
+                        and row["payload"].get("local_matches") == payload.get("local_matches")
                     ),
                     None,
                 )

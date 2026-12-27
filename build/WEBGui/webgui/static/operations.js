@@ -1189,11 +1189,224 @@ function artistCompLaunchGroups(target = null, pending = null) {
     keys: (group.tracks || []).filter(track => selected.has(track)).map(track => track.key),
   })).filter(group => group.keys.length);
 }
+// A launch scans the requested tracks before starting any remote review.
+// The server resolves every source again from its digest and imported keys.
+function localMatchDialog(entries, offers, signal, localOnly = false) {
+  const byKey = new Map(entries.map(e => [e.track.key, {...e, options: [], verified: compTrackVerified(e.track) || e.track.completed === true}]));
+  for (const source of offers) for (const key of source.keys) byKey.get(key)?.options.push(source);
+  const matches = [...byKey.values()].filter(e => e.options.length);
+  if (!matches.length) return Promise.resolve(null);
+  const dialog = node("dialog", "local-match-dialog");
+  dialog.setAttribute("aria-label", "Local artwork matches");
+  const heading = node("div", "local-match-heading");
+  const headline = node("div");
+  headline.append(node("h2", "", "Local artwork matches"), node("small", "",
+    matches.length + " of " + entries.length + " tracks matched · " + offers.length + " cover sources"));
+  const filter = node("input");
+  filter.type = "search"; filter.placeholder = "Find a track, artist or album";
+  filter.setAttribute("aria-label", filter.placeholder);
+  heading.append(headline, filter);
+  const columns = node("div", "local-match-columns");
+  const albums = node("section"), songs = node("section");
+  const sources = node("div", "local-match-scroll"), list = node("div", "local-match-scroll");
+  const toggle = node("button", "", "Select All");
+  const tools = node("div", "local-match-tools");
+  tools.append(node("strong", "", "COMP tracks"), toggle);
+  albums.append(node("strong", "", "Prefer an album or verified cover"), sources);
+  songs.append(tools, list);
+  columns.append(albums, songs);
+  const originals = node("details", "local-match-originals");
+  const summary = node("summary"), originalList = node("div", "local-match-scroll");
+  const originalAll = node("button", "", "Select all originals");
+  originals.append(summary, node("small", "", "Optional · Only the listed songs on the chosen artist albums. Folder covers stay unchanged."), originalAll, originalList);
+  const actions = node("div", "local-match-actions");
+  const cancel = node("button", "", "Cancel"), individual = node("button", "", "Review individually");
+  const apply = node("button", "local-match-apply");
+  const note = node("small");
+  individual.hidden = localOnly;
+  actions.append(note, cancel, individual, apply);
+  dialog.append(heading, columns, originals, actions);
+  const selectedOriginals = new Set();
+  let selected = [], eligible = new Map();
+  const refreshCount = () => {
+    const count = selectedOriginals.size;
+    summary.textContent = "Original artist album tracks · " + count + " of " + eligible.size + " selected";
+    originalAll.textContent = count === eligible.size ? "Clear original selections" : "Select all originals";
+    apply.textContent = "Apply Results (" + (selected.length + count) + ")";
+  };
+  function update() {
+    const checked = matches.filter(e => e.check.checked);
+    selected = checked.filter(e => e.source);
+    const unresolved = checked.length - selected.length;
+    const visible = matches.filter(e => !e.row.hidden && !e.verified);
+    toggle.disabled = !visible.length;
+    toggle.textContent = visible.length && visible.every(e => e.check.checked) ? "Clear selection" : "Select All";
+    apply.disabled = !selected.length || !!unresolved;
+    note.textContent = unresolved ? "Choose a preferred cover for " + unresolved + " selected tracks."
+      : selected.length + " COMP selected · Verified tracks require individual selection.";
+    eligible = new Map();
+    for (const e of selected) for (const original of e.source.originals) {
+      if (original.keys.includes(e.track.key)) eligible.set(original.key, {source:e.source, original});
+    }
+    for (const key of selectedOriginals) if (!eligible.has(key)) selectedOriginals.delete(key);
+    originals.hidden = !eligible.size;
+    if (originals.open) renderOriginals();
+    refreshCount();
+  }
+  function renderOriginals() {
+    originalList.replaceChildren();
+    for (const [key, {source, original}] of eligible) {
+      const label = node("label"), input = node("input");
+      input.type = "checkbox"; input.checked = selectedOriginals.has(key);
+      input.onchange = () => {
+        if (input.checked) selectedOriginals.add(key); else selectedOriginals.delete(key);
+        refreshCount();
+      };
+      label.append(input, node("span", "", original.title + " · " + original.artist + " · " + source.title));
+      originalList.append(label);
+    }
+  }
+  originals.ontoggle = () => { if (originals.open) renderOriginals(); };
+  originalAll.onclick = () => {
+    const all = selectedOriginals.size === eligible.size;
+    selectedOriginals.clear();
+    if (!all) for (const key of eligible.keys()) selectedOriginals.add(key);
+    renderOriginals(); refreshCount();
+  };
+  function choose(e, source) {
+    e.source = source;
+    e.select.value = source?.ref || "";
+    if (!e.verified) e.check.checked = true;
+  }
+  const cards = [];
+  for (const source of offers) {
+    const targets = source.keys.map(key => byKey.get(key)).filter(Boolean);
+    const button = node("button", "local-match-source");
+    const info = node("span");
+    info.append(node("strong", "", source.title), node("small", "", [source.artist, source.year,
+      source.verified_comp ? "Verified COMP" : "Artist album"].filter(Boolean).join(" · ")));
+    const label = node("span", "local-match-prefer", "Prefer (" + targets.length + ")");
+    button.append(image(source.image), info, label);
+    button.onclick = () => {
+      for (const e of targets) if (!e.row.hidden && (!e.verified || e.check.checked)) choose(e, source);
+      update();
+    };
+    sources.append(button); cards.push({button, label, targets});
+  }
+  for (const e of matches) {
+    const {track, group, options, verified} = e;
+    const row = e.row = node("div", "local-match-track");
+    const label = node("label"), check = e.check = node("input"), copy = node("span");
+    check.type = "checkbox"; check.onchange = update;
+    copy.append(node("strong", "", compTrackTitle(track)), node("small", verified ? "verified" : "",
+      [verified ? "Verified" : "", track.artist, group.name].filter(Boolean).join(" · ")));
+    label.append(check, copy);
+    const select = e.select = node("select");
+    select.setAttribute("aria-label", "Cover for " + compTrackTitle(track));
+    select.add(new Option("Choose cover…", ""));
+    for (const source of options)
+      select.add(new Option([source.title, source.year, source.verified_comp ? "Verified COMP" : source.artist].filter(Boolean).join(" · "), source.ref));
+    const preferred = options.find(s => s.album_ref && s.album_ref === state.compPreferredAlbum?.albumRef && state.compPreferredAlbum.scope === visibleCompPreferenceScope());
+    if (preferred || options.length === 1) {
+      e.source = preferred || options[0]; select.value = e.source.ref;
+    }
+    select.onchange = () => { choose(e, options.find(s => s.ref === select.value)); update(); };
+    row.append(label, select); list.append(row);
+    e.search = [compTrackTitle(track), track.artist, group.name, ...options.flatMap(s => [s.title, s.artist])].join(" ").toLowerCase();
+  }
+  filter.oninput = () => {
+    const q = filter.value.trim().toLowerCase();
+    for (const e of matches) e.row.hidden = !e.search.includes(q);
+    for (const {button, label, targets} of cards) {
+      const count = targets.filter(e => !e.row.hidden).length;
+      button.hidden = !count; label.textContent = "Prefer (" + count + ")";
+    }
+    update();
+  };
+  toggle.onclick = () => {
+    const visible = matches.filter(e => !e.row.hidden && !e.verified);
+    const on = visible.some(e => !e.check.checked);
+    for (const e of visible) e.check.checked = on;
+    update();
+  };
+  update();
+  return new Promise(resolve => {
+    let answer = null;
+    const abort = () => dialog.close();
+    cancel.onclick = abort;
+    individual.onclick = () => { answer = "review"; dialog.close(); };
+    apply.onclick = () => {
+      if (apply.disabled) return;
+      if (selectedOriginals.size && !window.confirm("Embed artwork in " + selected.length + " COMP tracks and " +
+          selectedOriginals.size + " original artist album tracks? This can replace embedded artwork outside the report.")) return;
+      const groups = new Map(), remainingOriginals = new Set(selectedOriginals);
+      for (const {track, group, source, verified} of selected) {
+        if (!groups.has(group.id)) groups.set(group.id, {album_id:group.id, track_keys:[], local_matches:[]});
+        const job = groups.get(group.id);
+        job.track_keys.push(track.key);
+        let choice = job.local_matches.find(c => c.ref === source.ref);
+        if (!choice) {
+          choice = {ref:source.ref, track_keys:[], verified_keys:[], original_keys:[]};
+          job.local_matches.push(choice);
+        }
+        choice.track_keys.push(track.key);
+        if (verified) choice.verified_keys.push(track.key);
+        for (const original of source.originals) if (original.keys.includes(track.key) && remainingOriginals.delete(original.key)) {
+          choice.original_keys.push(original.key); choice.confirm_originals = true;
+        }
+      }
+      answer = [...groups.values()]; dialog.close();
+    };
+    dialog.addEventListener("close", () => {
+      signal?.removeEventListener("abort", abort);
+      dialog.remove(); resolve(answer);
+    }, {once:true});
+    (document.fullscreenElement || document.body).append(dialog);
+    dialog.showModal(); cancel.focus();
+    signal?.addEventListener("abort", abort, {once:true});
+  });
+}
+
+async function reviewLocalMatches(targets, signal, localOnly = false) {
+  const scope = visibleCompPreferenceScope();
+  const artist_id = state.compReportVisible ? state.artist.id : "";
+  const wanted = new Set(targets);
+  const entries = compReportGroups().flatMap(group => group.tracks.filter(track => wanted.has(track))
+    .map(track => ({track, group})));
+  if (!scope || !entries.length || signal?.aborted) return true;
+  const tracks = entries.map(({group,track}) => ({album_id:group.id, track_key:track.key}));
+  setStatus("Scanning local artwork for " + tracks.length + " COMP tracks…", "busy");
+  const offers = await post("/api/comp/local-matches", {artist_id, tracks}, {signal});
+  if (signal?.aborted || scope !== visibleCompPreferenceScope()) return true;
+  if (!offers.length) {
+    if (localOnly) setStatus("No matching local artwork for these tracks");
+    return localOnly;
+  }
+  setStatus("Review local artwork matches");
+  const groups = await localMatchDialog(entries, offers, signal, localOnly);
+  if (signal?.aborted || scope !== visibleCompPreferenceScope()) return true;
+  if (groups === "review") return localOnly;
+  if (!groups) { setStatus("Local review cancelled"); return true; }
+  if (artist_id) state.compPreviewMode = false;
+  else state.fallbackPreviewMode = false;
+  setStatus("Applying selected local artwork…", "busy");
+  const result = artist_id ? await post("/api/jobs/comp-batch", {artist_id, groups})
+    : await post("/api/jobs", {kind:"comp", payload:groups[0]});
+  if (signal?.aborted) {
+    await post("/api/jobs/action", {action:"cancel", kind:"comp"});
+    return true;
+  }
+  await reviewJob(result.id, true);
+  return true;
+}
+
+
 async function launchFallback(signal = null, trackKey = "", pending = null) {
   if (!state.album) { setStatus("Select a COMP Album to review"); return; }
   if (state.server?.mode === "read") { setStatus("COMP review requires Write mode"); return; }
   const targets = pending ?? fallbackCompLaunchTargets(trackKey);
   if (!targets.length) { setStatus("No unfinished tracks are ready to review"); return; }
+  if (!trackKey && await reviewLocalMatches(targets, signal)) return;
   state.fallbackPreviewMode = false;
   await enqueueComp(state.album.id, targets.map(track => track.key), "", signal);
 };
@@ -1201,7 +1414,9 @@ async function launchArtistComp(signal = null, target = null, pending = null) {
   if (!state.artist || !state.compReportVisible) throw new Error("Open this Artist's COMP Report before launching work");
   if (state.server?.mode === "read") { setStatus("COMP review requires Write mode"); return; }
   const artistId = state.artist.id;
+  if (!target && !pending) pending = compBulkLaunchTargets(state.compGroups.flatMap(group => group.tracks || []));
   const groups = artistCompLaunchGroups(target, pending);
+  if (!target && groups.length && await reviewLocalMatches(pending, signal)) return;
   if (!groups.length) { setStatus("No unfinished tracks are ready to review"); return; }
   state.compPreviewMode = false;
   const trackCount = groups.reduce((total, group) => total + group.keys.length, 0);
@@ -2554,9 +2769,9 @@ async function performJobsPoll(background = false) {
           albumsChanged = true;
         }
       }
-      if (!prior || !job.progress?.comp_album_matches || !visibleCompPreferenceScope()
+      if ((!prior && job.id !== state.reviewJobId) || !job.progress?.comp_album_matches || !visibleCompPreferenceScope()
           || compPreferenceScope(job.payload) !== visibleCompPreferenceScope()) continue;
-      const processed = prior.progress?.comp_album_matches?.length || 0;
+      const processed = prior?.progress?.comp_album_matches?.length || 0;
       for (const result of job.progress.comp_album_matches.slice(processed)) {
         assignVisibleCompTrackStatus(result.album_id, result.track_key,
           {...result, thumbnail: result.image, save_existing_sha256: null});

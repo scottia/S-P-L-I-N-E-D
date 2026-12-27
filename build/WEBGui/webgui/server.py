@@ -1406,6 +1406,17 @@ def create_app(storage=None, *, token=None, start_worker=True):
             raise ValueError("Choose verified embedded artwork from the COMP report")
         return artist_id, tracks
 
+    @app.post("/api/comp/local-matches")
+    def comp_local_matches(payload: dict):
+        artist_id = payload.get("artist_id", "")
+        tracks = payload.get("tracks")
+        if (not isinstance(artist_id, str) or not isinstance(tracks, list) or not tracks
+                or any(not isinstance(t, dict) or any(not isinstance(t.get(k), str) or not t[k]
+                       for k in ("album_id", "track_key")) for t in tracks)
+                or (not artist_id and len({t["album_id"] for t in tracks}) != 1)):
+            raise ValueError("Choose indexed tracks from one COMP report")
+        return context.require().comp_local_matches(artist_id, tracks)
+
     @app.post("/api/fallback/save-existing-artwork")
     def save_existing_comp_artwork(payload: dict):
         return context.require().save_existing_comp_artwork(
@@ -1729,6 +1740,7 @@ def create_app(storage=None, *, token=None, start_worker=True):
                 "artist_id": artist_id,
                 "album_id": group.get("album_id"),
                 "track_keys": group.get("track_keys"),
+                **({"local_matches": group["local_matches"]} if "local_matches" in group else {}),
             })
             job["_audit"] = audit_context
             jobs.append(job)

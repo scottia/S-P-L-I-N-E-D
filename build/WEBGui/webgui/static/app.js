@@ -3439,9 +3439,13 @@ function renderCompWorkspace(filterOnly = false) {
   $("reportSave").style.setProperty("--completed-artist", keyNameRule("ARTIST", ["artist_complete"]).hex);
   action("reportSave", `Save COMP (${targets.length})`, normalActions && targets.length,
     () => saveCompArtwork(targets, artistId));
+  action("reportLocal", "Local Matches", normalActions && visible.length, () =>
+    runAction(() => activateCandidateWork(signal => reviewLocalMatches(
+      visible.map(row => row.track).filter(t => !t.checkError && !t.checkStopped && !t.checking), signal, true))));
+  $("reportLocal").title = "Scan only the tracks in this view. Verified tracks start unchecked.";
   action("reportLaunch", "Launch Review", normalActions && remaining && pending.length,
     () => runAction(activateCandidateWork));
-  $("reportLaunch").title = `Review ${pending.length} unfinished tracks in sequence`;
+  $("reportLaunch").title = `Check local matches before reviewing ${pending.length} unfinished tracks`;
   const failure = t => t?.saveError || t?.checkError || t?.repairError;
   const issue = failure(selected?.track) ? selected.track : tracks.find(failure);
   const failed = issue ? compTrackTitle(issue) + " · " + failure(issue) : "";

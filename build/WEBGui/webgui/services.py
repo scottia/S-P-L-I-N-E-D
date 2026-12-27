@@ -51,7 +51,7 @@ from webgui.catalog import (
 from webgui.runtime import Runtime
 from webgui.workspace_database import earlier_major_patterns
 from webgui.tempfiles import discard_committed_conversion, mark_conversion_backup
-from webgui import imaging, provider_requests
+from webgui import comp_matches, imaging, provider_requests
 from webgui import index_coordinator as indexer
 from webgui import index_batch_policy
 from webgui.comp_report_policy import comp_report_policy, pin_comp_report_policy
@@ -3598,7 +3598,8 @@ class Services:
         normalized, row, record, path = self._comp_target(payload)
         return self._write_comp_track(payload, row, record, path, *self._prepare_comp_embedded(payload, normalized))
 
-    def _write_comp_track(self, payload, row, record, path, body, info, image_format, rendered, *, matched=False):
+    def _write_comp_track(self, payload, row, record, path, body, info, image_format, rendered, *,
+                          matched=False, batch=False):
         artist_id = str(payload.get("artist_id", "")).strip()
         track_key = str(payload["track_key"])
         original = embedded_track_artwork_bytes(path)
@@ -3634,10 +3635,10 @@ class Services:
             authority_validated=authority_validated,
             navidrome_match=matched,
         )
-        if matched:
-            self.refresh_comp_track_baseline(row)
-        else:
+        if not matched:
             self.refresh_embedding_stats(row)
+        elif not batch:
+            self.refresh_comp_track_baseline(row)
         self.audit(
             "embed-comp-track",
             track_key,
@@ -3712,6 +3713,10 @@ class Services:
             with Image.open(BytesIO(source)) as image:
                 image = imaging.prepare_embedded_thumbnail(image, side)
                 body = imaging.encode(image, "jpeg")
+        return self._embed_album_files(row, files, body, side, progress, cancelled)
+
+    def _embed_album_files(self, row, files, body, side, progress, cancelled):
+        """Use the same backup, write and readback path for an explicit subset."""
         self.runtime.cache.mkdir(parents=True, exist_ok=True)
         backup_root = _storage_path(self.runtime, "embedded_originals", "embedded-backups")
         backup_root.mkdir(exist_ok=True)
@@ -4143,8 +4148,34 @@ class Services:
         ):
             return self._run_comp_with_pinned_policy(payload, adapter)
 
+    @serialized
+    def comp_local_matches(self, artist_id, targets):
+        with _temporary_workspace(self.runtime, "comp-work") as cache:
+            started = time.perf_counter()
+            offers = comp_matches.describe(self, artist_id, targets, cache)
+            core.debug_log(f"comp.local.scan tracks={len(targets)} sources={len(offers)} "
+                           f"elapsed_ms={round((time.perf_counter() - started) * 1000)}")
+            return offers
+
+    def _confirmed_report_scope(self, album_id, keys, verified):
+        # Check saved tracks before the first write, even when the selection
+        # spans several preferred covers in the same report.
+        if not self.catalog.is_fallback_album(self.album_row(album_id)):
+            raise ValueError("This album is no longer a COMP report")
+        with closing(self.catalog.connect()) as db:
+            rows = db.raw.execute("""
+                SELECT t.track_key, t.path, a.outcome FROM splined_workspace.tracks t
+                LEFT JOIN splined_workspace.compilation_track_artwork a ON a.track_path=t.path
+                WHERE t.album_key=%s AND t.track_key=ANY(%s)
+            """, (album_id, keys)).fetchall()
+        directory = self.catalog.navidrome_directory
+        return {r["track_key"]: album_id for r in rows
+                if directory.contains_track(album_id, r["track_key"], r["path"])
+                and (r["outcome"] not in ("embedded-existing", "embedded-replaced")
+                     or r["track_key"] in verified)}
+
     def _embed_comp_matches(self, artist_id, current_key, source, choice, adapter, applied, results,
-                            *, report_album_id=""):
+                            *, report_album_id="", original=None, batch_scope=None):
         """Apply one confirmed local cover only to explicitly selected report tracks."""
         self.runtime.require_write()
         directory = self.catalog.navidrome_directory
@@ -4165,25 +4196,14 @@ class Services:
         verified = choice.get("verified_keys", [])
         if not isinstance(verified, list) or not all(isinstance(k, str) and k in keys for k in verified):
             raise ValueError("Choose verified tracks explicitly")
-        if artist_id:
+        if batch_scope is not None:
+            scope = batch_scope
+        elif artist_id:
             report = self.catalog.artist_comp_report(artist_id, verify_tracks=False)
             scope = {t["key"]: g["id"] for g in report for t in g["tracks"]
                      if not t["completed"] or t["key"] in verified}
         else:
-            # The server owns the album scope. Check just the proposed tracks,
-            # even for a thousand-song report, and require opt-in for saved art.
-            if not self.catalog.is_fallback_album(self.album_row(report_album_id)):
-                raise ValueError("This album is no longer a COMP report")
-            with closing(self.catalog.connect()) as db:
-                rows = db.raw.execute("""
-                    SELECT t.track_key, t.path, a.outcome FROM splined_workspace.tracks t
-                    LEFT JOIN splined_workspace.compilation_track_artwork a ON a.track_path=t.path
-                    WHERE t.album_key=%s AND t.track_key=ANY(%s)
-                """, (report_album_id, keys)).fetchall()
-            scope = {r["track_key"]: report_album_id for r in rows
-                     if directory.contains_track(report_album_id, r["track_key"], r["path"])
-                     and (r["outcome"] not in ("embedded-existing", "embedded-replaced")
-                          or r["track_key"] in verified)}
+            scope = self._confirmed_report_scope(report_album_id, keys, verified)
         if not set(keys).issubset(scope) or (report_album_id and scope.get(current_key) != report_album_id):
             raise ValueError("The COMP report changed. Review the selected tracks again")
         # No paths or pixels are accepted from the browser. Bind the choice to
@@ -4227,13 +4247,22 @@ class Services:
             if adapter.cancelled():
                 raise core.InteractionCancelled()
             result = self._write_comp_track(dict(target, artist_id=artist_id), row, record, path,
-                                            body, info, "jpeg", {}, matched=True)
+                                            body, info, "jpeg", {}, matched=True, batch=batch_scope is not None)
             written.add(str(path))
             applied.add(key)
             results.append({field: result[field] for field in (
-                "album_id", "track_key", "status", "completed", "image", "width", "height", "artwork_sha256")})
-            adapter.progress({"comp_album_matches": list(results),
-                              "message": f"Verified {len(written)} of {len(keys)} · {source['album_name']}"})
+                "album_id", "track_key", "status", "completed", "image", "width", "height", "artwork_sha256",
+                "cover_match_sha256")})
+            if batch_scope is None:
+                adapter.progress({"comp_album_matches": list(results),
+                                  "message": f"Verified {len(written)} of {len(keys)} · {source['album_name']}"})
+            elif len(results) == 1 or len(results) % 10 == 0 or len(results) == len(scope):
+                adapter.progress({"comp_album_matches": list(results), "completed": len(results),
+                                  "total": len(scope), "message": f"Verified {len(results)} of {len(scope)} COMP tracks"})
+        if original:
+            album_row, files = original
+            adapter.progress({"message": f"Embedding {len(files)} confirmed original tracks · {source['album_name']}"})
+            self._embed_album_files(album_row, files, body, side, None, adapter.cancelled)
         return written
 
     @contextmanager
@@ -4261,6 +4290,13 @@ class Services:
             "scope_artist": payload.get("artist_name", ""),
             "scope_artist_mbid": payload.get("selected_artist_mbid", ""),
         }
+        if "local_matches" in payload:
+            try:
+                with self._comp_review_workspace(row) as cache:
+                    return comp_matches.apply(self, payload, adapter, cache)
+            finally:
+                self.refresh_comp_track_baseline(row)
+
         requested = payload["track_keys"]
         records = self.indexed_tracks(row["album_key"], requested)
         allowed = {item["track_key"]: item["path"] for item in records}
@@ -4711,8 +4747,25 @@ class Services:
                     width, height = opened.size
                     if width * height > 64 * 1024 * 1024:
                         continue
-                    opened.verify()
-            except (OSError, ValueError):
+                    original_format = opened.format
+                    # A JPEG may be an MPO containing a second picture.
+                    # Send just the main frame to the browser's still image cache.
+                    if original_format in {"JPEG", "PNG", "WEBP"}:
+                        opened.verify()
+                    elif original_format in {"MPO", "GIF", "AVIF", "TIFF", "BMP", "JPEG2000"}:
+                        still = ImageOps.exif_transpose(opened)
+                        converted = BytesIO()
+                        still.convert("RGBA" if still.has_transparency_data else "RGB").save(converted, "PNG")
+                        body = converted.getvalue()
+                        width, height = still.size
+                        core.debug_log(f"comp.preview.convert {entity}={identity} format={original_format} output=PNG")
+                        if len(body) > 25 * 1024 * 1024:
+                            continue
+                    else:
+                        core.debug_log(f"comp.preview.miss {entity}={identity} format={original_format}")
+                        continue
+            except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+                core.debug_log(f"comp.preview.miss {entity}={identity} reason={type(exc).__name__}")
                 continue
             return {
                 "image": self.catalog.image(body),

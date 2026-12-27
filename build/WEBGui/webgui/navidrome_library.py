@@ -45,6 +45,7 @@ class Directory:
         self.comp = set()
         self.primary = set()
         pending = defaultdict(set)
+        self.comp_song = {}
         for t in tracks:
             self.track_locations[t.source_track] = (t.album_key, t.path)
             data = json.loads(t.participants)
@@ -75,7 +76,9 @@ class Directory:
             if t.compilation:
                 self.comp.add(t.album_key)
                 if t.song_key and not t.release_id:
-                    pending[self._song_identity(t)].add(t.source_track)
+                    song = self._song_identity(t)
+                    pending[song].add(t.source_track)
+                    self.comp_song[t.source_track] = (song, _review_title(t.title))
         # Artist albums can supply several songs. A verified embedded cover
         # can only supply the same song and artist credits in another COMP.
         self.comp_by_song = pending
@@ -145,9 +148,55 @@ class Directory:
                                portrait=catalog.artist_thumbnail_url(key), projection_pending=self.restoring_artwork))
         return sorted(result, key=lambda row: (row["name"].casefold(), row["id"])), len(self.primary)
 
+    @staticmethod
+    def matches_import(track, row):
+        from .backend.splined_compilation_authority_policy import _mbids
+        artists = _mbids(json.loads(row["participants"]).get("mbz_artist_id"))
+        return (library.song_title(track.title or "") == library.song_title(row["title"])
+                and (not row["recording"] or row["recording"] == str(track.recording_mbid or "").lower())
+                and (artists == _mbids(getattr(track, "artist_mbid", "")) if artists else
+                     _credit_text(track.artist) == _credit_text(row["artist"])))
+
+    @staticmethod
+    def _song_sources(connection, keys, exclude_album=""):
+        return connection.raw.execute("""
+            SELECT s.*, a.artwork_sha256, a.release_mbid AS saved_release
+            FROM public.tracks s
+            LEFT JOIN splined_workspace.tracks t ON t.track_key=s.source_track
+            LEFT JOIN splined_workspace.compilation_track_artwork a
+              ON a.track_path=t.path AND a.outcome IN ('embedded-existing','embedded-replaced')
+              AND a.source_kind <> 'operator-accepted-existing-artwork'
+              AND (s.recording='' OR lower(a.recording_mbid)=s.recording)
+            WHERE s.song_key=ANY(%s) AND s.album_key<>%s
+            ORDER BY s.compilation, s.album_key, s.path
+        """, (sorted(keys), exclude_album)).fetchall()
+
+    def report_sources(self, connection, targets):
+        """One indexed read of candidate songs, with no provider or audio requests."""
+        wanted = dict(self.comp_song[k] for k in targets if k in self.comp_song)
+        keys = {key for title in wanted.values() for key in self.song_keys[title]}
+        if not keys:
+            return
+        rows = self._song_sources(connection, keys)
+        for source in rows:
+            data = json.loads(source["participants"])
+            credits = frozenset(self.identities[c["id"]] for c in data["roles"]["artist"])
+            song = (library.song_title(source["title"]), credits)
+            if song not in wanted:
+                continue
+            matched = {k for k in self.comp_by_song[song] if k in targets
+                       and self.track_locations[k][0] != source["album_key"]}
+            if not matched:
+                continue
+            if source["compilation"]:
+                if source["release_id"] and self._collection(source["path"], data.get("album_artist_id"), credits):
+                    source = dict(source, compilation=0)
+                elif len(source["artwork_sha256"] or "") != 64:
+                    continue
+            yield source, matched
+
     def song_matches(self, connection, track, *, review=False):
         """Look up this imported song, with artist albums before saved COMP fronts."""
-        from .backend.splined_compilation_authority_policy import _mbids
         path = Path(track.path)
         dest = connection.raw.execute(
             "SELECT title, artist, recording, album_key, participants, song_key FROM public.tracks "
@@ -161,27 +210,12 @@ class Directory:
             return None
         # Check the target against its own import. A different source recording
         # is fine, but never use another file's identity to bless a retagged one.
-        artist_ids = _mbids(meta.get("mbz_artist_id"))
-        current = _mbids(getattr(track, "artist_mbid", ""))
-        if (library.song_title(track.title or "") != library.song_title(dest["title"])
-                or (dest["recording"] and dest["recording"] != str(track.recording_mbid or "").lower())
-                or (artist_ids and artist_ids != current)
-                or (not artist_ids and _credit_text(track.artist) != _credit_text(dest["artist"]))):
+        if not self.matches_import(track, dest):
             return []
         title = library.song_title(dest["title"])
         credits = {self.identities[c["id"]] for c in meta["roles"]["artist"]}
         keys = self.song_keys.get(_review_title(dest["title"]), {key})
-        rows = connection.raw.execute("""
-            SELECT s.*, a.artwork_sha256, a.release_mbid AS saved_release
-            FROM public.tracks s
-            LEFT JOIN splined_workspace.tracks t ON t.track_key=s.source_track
-            LEFT JOIN splined_workspace.compilation_track_artwork a
-              ON a.track_path=t.path AND a.outcome IN ('embedded-existing','embedded-replaced')
-              AND a.source_kind <> 'operator-accepted-existing-artwork'
-              AND (s.recording='' OR lower(a.recording_mbid)=s.recording)
-            WHERE s.song_key=ANY(%s) AND s.album_key<>%s
-            ORDER BY s.compilation, s.album_key, s.path
-        """, (list(keys), dest["album_key"]))
+        rows = self._song_sources(connection, keys, dest["album_key"])
         albums, collections, verified, related = [], [], [], []
         for row in rows:
             source = json.loads(row["participants"])

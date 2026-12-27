@@ -106,6 +106,8 @@ class MusicBrainzLookup:
     retry: bool
     failure: str = ""
     refresh_failed: bool = False
+    share_failures: bool = False
+    failed_attempts: int = 0
 
     def retry_info(self):
         if not self.failure:
@@ -118,9 +120,9 @@ _active_lookup = ContextVar("musicbrainz_lookup", default=None)
 
 
 @contextmanager
-def musicbrainz_lookup(retry=False):
+def musicbrainz_lookup(retry=False, *, share_failures=False):
     """Keep operator retries and temporary failures scoped to one search."""
-    lookup = MusicBrainzLookup(retry is True)
+    lookup = MusicBrainzLookup(retry is True, share_failures=share_failures)
     token = _active_lookup.set(lookup)
     try:
         yield lookup
@@ -205,7 +207,13 @@ class MusicBrainzRequests:
         key = sha256(repr((url, sorted(params.items()), sorted(headers.items()),
                            options)).encode()).digest()
         lookup = _active_lookup.get() or MusicBrainzLookup(False)
-        for attempt in range(1, attempts + 1):
+        # One interactive COMP discovery may need artist, recording and work
+        # metadata. Successful steps are free, but a failure chain must not
+        # restart the entire retry budget at each optional endpoint.
+        used = lookup.failed_attempts if lookup.share_failures else 0
+        if lookup.share_failures and lookup.failure:
+            raise ProviderDeferred(lookup.failure, transient=True)
+        for attempt in range(used + 1, attempts + 1):
             check_cancelled()
             with self.lock:
                 try:
@@ -217,6 +225,7 @@ class MusicBrainzRequests:
                     if isinstance(exc, requests.exceptions.SSLError):
                         raise
                     reason = f"MusicBrainz transport failure: {type(exc).__name__}"
+                    lookup.failed_attempts += 1
                     if attempt == attempts:
                         lookup.failure = reason
                         self.failures.defer(key, options.min_delay, reason, transient=True)
@@ -230,6 +239,7 @@ class MusicBrainzRequests:
                         return response
                     if status != 429 and not 500 <= status <= 599:
                         return response
+                    lookup.failed_attempts += 1
                     reason = f"MusicBrainz returned HTTP {status}"
                     delay = retry_after(response)
                     # A provider pause applies across sessions. Return control

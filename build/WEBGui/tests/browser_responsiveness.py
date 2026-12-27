@@ -123,6 +123,53 @@ def exercise(browser):
       state.queuedDecision=null;state.fallbackTrack=null;renderMusicBrainzWorkspace();
     }""")
 
+    # A local scan is read-only. Apply sends only the selected report keys,
+    # and originals require a second selection and a separate confirmation.
+    page.evaluate("""() => {
+      window.savedFetch=fetch;window.savedReview=reviewJob;window.requests=[];
+      window.fetch=async (url,options)=>{
+        if(options?.method!=="POST" || !["/api/jobs","/api/comp/local-matches"].includes(url))return savedFetch(url,options);
+        requests.push({url,payload:JSON.parse(options.body)});
+        if(url==="/api/comp/local-matches")return Response.json([
+          {ref:"album",title:"Original album",artist:"Solo",keys:["k6","k500"],image:"/logo.png",
+            originals:[{key:"original",title:"Song 6",artist:"Solo",keys:["k6"]}]},
+          {ref:"saved",title:"Verified track",artist:"Solo",keys:["k6"],verified_comp:true,
+            image:"/logo.png",originals:[]}
+        ]);
+        return Response.json({id:"apply"});
+      };
+      reviewJob=async id=>{if(id!=="apply")throw Error(id)};
+      window.localLaunch=launchFallback(null,"",[state.fallbackTracks[6],state.fallbackTracks[500]]);
+    }""")
+    dialog = page.locator(".local-match-dialog[open]")
+    dialog.wait_for(timeout=4000)
+    assert page.evaluate("requests.map(r=>r.url)") == ["/api/comp/local-matches"]
+    selected = dialog.locator(".local-match-track input")
+    assert selected.count() == 2 and not selected.first.is_checked() and not selected.last.is_checked()
+    dialog.get_by_text("Select All", exact=True).click()
+    assert selected.first.is_checked() and not selected.last.is_checked()
+    apply = dialog.locator(".local-match-apply")
+    assert apply.is_disabled()
+    dialog.locator(".local-match-source").first.click()
+    assert not apply.is_disabled() and not selected.last.is_checked()
+    dialog.locator("summary").click()
+    original = dialog.locator(".local-match-originals input")
+    original.wait_for(timeout=4000)
+    assert original.count() == 1 and not original.is_checked()
+    original.check()
+    assert apply.inner_text() == "Apply Results (2)"
+    page.once("dialog", lambda d: d.dismiss())
+    apply.click()
+    assert dialog.is_visible() and page.evaluate("requests.length") == 1
+    page.once("dialog", lambda d: d.accept())
+    apply.click()
+    page.evaluate("() => localLaunch")
+    assert page.evaluate("requests[1]") == {"url": "/api/jobs", "payload": {"kind": "comp", "payload": {
+        "album_id": "x", "track_keys": ["k6"], "local_matches": [
+            {"ref": "album", "track_keys": ["k6"], "verified_keys": [],
+             "original_keys": ["original"], "confirm_originals": True}]}}}
+    page.evaluate("() => {window.fetch=savedFetch;reviewJob=savedReview}")
+
     page.evaluate("""async () => {
       const check=(ok, msg)=>{if(!ok)throw Error(msg)};
       const tracks=state.fallbackTracks.slice(0,9);
