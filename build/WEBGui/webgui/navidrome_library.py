@@ -76,7 +76,9 @@ class Directory:
                 self.comp.add(t.album_key)
                 if t.song_key and not t.release_id:
                     pending[self._song_identity(t)].add(t.source_track)
-        # Only retain intersections. A report click never scans the library.
+        # Artist albums can supply several songs. A verified embedded cover
+        # can only supply the same song and artist credits in another COMP.
+        self.comp_by_song = pending
         self.comp_by_album = defaultdict(set)
         for t in tracks:
             if t.song_key and (not t.compilation or t.release_id):
@@ -247,9 +249,14 @@ class Directory:
             if source["compilation"]:
                 if release and source["saved_release"] != release:
                     continue
+                credits = json.loads(source["participants"])["roles"]["artist"]
+                song = (library.song_title(source["title"]), frozenset(self.identities[c["id"]] for c in credits))
+                keys = self.comp_by_song.get(song, ())
                 results.append(dict(track_path=str(path), track_title=source["title"],
                     track_artist=source["artist"], album_path=str(path.parent), album_name=source["album"],
                     album_artist=source["artist"], musicbrainz_albumid=source["saved_release"] or "",
+                    source_album_key=source["album_key"], source_track_key=source["source_track"],
+                    match_keys=sorted(k for k in keys if self.track_locations[k][0] != source["album_key"]),
                     embedded_track=True, artwork_sha256=source["artwork_sha256"], comp_match="navidrome"))
                 continue
             if release and source["release_id"] != release:

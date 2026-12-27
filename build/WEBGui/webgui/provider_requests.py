@@ -144,8 +144,8 @@ class MusicBrainzRequests:
             time.sleep(min(remaining, 1.0))
             check_cancelled()
 
-    def _start(self, key, lookup, options, check_cancelled):
-        """Called with the shared lock held through the provider response."""
+    def _send(self, key, lookup, options, check_cancelled, timing, send):
+        """One start-to-start interval across WebGUI requests, including retries."""
         try:
             self.failures.check("server")
             self.failures.check(key, retry=lookup.retry and not lookup.refresh_failed)
@@ -153,12 +153,20 @@ class MusicBrainzRequests:
             if exc.transient:
                 lookup.failure = str(exc)
             raise
-        if self.last_start is not None:
-            self._wait_until(self.last_start + options.min_delay, check_cancelled)
+        previous = self.last_start
+        if previous is not None:
+            self._wait_until(previous + options.min_delay, check_cancelled)
         check_cancelled()
         self.last_start = time.perf_counter()
+        response = None
+        try:
+            response = send()
+            return response
+        finally:
+            timing(None if previous is None else self.last_start - previous,
+                   time.perf_counter() - self.last_start, response)
 
-    def renew(self, url, *, data, headers, options, check_cancelled):
+    def renew(self, url, *, data, headers, options, check_cancelled, timing):
         """Pace the token exchange too. Never replay a potentially rotated token automatically."""
         if not options.retry_max:
             raise ProviderDeferred("MusicBrainz attempt budget is zero")
@@ -166,9 +174,11 @@ class MusicBrainzRequests:
         key = ("renew", sha256(repr((data, options)).encode()).digest())
         check_cancelled()
         with self.lock:
-            self._start(key, lookup, options, check_cancelled)
             try:
-                response = requests.post(url, data=data, headers=headers, timeout=options.recording_timeout)
+                response = self._send(
+                    key, lookup, options, check_cancelled, timing,
+                    lambda: requests.post(url, data=data, headers=headers, timeout=options.recording_timeout),
+                )
             except requests.exceptions.SSLError:
                 raise
             except (requests.Timeout, requests.ConnectionError) as exc:
@@ -187,7 +197,7 @@ class MusicBrainzRequests:
             self.failures.defer(key, delay or options.recording_timeout, reason, transient=True)
             raise ProviderDeferred(reason, transient=True)
 
-    def get(self, http, url, *, params, headers, options, report, check_cancelled):
+    def get(self, http, url, *, params, headers, options, report, check_cancelled, timing):
         attempts = options.retry_max
         if attempts <= 0:
             raise ProviderDeferred("MusicBrainz attempt budget is zero")
@@ -195,48 +205,50 @@ class MusicBrainzRequests:
         key = sha256(repr((url, sorted(params.items()), sorted(headers.items()),
                            options)).encode()).digest()
         lookup = _active_lookup.get() or MusicBrainzLookup(False)
-        spacing = options.min_delay
         for attempt in range(1, attempts + 1):
             check_cancelled()
             with self.lock:
-                self._start(key, lookup, options, check_cancelled)
                 try:
-                    response = http.get(url, params=params, headers=headers, timeout=options.recording_timeout)
+                    response = self._send(
+                        key, lookup, options, check_cancelled, timing,
+                        lambda: http.get(url, params=params, headers=headers, timeout=options.recording_timeout),
+                    )
                 except (requests.Timeout, requests.ConnectionError) as exc:
                     if isinstance(exc, requests.exceptions.SSLError):
                         raise
                     reason = f"MusicBrainz transport failure: {type(exc).__name__}"
                     if attempt == attempts:
                         lookup.failure = reason
-                        self.failures.defer(key, 15, reason, transient=True)
-                        report(attempt, attempts, reason, 0, 15)
+                        self.failures.defer(key, options.min_delay, reason, transient=True)
+                        report(attempt, attempts, reason, 0, options.min_delay)
                         raise
                     delay = 0
                 else:
                     status = int(response.status_code)
                     if status == 404:
-                        self.failures.defer(key, 30, "MusicBrainz returned HTTP 404")
+                        self.failures.defer(key, options.min_delay, "MusicBrainz returned HTTP 404")
                         return response
                     if status != 429 and not 500 <= status <= 599:
                         return response
                     reason = f"MusicBrainz returned HTTP {status}"
                     delay = retry_after(response)
-                    # Honor a provider-wide pause across jobs. A long explicit
-                    # pause or a 429 must not tie up an interactive worker.
+                    # A provider pause applies across sessions. Return control
+                    # for a 429 or a pause longer than the configured timeout.
+                    cooldown = delay or options.min_delay
                     if delay or status == 429:
-                        self.failures.defer("server", delay or 30, reason, transient=True)
-                    if status == 429 or delay > 30 or attempt == attempts:
+                        self.failures.defer("server", cooldown, reason, transient=True)
+                    if status == 429 or delay > options.recording_timeout or attempt == attempts:
                         lookup.failure = reason
                         if not delay and status != 429:
-                            self.failures.defer(key, 30, reason, transient=True)
-                        report(attempt, attempts, reason, 0, delay or 30)
+                            self.failures.defer(key, cooldown, reason, transient=True)
+                        report(attempt, attempts, reason, 0, cooldown)
                         return response
 
-            # retry_max counts total attempts. Timeout applies independently
-            # to each request. Back off outside the lock so STOP stays usable.
-            wait = max(delay, spacing * attempt)
-            report(attempt, attempts, reason, wait)
-            self._wait_until(time.perf_counter() + wait, check_cancelled)
+                # Count time already spent on this attempt. The next _send
+                # also checks for intervening requests from another job.
+                deadline = max(self.last_start + options.min_delay, time.perf_counter() + delay)
+            report(attempt, attempts, reason, max(0, deadline - time.perf_counter()))
+            self._wait_until(deadline, check_cancelled)
 
 
 musicbrainz = MusicBrainzRequests()

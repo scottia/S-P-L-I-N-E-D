@@ -3860,10 +3860,23 @@ function appendMusicBrainzAuthorityEditor(host, decision) {
   });
   fields.append(apply); details.append(fields); host.append(details);
 }
+function compPreferenceScope(payload) {
+  if (payload?.artist_id) return "artist:" + payload.artist_id;
+  return payload?.album_id ? "album:" + payload.album_id : "";
+}
+function visibleCompPreferenceScope() {
+  if (state.editorMode === "artist" && state.compReportVisible && state.artist?.id) return "artist:" + state.artist.id;
+  if (state.editorMode === "fallback" && state.album?.id) return "album:" + state.album.id;
+  return "";
+}
+function compPreferenceSource(item) {
+  return !!item?.album_ref && (["artist-album-cover", "artist-album-cover-title"].includes(item.kind)
+    || (item.kind === "embedded-track" && item.verified_comp === true));
+}
 function matchingCompTracks(item, decision) {
   const scope = queuedCompDecisionScope(decision);
-  if (!state.compReportVisible || !scope?.artist_id || scope.artist_id !== state.artist?.id ||
-      !item?.match_keys?.length || item.kind !== "artist-album-cover" || item.comp_match !== "navidrome") return [];
+  if (!scope?.track_key || compPreferenceScope(scope) !== visibleCompPreferenceScope() ||
+      !item?.match_keys?.length || !compPreferenceSource(item) || item.comp_match !== "navidrome") return [];
   const keys = new Set(item.match_keys);
   const matches = compReportGroups().flatMap(group => group.tracks.filter(track => keys.has(track.key))
     .map(track => ({group, track, current: group.id === scope.album_id && track.key === scope.track_key})));
@@ -3871,22 +3884,28 @@ function matchingCompTracks(item, decision) {
 }
 
 function preferCompAlbum(decision, index, preferred) {
-  const item = decision.existingArtwork[index], artistId = decision.payload.artist_id;
+  const item = decision.existingArtwork[index], scope = compPreferenceScope(queuedCompDecisionScope(decision));
+  if (!scope || scope !== visibleCompPreferenceScope() || !compPreferenceSource(item)) return;
   const matches = matchingCompTracks(item, decision);
   const preferOnly = () => {
-    state.compPreferredAlbum = preferred ? null : {artistId, albumRef: item.album_ref};
+    state.compPreferredAlbum = preferred ? null : {scope, albumRef: item.album_ref};
     if (preferred) renderMusicBrainzWorkspace();
     else return selectExistingMusicBrainzArtwork(index);
   };
-  if (matches.length < 2) return preferOnly();
+  if (!matches.length) {
+    if (item.comp_match === "navidrome") throw new Error("This report changed. Select the track again.");
+    return preferOnly();
+  }
 
   const dialog = node("dialog", "comp-match-dialog");
   dialog.setAttribute("aria-label", "Preferred album artwork");
   const header = node("div", "comp-match-heading");
   if (item.image) header.append(image(item.image, "", item.title));
   const copy = node("div");
-  copy.append(node("strong", "", item.title), node("p", "", item.artist || state.artist.name),
-    node("span", "", "Use the saved album cover for matching tracks in this report."));
+  copy.append(node("strong", "", item.title), node("p", "", item.artist || state.artist?.name || ""),
+    node("span", "", item.verified_comp
+      ? "Use this verified COMP cover for the same song and artist in this report."
+      : "Use the saved album cover for matching tracks in this report."));
   header.append(copy);
   const list = node("div", "comp-match-list");
   const actions = node("div", "album-category-actions");
@@ -3900,7 +3919,7 @@ function preferCompAlbum(decision, index, preferred) {
     check.checked = !verified;
     check.disabled = current && !verified;
     const text = node("span");
-    text.append(node("strong", "", compTrackTitle(track)), node("small", "", group.name));
+    text.append(node("strong", "", compTrackTitle(track)), node("small", "", state.editorMode === "fallback" ? track.artist || group.name : group.name));
     row.append(check, text);
     if (verified) row.append(node("small", "verified", "Verified"));
     if (current) row.append(node("small", "", "Current"));
@@ -3934,7 +3953,8 @@ function preferCompAlbum(decision, index, preferred) {
     runAction(() => {
       const live = activeArtworkDecision();
       if (decision.jobId !== live?.jobId || decision.nonce !== live?.nonce ||
-          live.existingArtwork?.[index]?.album_ref !== item.album_ref || state.artist?.id !== artistId)
+          live.existingArtwork?.[index]?.album_ref !== item.album_ref || visibleCompPreferenceScope() !== scope
+          || !queuedCompOwnsSelectedTrack(live))
         throw new Error("This review changed. Select the album again.");
       return action();
     });
@@ -3943,7 +3963,7 @@ function preferCompAlbum(decision, index, preferred) {
   remember.onclick = () => submit(preferOnly);
   embed.onclick = () => submit(async () => {
     const targets = selected();
-    state.compPreferredAlbum = {artistId, albumRef: item.album_ref};
+    state.compPreferredAlbum = {scope, albumRef: item.album_ref};
     state.pendingCompWrite = {jobId: decision.jobId, nonce: decision.nonce};
     try {
       await submitQueuedDecision(JSON.stringify({action: "webgui-embed-matches", number: index + 1,
@@ -4017,7 +4037,7 @@ function renderMusicBrainzWorkspace() {
     });
   }
   if (decision.jobKind === "comp" && !decision.context?.local_first && identity.status !== "valid"
-      && state.compPreferredAlbum?.artistId && state.compPreferredAlbum.artistId === decision.payload?.artist_id
+      && state.compPreferredAlbum?.scope && state.compPreferredAlbum.scope === compPreferenceScope(decision.payload)
       && decision.existingArtwork?.some(item => item?.kind === "artist-album-cover-title"
         && item.album_ref === state.compPreferredAlbum.albumRef)) {
     identityBand.append(node("span", "", "Check this Track’s Artist and Recording IDs or choose a MusicBrainz release. Reusing the cover alone will leave this Track pending."));
@@ -4068,7 +4088,7 @@ function renderMusicBrainzWorkspace() {
       card.append(node("strong", "", item.title || "Existing Album"), node("span", "", details),
         node("small", "", item.related ? "Review cover · " + item.related
           : item.comp_match === "navidrome"
-          ? (item.kind === "embedded-track" ? "Existing COMP artwork" : "Artist album cover") + " · Navidrome song match"
+          ? (item.verified_comp ? "Verified COMP artwork" : item.kind === "embedded-track" ? "Existing COMP artwork" : "Artist album cover") + " · Navidrome song match"
           : item.comp_match === "isrc" ? "Existing COMP artwork · ISRC, artist and title match"
           : item.comp_match === "recording" ? "Existing COMP artwork · Recording and artist match"
           : item.kind === "embedded-track" ? "Embedded front artwork"
@@ -4081,18 +4101,18 @@ function renderMusicBrainzWorkspace() {
         card.addEventListener("click", event => {
           if (!event.target.closest("button") && !selected) select.click();
         });
-        const artistId = decision.payload?.artist_id;
-        if (artistId && item.album_ref && ["artist-album-cover", "artist-album-cover-title"].includes(item.kind)) {
-          const preferred = state.compPreferredAlbum?.artistId === artistId
+        const scope = compPreferenceScope(queuedCompDecisionScope(decision));
+        if (scope && scope === visibleCompPreferenceScope() && compPreferenceSource(item)) {
+          const preferred = state.compPreferredAlbum?.scope === scope
             && state.compPreferredAlbum.albumRef === item.album_ref;
           const useAlbum = node("button", "musicbrainz-existing-select",
             preferred ? "Clear preference" : "Prefer for matches");
           useAlbum.type = "button";
           useAlbum.setAttribute("aria-pressed", String(preferred));
           const count = matchingCompTracks(item, decision).length;
-          if (count > 1) useAlbum.textContent = (preferred ? "Preferred" : "Prefer for matches") + " (" + count + ")";
+          if (count) useAlbum.textContent = (preferred ? "Preferred" : "Prefer for matches") + " (" + count + ")";
           useAlbum.addEventListener("click", () => runAction(() => preferCompAlbum(decision, index, preferred)));
-          card.append(useAlbum);
+          if (count || item.comp_match !== "navidrome") card.append(useAlbum);
         }
       } else {
         card.tabIndex = 0;
@@ -5582,7 +5602,10 @@ async function loadSelectedAlbum(id, toggleFallback, request) {
     publishAlbumStatus(album);
     state.album = album; state.editorMode = fallback ? "fallback" : "album"; state.workspace = "find";
     state.fallbackTracks = tracks.map(retainVerifiedCompTrack).sort(compareCompTrackFiles);
-    if (fallback) state.fallbackReportExpanded = true;
+    if (fallback) {
+      state.compPreferredAlbum = null;
+      state.fallbackReportExpanded = true;
+    }
     markSelectedAlbum(album);
     state.candidates = fallback ? [] : album.candidates || [];
     resetCandidateFilters();

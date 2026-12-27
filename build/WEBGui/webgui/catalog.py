@@ -686,6 +686,7 @@ class Catalog:
         "fanarttv", "deezer", "lastfm", "discogs", "itunes", "navidrome"
     )
     musicbrainz_settings: Callable[[], MusicBrainzOptions | None] | None = field(default=None, repr=False)
+    musicbrainz_headers: Callable[[], dict[str, str]] | None = field(default=None, repr=False)
     artist_art_settings: dict[str, bool | int] = field(default_factory=lambda: artist_art_result_settings({}))
     images: dict[str, Path | bytes] = field(default_factory=dict)
     metadata_cache: dict[str, dict[str, object]] = field(default_factory=dict)
@@ -5815,6 +5816,7 @@ class Catalog:
                     query["search_mbid"],
                     self.credentials,
                     musicbrainz_settings=self.musicbrainz_settings,
+                    musicbrainz_headers=self.musicbrainz_headers,
                 )
             except (OSError, ValueError, KeyError, TypeError, requests.RequestException):
                 profile = None

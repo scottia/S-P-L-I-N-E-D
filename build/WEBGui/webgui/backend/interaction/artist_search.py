@@ -33,7 +33,7 @@ def _plain_text(value: object) -> str:
 
 
 def _musicbrainz_artist_match(
-    artist: str, artist_mbid: str, http: requests.Session, settings
+    artist: str, artist_mbid: str, http: requests.Session, settings, musicbrainz_headers=None
 ) -> tuple[str, str]:
     try:
         return artist, str(UUID(artist_mbid.strip()))
@@ -44,13 +44,15 @@ def _musicbrainz_artist_match(
         return artist, ""
     try:
         policy = settings()
+        if policy is None or not policy.retry_max:
+            return artist, ""
+        # This session is reused for Last.fm. Attach OAuth only to the MB request.
+        headers = musicbrainz_headers() if musicbrainz_headers else {}
     except core.SplinedError as exc:
         core.debug_log(f"artist.profile MusicBrainz unavailable: {exc}")
         return artist, ""
-    if policy is None or not policy.retry_max:
-        return artist, ""
     response = core.musicbrainz_request(
-        http, f"{MUSICBRAINZ_API}/artist", headers={}, options=policy,
+        http, f"{MUSICBRAINZ_API}/artist", headers=headers, options=policy,
         params={"query": f'artist:"{artist}"', "fmt": "json", "limit": "10"},
     )
     response.raise_for_status()
@@ -89,6 +91,7 @@ def discover_artist_profile(
     *,
     http: requests.Session | None = None,
     musicbrainz_settings=None,
+    musicbrainz_headers=None,
 ) -> dict[str, str] | None:
     """Resolve MusicBrainz identity, then obtain biography text from Last.fm."""
     path = credential_dir / "lastfm.json"
@@ -101,7 +104,7 @@ def discover_artist_profile(
     session = http or requests.Session()
     session.headers.update({"User-Agent": core.USER_AGENT})
     matched_name, matched_id = _musicbrainz_artist_match(
-        artist.strip(), artist_mbid, session, musicbrainz_settings
+        artist.strip(), artist_mbid, session, musicbrainz_settings, musicbrainz_headers
     )
     parameters = {
         "method": "artist.getinfo",

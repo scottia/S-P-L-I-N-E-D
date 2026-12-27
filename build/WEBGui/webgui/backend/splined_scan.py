@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import re
 import sys
 from pathlib import Path
@@ -1030,6 +1031,11 @@ def _manual_emit_existing_artwork(
             cover_height=int(candidate.height),
         )
         identity = row.get("source_album_key") or str(row.get("album_path") or cover).casefold()
+        verified_comp = bool(kind == "embedded-track" and digest and row.get("source_track_key")
+                             and row.get("comp_match") == "navidrome" and row.get("match_keys"))
+        if verified_comp:
+            # Two tracks from the same compilation need independent preferences.
+            identity = json.dumps([identity, row["source_track_key"], digest])
         if not identity or identity in seen or not cover.is_file():
             continue
         if row.get("match_keys"):
@@ -1052,9 +1058,10 @@ def _manual_emit_existing_artwork(
                 "comp_match": row.get("comp_match", ""),
                 "related": row.get("related", ""),
                 "year": row.get("year", ""),
+                "verified_comp": verified_comp,
                 "match_keys": row.get("match_keys", []),
                 "album_ref": hashlib.sha256(identity.encode("utf-8")).hexdigest()
-                             if artist_album and not row.get("related") else "",
+                             if (artist_album or verified_comp) and not row.get("related") else "",
                 "width": int(row.get("cover_width") or 0),
                 "height": int(row.get("cover_height") or 0),
                 "bytes": cover.stat().st_size,

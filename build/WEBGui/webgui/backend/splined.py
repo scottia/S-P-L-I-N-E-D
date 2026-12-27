@@ -2216,6 +2216,7 @@ def _mb_refresh_token(config_file: Path, cfg: dict[str, Any], cred: dict[str, An
             },
             headers={"User-Agent": USER_AGENT},
             options=options, check_cancelled=_check_mb_cancelled,
+            timing=_mb_timing("renewal", options, "refresh"),
         )
     except provider_requests.ProviderDeferred as exc:
         debug_log(f"musicbrainz.renewal elapsed_ms={round((time.perf_counter() - started) * 1000)} reason={exc}")
@@ -2346,6 +2347,19 @@ def _check_mb_cancelled():
         raise InteractionCancelled()
 
 
+def _mb_timing(endpoint, options, auth):
+    def record(interval, elapsed, response):
+        # Runtime diagnostics only. Do not create a UI or database event per request.
+        gap = "first" if interval is None else f"{interval * 1000:.2f}"
+        status = response.status_code if response is not None else "transport-error"
+        pause = provider_requests.retry_after(response) if response is not None else 0
+        runtime_log("debug", f"musicbrainz.timing endpoint={endpoint} status={status} auth={auth} "
+                    f"start_gap_ms={gap} elapsed_ms={elapsed * 1000:.2f} min_delay={options.min_delay:g} "
+                    f"recording_timeout={options.recording_timeout:g} retry_max={options.retry_max} "
+                    f"retry_after={pause:g}")
+    return record
+
+
 def musicbrainz_request(http, url, *, params, headers, options):
     # Log only the entity type. Paths, query strings and OAuth headers are private.
     entity = url.removeprefix(MB_BASE + "/").split("/", 1)[0]
@@ -2366,6 +2380,8 @@ def musicbrainz_request(http, url, *, params, headers, options):
     return provider_requests.musicbrainz.get(
         http, url, params=params, headers=headers, options=options,
         report=report, check_cancelled=_check_mb_cancelled,
+        timing=_mb_timing(entity + ("-search" if "query" in params else ""), options,
+                          "bearer" if headers.get("Authorization", "").startswith("Bearer ") else "anonymous"),
     )
 
 

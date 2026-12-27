@@ -86,6 +86,43 @@ def exercise(browser):
       renderCompWorkspace(true);
     }""")
 
+    # Album COMP reports have no focused artist. Exercise the actual cards
+    # and confirmation dialog before shortening the thousand-row fixture.
+    page.evaluate("""() => {
+      state.fallbackTrack={...state.fallbackTracks[6]};
+      state.queuedDecision={
+        jobId:204, nonce:"prompt", jobKind:"comp", kind:"musicbrainz-results",
+        payload:{album_id:"x",track_keys:["k6"]}, context:{local_first:true,track_key:"k6"},
+        options:[], existingArtwork:[
+          {kind:"artist-album-cover", title:"Local record", comp_match:"navidrome",album_ref:"one",
+           match_keys:["k6","k500","outside"]},
+          {kind:"embedded-track",title:"Verified song",verified_comp:true,comp_match:"navidrome",
+           album_ref:"two",match_keys:["k6"]},
+          {kind:"embedded-track",title:"Current embedded cover"},
+        ],
+      };
+      renderMusicBrainzWorkspace();
+    }""")
+    buttons = page.locator("#musicbrainzReview button").filter(has_text="Prefer for matches")
+    assert buttons.all_text_contents() == ["Prefer for matches (2)", "Prefer for matches (1)"]
+    for index, count in enumerate((2, 1)):
+        buttons.nth(index).evaluate("button => button.click()")
+        dialog = page.locator(".comp-match-dialog[open]")
+        dialog.wait_for()
+        checks = dialog.locator(".comp-match-list input")
+        assert checks.count() == count and checks.first.is_checked()
+        embed = dialog.locator(".album-category-save")
+        assert embed.inner_text() == "Embed matches (1)"
+        if count == 2:
+            assert not checks.last.is_checked()
+            checks.last.check()
+            assert embed.inner_text() == "Embed matches (2)"
+        dialog.get_by_text("Cancel", exact=True).click()
+        dialog.wait_for(state="detached")
+    page.evaluate("""() => {
+      state.queuedDecision=null;state.fallbackTrack=null;renderMusicBrainzWorkspace();
+    }""")
+
     page.evaluate("""async () => {
       const check=(ok, msg)=>{if(!ok)throw Error(msg)};
       const tracks=state.fallbackTracks.slice(0,9);

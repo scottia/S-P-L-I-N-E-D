@@ -1872,9 +1872,8 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
     job.kind === "comp" && !["embedded-track", "artist-album-cover", "artist-album-cover-title"].includes(item?.kind)
       ? null : item);
   const preferred = state.compPreferredAlbum;
-  const preferredIndex = preferred && preferred.artistId === job.payload?.artist_id
-    ? existingArtwork.findIndex(item => item?.album_ref === preferred.albumRef
-        && ["artist-album-cover", "artist-album-cover-title"].includes(item.kind))
+  const preferredIndex = preferred && preferred.scope === compPreferenceScope(job.payload)
+    ? existingArtwork.findIndex(item => compPreferenceSource(item) && item.album_ref === preferred.albumRef)
     : -1;
   const previousCandidates = state.queuedDecision?.previousCandidates || state.candidates;
   const previousSourceDiagnostics = state.queuedDecision?.previousSourceDiagnostics || state.sourceDiagnostics;
@@ -1952,8 +1951,8 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
 function checkPreferredCompTrack(decision, index) {
   const item = decision.existingArtwork?.[index], preferred = state.compPreferredAlbum;
   return decision.jobKind === "comp" && decision.context?.local_first
-    && item?.kind === "artist-album-cover-title" && preferred?.artistId
-    && preferred.artistId === decision.payload?.artist_id && preferred.albumRef === item.album_ref;
+    && item?.kind === "artist-album-cover-title" && preferred?.scope
+    && preferred.scope === compPreferenceScope(decision.payload) && preferred.albumRef === item.album_ref;
 }
 function renderQueue() {
   const host = $("embedQueue");
@@ -2555,7 +2554,8 @@ async function performJobsPoll(background = false) {
           albumsChanged = true;
         }
       }
-      if (!prior || !job.progress?.comp_album_matches || job.payload?.artist_id !== state.artist?.id) continue;
+      if (!prior || !job.progress?.comp_album_matches || !visibleCompPreferenceScope()
+          || compPreferenceScope(job.payload) !== visibleCompPreferenceScope()) continue;
       const processed = prior.progress?.comp_album_matches?.length || 0;
       for (const result of job.progress.comp_album_matches.slice(processed)) {
         assignVisibleCompTrackStatus(result.album_id, result.track_key,
@@ -2567,7 +2567,7 @@ async function performJobsPoll(background = false) {
       syncSelectedArtistStatus();
       renderLibrary(); renderHero();
     }
-    if (matchesChanged && state.compReportVisible) renderCompWorkspace();
+    if (matchesChanged && visibleCompPreferenceScope()) renderCompWorkspace();
     if (typeof displayProfiles !== "undefined" && jobs.some(displayProfiles.ownsBatch))
       displayProfiles.sync();
     const latestResult = jobs.filter(job => processingKinds.has(job.kind)

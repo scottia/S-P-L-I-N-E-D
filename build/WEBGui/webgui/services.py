@@ -305,6 +305,7 @@ class Services:
             preview_cache=runtime.temporary_files.session_workspace("web-images"),
             storage=getattr(runtime, "storage", None),
             musicbrainz_settings=lambda: core.musicbrainz_settings(runtime.config_file, runtime.cfg),
+            musicbrainz_headers=lambda: core.mb_headers(runtime.config_file, runtime.cfg)[0],
             artist_separator_regex=active_artist_separator,
             artist_separator_blocked=bool(separator_warning(configured_artist_separator)),
             **({"image_key": image_key} if image_key is not None else {}),
@@ -4142,41 +4143,76 @@ class Services:
         ):
             return self._run_comp_with_pinned_policy(payload, adapter)
 
-    def _embed_comp_matches(self, artist_id, current_key, source, choice, adapter, applied, results):
+    def _embed_comp_matches(self, artist_id, current_key, source, choice, adapter, applied, results,
+                            *, report_album_id=""):
         """Apply one confirmed local cover only to explicitly selected report tracks."""
         self.runtime.require_write()
         directory = self.catalog.navidrome_directory
         album = source.get("source_album_key")
         keys = choice.get("track_keys")
-        if (not artist_id or not directory or not album or source.get("comp_match") != "navidrome"
-                or source.get("related") or source.get("kind") != "artist-album-cover"
+        source_track = source.get("source_track_key")
+        verified_comp = bool(source_track and source.get("embedded_track")
+                             and source.get("kind", "embedded-track") == "embedded-track"
+                             and source.get("artwork_sha256") == source.get("cover_sha256"))
+        artist_album = not source_track and source.get("kind") == "artist-album-cover"
+        if (not (artist_id or report_album_id) or not directory or not album
+                or source.get("comp_match") != "navidrome" or source.get("related")
+                or not (verified_comp or artist_album)
                 or not isinstance(keys, list) or not all(isinstance(k, str) for k in keys)
                 or current_key not in keys or len(set(keys)) != len(keys)
                 or not set(keys).issubset(source.get("match_keys", ()))):
-            raise ValueError("Choose matching tracks from the current Artist COMP report")
+            raise ValueError("Choose matching tracks from the current COMP report")
         verified = choice.get("verified_keys", [])
         if not isinstance(verified, list) or not all(isinstance(k, str) and k in keys for k in verified):
             raise ValueError("Choose verified tracks explicitly")
-        report = self.catalog.artist_comp_report(artist_id, verify_tracks=False)
-        scope = {t["key"]: g["id"] for g in report for t in g["tracks"]
-                 if not t["completed"] or t["key"] in verified}
-        if not set(keys).issubset(scope):
+        if artist_id:
+            report = self.catalog.artist_comp_report(artist_id, verify_tracks=False)
+            scope = {t["key"]: g["id"] for g in report for t in g["tracks"]
+                     if not t["completed"] or t["key"] in verified}
+        else:
+            # The server owns the album scope. Check just the proposed tracks,
+            # even for a thousand-song report, and require opt-in for saved art.
+            if not self.catalog.is_fallback_album(self.album_row(report_album_id)):
+                raise ValueError("This album is no longer a COMP report")
+            with closing(self.catalog.connect()) as db:
+                rows = db.raw.execute("""
+                    SELECT t.track_key, t.path, a.outcome FROM splined_workspace.tracks t
+                    LEFT JOIN splined_workspace.compilation_track_artwork a ON a.track_path=t.path
+                    WHERE t.album_key=%s AND t.track_key=ANY(%s)
+                """, (report_album_id, keys)).fetchall()
+            scope = {r["track_key"]: report_album_id for r in rows
+                     if directory.contains_track(report_album_id, r["track_key"], r["path"])
+                     and (r["outcome"] not in ("embedded-existing", "embedded-replaced")
+                          or r["track_key"] in verified)}
+        if not set(keys).issubset(scope) or (report_album_id and scope.get(current_key) != report_album_id):
             raise ValueError("The COMP report changed. Review the selected tracks again")
         # No paths or pixels are accepted from the browser. Bind the choice to
         # the local bytes that were offered by this exact queue prompt.
-        cover = Path(source["cover_path"])
-        if source.get("embedded_track"):
-            raw = embedded_track_artwork_bytes(Path(source["track_path"]))
-        else:
-            if not inside(cover, self.runtime.music) or cover.is_symlink():
-                raise ValueError("The selected cover is outside the music library")
-            raw = cover.read_bytes()
+        embedded = source.get("embedded_track")
+        cover = Path(source["track_path"] if embedded else source["cover_path"])
+        if not inside(cover, self.runtime.music) or cover.is_symlink():
+            raise ValueError("The selected cover is outside the music library")
+        raw = embedded_track_artwork_bytes(cover) if embedded else cover.read_bytes()
         if not raw or hashlib.sha256(raw).hexdigest() != source.get("cover_sha256"):
             raise ValueError("The selected album cover changed. Review it again")
         side = int(self.runtime.cfg.get("output", {}).get("embedded_thumbnail_size", 1200))
         with Image.open(BytesIO(raw)) as opened:
-            body = imaging.encode(imaging.prepare_embedded_thumbnail(opened, side), "jpeg")
+            if verified_comp and opened.format == "JPEG" and opened.size == (side, side) and opened.mode == "RGB":
+                opened.load()
+                body = raw
+            else:
+                body = imaging.encode(imaging.prepare_embedded_thumbnail(opened, side), "jpeg")
         info = {"width": side, "height": side}
+
+        def matches_source(item):
+            if item["album_key"] != album or item.get("related"):
+                return False
+            if verified_comp:
+                return (item["compilation"] and item["source_track"] == source_track
+                        and item["artwork_sha256"] == source["cover_sha256"]
+                        and directory.contains_track(album, source_track, str(cover)))
+            return not item["compilation"]
+
         written = set()
         for key in keys:
             if adapter.cancelled():
@@ -4186,10 +4222,7 @@ class Services:
             track = core.read_track(path)
             with closing(self.catalog.connect()) as db:
                 matches = directory.song_matches(db, track, review=True) or []
-            if not core.compilation_manual_track_eligible(track)[0] or not any(
-                item["album_key"] == album and not item["compilation"] and not item.get("related")
-                for item in matches
-            ):
+            if not core.compilation_manual_track_eligible(track)[0] or not any(map(matches_source, matches)):
                 raise ValueError(f"Local song match changed for {path.name}. Review this track again")
             if adapter.cancelled():
                 raise core.InteractionCancelled()
@@ -4260,7 +4293,8 @@ class Services:
 
         def embed_matching_tracks(source, choice):
             return self._embed_comp_matches(scope_artist_id, adapter.context["track_key"], source,
-                                            choice, adapter, self._comp_applied, results)
+                                            choice, adapter, self._comp_applied, results,
+                                            report_album_id=row["album_key"])
 
         def update_track_context(track):
             if keys_by_path.get(str(track.path)) in self._comp_applied:

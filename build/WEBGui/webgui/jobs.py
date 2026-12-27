@@ -352,15 +352,15 @@ class JobQueue:
 
     def list(self):
         with closing(self.db.connect()) as db:
-            rows = list(
-                db.execute(
-                    "SELECT *, xmin::text AS revision FROM web_jobs WHERE "
-                    "state NOT IN ('done','failed','cancelled') "
-                    "OR (kind='embed-album' AND state='failed') "
-                    "OR id IN (SELECT id FROM web_jobs ORDER BY created_at DESC LIMIT 200) "
-                    "ORDER BY created_at DESC"
-                )
-            )
+            # Materialize the bounded history while the connection is held.
+            # Avoid psycopg's per-row __next__ pipeline check on every poll.
+            rows = db.execute(
+                "SELECT *, xmin::text AS revision FROM web_jobs WHERE "
+                "state NOT IN ('done','failed','cancelled') "
+                "OR (kind='embed-album' AND state='failed') "
+                "OR id IN (SELECT id FROM web_jobs ORDER BY created_at DESC LIMIT 200) "
+                "ORDER BY created_at DESC"
+            ).fetchall()
         preview = getattr(self, "scan_preview", None)
         for row in rows:
             if preview is not None and row["kind"] == "scan":

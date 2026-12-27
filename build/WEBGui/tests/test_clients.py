@@ -358,7 +358,8 @@ class Postgres(unittest.TestCase):
                            jsonb_build_object('items',jsonb_build_array(true,null))
                     FROM generate_series(1,200) n
                 """)
-            with patch("fastapi.routing.jsonable_encoder", side_effect=AssertionError("recursive encoding")):
+            with patch("fastapi.routing.jsonable_encoder", side_effect=AssertionError("recursive encoding")), \
+                 patch("webgui.workspace_database.Cursor.__iter__", side_effect=AssertionError("job cursor iteration")):
                 for _ in range(3):
                     snapshot = client.get("/api/jobs").json()
                     self.assertEqual(len(snapshot), 200)
@@ -1483,8 +1484,7 @@ class Postgres(unittest.TestCase):
                 self.assertIn("nd:house:1:Record", app.state.context.require().catalog.navidrome_directory.album_matches(
                     lambda s: s == "Guest"))
 
-    def test_preferred_album_matches_whole_report(self):
-        from webgui.services import core, compilation
+    def preferred_album_library(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         music = root / "music"
         fixture(music)
@@ -1509,7 +1509,6 @@ class Postgres(unittest.TestCase):
         duplicate = add(rows[1], "Copy", "Compilations/Other", "Song", "Other hits")
         another = add(rows[1], "Another", "Compilations/Other", "Another", "Other hits")
         unrelated = add(rows[1], "Alternate", "Compilations/Other", "Song (Live)", "Other hits")
-        before = unrelated.read_bytes()
         app = create_app(store, token=TOKEN, start_worker=False)
         client = self.enterContext(TestClient(app))
         enroll(client)
@@ -1523,6 +1522,13 @@ class Postgres(unittest.TestCase):
         Image.new("RGB", (180, 180), "blue").save(cover)
         first = music / rows[1]["path"]
         keys = [rows[1]["id"], "Copy", "Another"]
+        return service, store, keys, first, duplicate, another, unrelated, cover
+
+    def test_preferred_album_matches_whole_report(self):
+        from webgui.services import core, compilation
+        service, store, keys, first, duplicate, another, unrelated, cover = self.preferred_album_library()
+        music, root = cover.parent.parent, store.root.parent
+        before = unrelated.read_bytes()
         shown, verified = [], []
         def emit(event, **payload):
             if event == "musicbrainz_existing":
@@ -1577,6 +1583,67 @@ class Postgres(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cover changed"):
             apply(keys, True)
         self.assertEqual(first.read_bytes(), saved)
+
+    def test_album_report_preferences_are_confined_and_verified_by_song(self):
+        from webgui.services import core, scan, compilation
+        service, store, keys, first, duplicate, another, unrelated, cover = self.preferred_album_library()
+        report = "nd:house:1:Compilations/Other"
+        job = dict(album_id=report, track_keys=keys[1:])
+        adapter = Mock()
+        adapter.cancelled.return_value = False
+        shown = []
+        def emit(event, **payload):
+            if event == "musicbrainz_existing":
+                shown[:] = payload["items"]
+        def offered(track):
+            local = service._comp_local_artwork_rows(store.config_file, service.runtime.cfg,
+                core.read_track(track), current_album_path=track.parent, include_artist_albums=True)
+            with patch.object(core, "emit_ui", side_effect=emit):
+                return scan._manual_emit_existing_artwork(local, store.root.parent)
+        def apply(source, selected, approved):
+            return service._embed_comp_matches("", "Copy", source, dict(track_keys=selected,
+                verified_keys=approved), adapter, set(), [], report_album_id=report)
+
+        before = [path.read_bytes() for path in (first, unrelated)]
+        album = offered(duplicate)[1]
+        with self.assertRaisesRegex(ValueError, "report changed"):
+            apply(album, keys, keys)
+        def choose(prompt, **context):
+            self.assertTrue(context["local_first"])
+            self.assertEqual(shown[1]["title"], "Second record")
+            return json.dumps(dict(action="webgui-embed-matches", number=2, track_keys=keys[1:]))
+        with patch.object(core, "emit_ui", side_effect=emit), patch.object(core, "read_input", side_effect=choose) as ask, \
+             patch.object(core, "compilation_resolve_interactive_identity", side_effect=AssertionError("release search")), \
+             patch.object(core, "compilation_credential_options", return_value=Mock()), \
+             patch.object(compilation, "lookup_recording_artist_ids", side_effect=AssertionError("recording lookup")):
+            self.assertEqual(service.run_comp(job, adapter)["installed"], 2)
+            ask.assert_called_once()
+        self.assertEqual([path.read_bytes() for path in (first, unrelated)], before)
+        self.assertEqual({r["key"] for r in service.catalog.fallback_tracks(report) if r["completed"]}, set(keys[1:]))
+        with self.assertRaisesRegex(ValueError, "report changed"):
+            apply(album, keys[1:], ["Copy"])
+
+        # A different compilation has a verified red cover for Song, never Another.
+        blue = another.read_bytes()
+        service._embed_comp_matches("", keys[0], offered(first)[0], dict(track_keys=keys[:1]),
+            adapter, set(), [], report_album_id="nd:house:1:Compilations")
+        sources = offered(duplicate)
+        verified = next(i for i, item in enumerate(shown) if item["verified_comp"])
+        self.assertTrue(shown[verified]["album_ref"])
+        self.assertEqual(shown[verified]["match_keys"], ["Copy"])
+        source = sources[verified]
+        with self.assertRaisesRegex(ValueError, "Choose matching"):
+            apply(source, keys[1:], keys[1:])
+        with self.assertRaisesRegex(ValueError, "report changed"):
+            apply(source, ["Copy"], [])
+        self.assertEqual(apply(source, ["Copy"], ["Copy"]), {str(duplicate)})
+        self.assertEqual(ID3(duplicate).getall("APIC")[0].data, ID3(first).getall("APIC")[0].data)
+        self.assertEqual(another.read_bytes(), blue)
+        saved = duplicate.read_bytes()
+        first.write_bytes(before[0])
+        with self.assertRaisesRegex(ValueError, "cover changed"):
+            apply(source, ["Copy"], ["Copy"])
+        self.assertEqual(duplicate.read_bytes(), saved)
 
     def test_comp_review_restored_pre_duration_inventory(self):
         from webgui.services import core, scan

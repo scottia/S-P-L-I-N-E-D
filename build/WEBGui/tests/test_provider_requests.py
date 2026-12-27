@@ -79,8 +79,8 @@ class ProviderRequests(TestCase):
                                     _musicbrainz_artist_match("Name", "", self.http,
                                                               lambda: core.musicbrainz_settings(None, cfg))
                             self.assertEqual(len(times), count)
-                            for index, (start, end) in enumerate(zip(times, times[1:]), 1):
-                                self.assertAlmostEqual(end - start, minimum * index)
+                            for start, end in zip(times, times[1:]):
+                                self.assertAlmostEqual(end - start, minimum)
                     self.assertEqual(path.read_text(encoding="utf-8"), original)
 
     def expired_credentials(self, attempts=10):
@@ -188,6 +188,80 @@ class ProviderRequests(TestCase):
         self.assertEqual(len(starts), 12)
         for start, end in zip(starts, starts[1:]):
             self.assertAlmostEqual(end - start, self.options.min_delay)
+
+    def test_json_interval_includes_time_spent_in_api_and_never_stacks(self):
+        # A slow response consumes the interval. A quick timeout leaves the remainder.
+        self.options = providers.MusicBrainzOptions(1, 1.07, 3.75)
+        arrivals = []
+        def send(*args, **kwargs):
+            self.assertEqual(kwargs["timeout"], 3.75)
+            arrivals.append(self.now)
+            self.advance(0.4 if len(arrivals) == 2 else 1.6)
+            if len(arrivals) == 2:
+                raise requests.Timeout("private failure")
+            return reply(200, {"id": "ok"})
+        self.http.get.side_effect = send
+        with patch.object(core, "runtime_log") as log:
+            self.lookup("private-query", {"Authorization": "private-token"})
+            self.lookup("other")
+            with providers.musicbrainz_lookup(True):
+                self.lookup("other")
+        self.assertEqual(len(arrivals), 3)
+        self.assertAlmostEqual(arrivals[1] - arrivals[0], 1.6)
+        self.assertAlmostEqual(arrivals[2] - arrivals[1], self.options.min_delay)
+        messages = str(log.call_args_list)
+        self.assertIn("status=transport-error", messages)
+        self.assertIn("start_gap_ms=1070.00", messages)
+        self.assertIn("min_delay=1.07 recording_timeout=3.75 retry_max=1", messages)
+        self.assertNotIn("private", messages)
+
+    def test_artist_and_album_use_bearer_without_leaking_it_to_biography(self):
+        from interaction.artist_search import discover_artist_profile
+        root = Path(self.enterContext(TemporaryDirectory()))
+        path = root / "musicbrainz.json"
+        path.write_text(json.dumps(dict(oauth_enabled=True, access_token="test-only",
+            options=dict(retry_max=4, min_delay=1.07, recording_timeout=7))), encoding="utf-8")
+        (root / "lastfm.json").write_text('{"api_key":"test"}', encoding="utf-8")
+        cfg = {"source_policies": {"musicbrainz": {"enabled": True}}}
+        self.http.headers = {}
+        self.http.get.side_effect = [
+            reply(200, {"artists": []}), reply(200, {"artist": {"bio": {"summary": "Bio"}}}),
+            reply(200, {"releases": []}),
+        ]
+        with patch.object(core, "credential_file", return_value=path), patch.object(core, "runtime_log") as log:
+            profile = discover_artist_profile("Artist", "", root, http=self.http,
+                musicbrainz_settings=lambda: core.musicbrainz_settings(None, cfg),
+                musicbrainz_headers=lambda: core.mb_headers(None, cfg)[0])
+            self.assertEqual(profile["biography"], "Bio")
+            core.musicbrainz_search_releases(self.http, None, cfg, "Artist", "Album")
+        messages = str(log.call_args_list)
+        self.assertEqual(messages.count("auth=bearer"), 2)
+        self.assertNotIn("test-only", messages)
+        artist, biography, album = self.http.get.call_args_list
+        for call in (artist, album):
+            self.assertEqual(call.kwargs["headers"]["Authorization"], "Bearer test-only")
+            self.assertEqual(call.kwargs["timeout"], 7)
+        self.assertNotIn("Authorization", self.http.headers)
+        self.assertNotIn("test-only", str(biography))
+        self.assertAlmostEqual(self.now, 101.07)
+
+    def test_release_search_retries_keep_json_interval_and_server_pause(self):
+        starts = []
+        def send(url, **kwargs):
+            starts.append(self.now)
+            self.assertIn("query", kwargs["params"])
+            self.assertEqual(kwargs["timeout"], 7)
+            self.advance(0.35)
+            return reply(503, **({"Retry-After": "2"} if len(starts) == 2 else {}))
+        self.http.get.side_effect = send
+        with patch.object(core, "musicbrainz_settings", return_value=providers.MusicBrainzOptions(4, 1.07, 7)), \
+             patch.object(core, "mb_headers", return_value=({}, None)):
+            with self.assertRaisesRegex(core.MusicBrainzUnavailable, "503"):
+                core.musicbrainz_search_releases(self.http, None, {}, "Collin Raye", "In This Life")
+        self.assertEqual(len(starts), 4)
+        self.assertAlmostEqual(starts[1] - starts[0], 1.07)
+        self.assertAlmostEqual(starts[2] - starts[1], 2.35)
+        self.assertAlmostEqual(starts[3] - starts[2], 1.07)
 
     def test_stop_while_waiting_for_another_session_prevents_dispatch(self):
         from threading import Event
