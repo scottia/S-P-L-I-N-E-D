@@ -7,7 +7,7 @@ import concurrent.futures
 import logging
 from dataclasses import asdict
 from datetime import datetime
-from functools import wraps
+from functools import partial, wraps
 from io import BytesIO
 from itertools import islice
 from pathlib import Path
@@ -3367,7 +3367,7 @@ class Services:
         recording_credits = {}
         musicbrainz = None
 
-        def verified_identity(recording, artists):
+        def verified_identity(recording, artists, *, lookup=None):
             nonlocal musicbrainz
             if recording not in saved_identities:
                 with closing(self.runtime.database.connect()) as db:
@@ -3399,11 +3399,15 @@ class Services:
                         musicbrainz = (core.Http(), headers, options)
                     except Exception:
                         musicbrainz = ()
-                recording_credits[recording] = (
-                    compilation.lookup_recording_artist_ids(core, *musicbrainz, recording)
-                    if musicbrainz else set()
-                )
-            return artists.issubset(recording_credits[recording])
+                credits = (compilation.lookup_recording_artist_ids(core, *musicbrainz, recording)
+                           if musicbrainz else set())
+                # A second copy of this recording shares the same result, including
+                # a temporary outage. An unrelated recording gets its own check.
+                recording_credits[recording] = credits, lookup.failure if lookup else ""
+            credits, failure = recording_credits[recording]
+            if lookup:
+                lookup.failure = failure
+            return artists.issubset(credits)
 
         return verified_identity
 
@@ -3430,7 +3434,7 @@ class Services:
         return selected
 
     @serialized
-    def save_existing_comp_artwork(self, artist_id, tracks):
+    def save_existing_comp_artwork(self, artist_id, tracks, *, retry=False):
         """Record verified existing front covers for an explicit COMP report selection."""
         results = []
         selected = self._comp_artwork_selection(artist_id, tracks)
@@ -3442,13 +3446,21 @@ class Services:
             for target in targets:
                 key = target["track_key"]
                 record = indexed.get(key)
-                try:
-                    reason = self._save_existing_comp_track(album, record, target["sha256"], verified_identity, operator_override)
-                except (OSError, ValueError):
-                    reason = "Unable to verify the embedded artwork"
+                with provider_requests.musicbrainz_lookup(retry) as lookup:
+                    try:
+                        reason = self._save_existing_comp_track(
+                            album, record, target["sha256"], partial(verified_identity, lookup=lookup), operator_override,
+                        )
+                    except (OSError, ValueError):
+                        reason = "Unable to verify the embedded artwork"
+                if reason and lookup.failure:
+                    reason = lookup.failure
                 cover_match = not reason and target["sha256"] in covers
-                results.append({"album_id": album["album_key"], "track_key": key, "saved": not reason, "reason": reason,
-                                "cover_match_sha256": target["sha256"] if cover_match else ""})
+                result = {"album_id": album["album_key"], "track_key": key, "saved": not reason, "reason": reason,
+                          "cover_match_sha256": target["sha256"] if cover_match else ""}
+                if reason and lookup.failure:
+                    result["musicbrainz_retry"] = lookup.retry_info()
+                results.append(result)
                 # Keep the browser result and the per-track diagnostic in
                 # agreement without a separate PostgreSQL write for each row.
                 core.runtime_log("info", (

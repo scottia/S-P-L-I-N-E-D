@@ -954,8 +954,10 @@ function applyCompTrackStatus(track, result) {
   delete track.checkStopped;
   if (revised === "check-error") track.checkError = result.checkError || "Thumbnail validation failed";
   if (revised === "green") { delete track.skipped; delete track.repairError; }
-  if (revised === "green" || (result.save_existing_sha256 && result.save_existing_sha256 !== track.save_existing_sha256))
+  if (revised === "green" || (result.save_existing_sha256 && result.save_existing_sha256 !== track.save_existing_sha256)) {
     delete track.saveError;
+    delete track.saveMusicBrainzRetry;
+  }
   // A confirmed missing completion record supersedes the display cache.
   // A transient error or an in-flight probe cannot do that.
   if (stable.includes(current) && !stable.includes(revised) && result.completed !== false) return;
@@ -2879,7 +2881,7 @@ async function probeFallbackStatuses({onOpen = false, resume = false} = {}) {
   if (onOpen) startPendingCompReview();
 }
 
-async function saveCompArtwork(targets, artistId) {
+async function saveCompArtwork(targets, artistId, retry = false) {
   if (state.launchActive || state.compBusy || state.writePending || activeLaunchJobs().length) return;
   const selection = state.selectionRequest, report = state.compReportRequest, album = state.album?.id;
   const current = () => selection === state.selectionRequest
@@ -2889,13 +2891,18 @@ async function saveCompArtwork(targets, artistId) {
   renderHero();
   try {
     setStatus(`Saving ${targets.length} existing COMP tracks…`, "busy");
-    const results = await post("/api/fallback/save-existing-artwork", {artist_id: artistId, tracks: targets});
+    const results = await post("/api/fallback/save-existing-artwork", {
+      artist_id: artistId, tracks: targets, musicbrainz_retry: retry,
+    });
     if (!current()) return;
     const saved = results.filter(result => result.saved).length;
     const skipped = results.filter(result => !result.saved);
     for (const result of results) {
       const track = compReportGroups().find(group => group.id === result.album_id)?.tracks.find(t => t.key === result.track_key);
-      if (track && !result.saved) track.saveError = result.reason || "Could not verify the saved artwork";
+      if (track && !result.saved) {
+        track.saveError = result.reason || "Could not verify the saved artwork";
+        track.saveMusicBrainzRetry = result.musicbrainz_retry;
+      }
       if (result.saved) assignVisibleCompTrackStatus(result.album_id, result.track_key,
         {status: "green", repairable: false, save_existing_sha256: "", cover_match_sha256: result.cover_match_sha256});
     }
@@ -3011,11 +3018,22 @@ function compRowLabel(track) {
   return compTrackNeedsArtwork(track) ? "Needs art" : compTrackStatusLabel(track) || "Pending";
 }
 function compSaveTargets(groups) {
-  // A skipped save leaves the original cover eligible for a manual retry.
-  // The server checks its digest and recording identity again on each save.
-  return groups.flatMap(group => group.tracks.filter(track => !track.checking && !track.checkStopped && !track.checkError &&
-    displayedCompTrackStatus(track) === "blue" && track.save_existing_sha256)
-    .map(track => ({album_id: group.id, track_key: track.key, sha256: track.save_existing_sha256})));
+  // Save COMP can recheck all eligible covers. MusicBrainz Retry is limited
+  // to temporary failures from that save, with the same digest checks.
+  const targets = [], retryTargets = [];
+  let retryInfo = null;
+  for (const group of groups) for (const track of group.tracks) {
+    if (track.checking || track.checkStopped || track.checkError ||
+        displayedCompTrackStatus(track) !== "blue" || !track.save_existing_sha256) continue;
+    const target = {album_id: group.id, track_key: track.key, sha256: track.save_existing_sha256};
+    targets.push(target);
+    const info = track.saveMusicBrainzRetry;
+    if (info) {
+      retryTargets.push(target);
+      if (!retryInfo || info.retry_at > retryInfo.retry_at) retryInfo = info;
+    }
+  }
+  return {targets, retryTargets, retryInfo};
 }
 function inspectCompTrack({group, track}) {
   $("taskReport").classList.remove("show-tracks"); $("showTracks").textContent = "Tracks";
@@ -3146,7 +3164,7 @@ function renderCompWorkspace() {
   const repairs = tracks.filter(t => t.status === "purple" && t.repairable);
   const checking = tracks.filter(t => t.checking).length;
   const resume = tracks.some(t => t.checkStopped);
-  const targets = compSaveTargets(groups);
+  const {targets, retryTargets, retryInfo} = compSaveTargets(groups);
   if (complete && state.compFilter === "needsArt") state.compFilter = "allTracks";
   $("taskReport").classList.toggle("reviewing", busy);
   const {selected, visible, next} = renderCompRows(groups, busy);
@@ -3191,6 +3209,15 @@ function renderCompWorkspace() {
       ? launchArtistComp(signal, null, rematch) : launchFallback(signal, "", rematch))));
   $("reportReapply").title = "Review local artwork for every matching track in this search, including collapsed albums";
   const normalActions = ready && !coverTab && !rematch.length;
+  const retryButton = $("reportMusicBrainzRetry");
+  retryButton.hidden = !normalActions || !retryInfo;
+  if (!retryButton.hidden) {
+    configureMusicBrainzRetry(retryButton, retryInfo, () => saveCompArtwork(retryTargets, artistId, true));
+    retryButton.title = `Retry Save COMP for ${retryTargets.length} pending MusicBrainz checks`;
+  } else {
+    retryButton.onclick = null;
+    clearTimeout(retryButton.retryTimer);
+  }
   action("reportRepair", `Repair (${repairs.length})`, normalActions && state.compRepairEnabled && repairs.length,
     () => runAction(() => runProcessingCommand("Repairing COMP thumbnails…", artist ? repairArtistComp : repairFallback)));
   $("reportSave").style.setProperty("--completed-artist", keyNameRule("ARTIST", ["artist_complete"]).hex);
@@ -3288,6 +3315,7 @@ async function openArtistCompReport(albumId = "") {
     state.compGroups = compGroups;
     for (const group of compGroups) for (const track of group.tracks) {
       delete track.saveError;
+      delete track.saveMusicBrainzRetry;
       delete track.skipped;
     }
     state.compReportLoading = false;

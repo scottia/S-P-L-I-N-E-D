@@ -650,6 +650,64 @@ class Postgres(unittest.TestCase):
             self.assertEqual((visible["embedded_validation"], visible["embedded"]), ("verified", 2))
             self.assertTrue(visible["static_cover_found"])
 
+    def test_save_comp_retries_only_transient_musicbrainz_failures(self):
+        from webgui import provider_requests as providers
+        from webgui.services import core
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store, _ = connected_categories(self, root)
+        disposable_postgres(self, store)
+        with TestClient(create_app(store, token=TOKEN, start_worker=False)) as client:
+            enroll(client)
+            client.headers["X-Splined"] = "review"
+            self.assertEqual(client.post("/refresh").json(), {"tracks": 4})
+            service = client.app.state.context.require()
+            group = client.get("/api/artist/comp-report?id=A").json()[0]
+            path = root / "music/Collections/Charts/track.mp3"
+            image = BytesIO()
+            side = service.catalog.comp_thumbnail_side
+            Image.new("RGB", (side, side), "blue").save(image, format="PNG")
+            tags = ID3(path)
+            tags.setall("APIC", [APIC(mime="image/png", type=3, data=image.getvalue())])
+            tags.save(path)
+            original = path.read_bytes()
+            target = {"album_id": group["id"], "track_key": group["tracks"][0]["key"],
+                      "sha256": hashlib.sha256(image.getvalue()).hexdigest()}
+            with service.catalog.connect() as db:
+                db.execute("UPDATE albums SET musicbrainz_albumid=''")
+            options = {"retry_max": 1, "min_delay": 0.05, "recording_timeout": 8}
+            (service.runtime.credentials / "musicbrainz.json").write_text(json.dumps({"options": options}))
+            http = Mock()
+            def credits(artist):
+                response = Mock(status_code=200)
+                response.json.return_value = {"id": RECORDING, "artist-credit": [{"artist": {"id": artist}}]}
+                return response
+            http.get.side_effect = [Mock(status_code=503, headers={}), Mock(status_code=503, headers={}),
+                                    credits("cccccccc-cccc-4ccc-accc-cccccccccccc"), credits(ARTIST)]
+            def save(retry, item=target):
+                result = client.post("/api/fallback/save-existing-artwork", json={
+                    "artist_id": "A", "tracks": [item], "musicbrainz_retry": retry,
+                })
+                self.assertEqual(result.status_code, 200, result.text)
+                return result.json()[0]
+            with patch.object(service, "_navidrome_comp_match", return_value=False), \
+                 patch.object(core, "Http", return_value=http), \
+                 patch.object(providers, "musicbrainz", providers.MusicBrainzRequests()):
+                for retry in (False, True):
+                    result = save(retry)
+                    self.assertFalse(result["saved"])
+                    self.assertIn("503", result["musicbrainz_retry"]["message"])
+                    self.assertIn("503", result["reason"])
+                changed = save(True, dict(target, sha256="0" * 64))
+                self.assertFalse(changed["saved"])
+                self.assertNotIn("musicbrainz_retry", changed)
+                self.assertEqual(http.get.call_count, 2)
+                mismatch = save(True)
+                self.assertFalse(mismatch["saved"])
+                self.assertNotIn("musicbrainz_retry", mismatch)
+                self.assertTrue(save(False)["saved"])
+                self.assertEqual(http.get.call_count, 4)
+            self.assertEqual(path.read_bytes(), original)
+
     def test_comp_report_reads_back_verified_artwork(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
