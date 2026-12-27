@@ -508,6 +508,12 @@ class Postgres(unittest.TestCase):
             return {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in music.rglob("*") if p.is_file()}
 
         prefix = "nd:house:1:"
+        with patch.object(service.catalog, "_artist_groups", side_effect=AssertionError("full artist regroup")), \
+             patch.object(service.catalog, "_artist_owner_inputs", wraps=service.catalog._artist_owner_inputs) as inputs:
+            preview = service.catalog.album(prefix+"Record", part="preview")
+            self.assertTrue(preview["static_cover_found"])
+            self.assertIsNone(preview["embedded_meta"])
+            self.assertEqual(inputs.call_args.args[1], sorted(service.catalog.navidrome_directory.owned["A"]))
         payload = dict(artist_id="A", album_ids=[prefix+r["albumId"] for r in rows])
         adapter = Mock()
         adapter.cancelled.return_value = False
@@ -626,7 +632,16 @@ class Postgres(unittest.TestCase):
             front(second, side // 2)
             self.assertFalse(detail()["embedded_meta"]["save_existing_sha256"])
             front(second, side)
+            with patch("webgui.catalog.embedded_track_artwork_bytes",
+                       side_effect=AssertionError("preview read embedded artwork")), \
+                 patch.object(catalog, "_artist_owner_inputs",
+                              side_effect=AssertionError("unnecessary catalog scan")):
+                preview = client.get("/api/album", params={"id": album_id, "part": "preview"}).json()
+            self.assertIsNone(preview["embedded_meta"])
+            evidence = client.get("/api/album", params={"id": album_id, "part": "embedded"}).json()
             album = detail()
+            self.assertEqual(preview["cover"], album["cover"])
+            self.assertEqual(evidence, {key: album[key] for key in ("id", "cover", "embedded_meta")})
             self.assertEqual(album["library_group"], "various-artists")
             target = {"album_id": album_id, "sha256": album["embedded_meta"]["save_existing_sha256"]}
             self.assertTrue(target["sha256"])

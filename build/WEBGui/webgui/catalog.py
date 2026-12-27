@@ -3980,20 +3980,32 @@ class Catalog:
                 f"WHERE albums.album_key IN ({placeholders})",
                 tuple(requested),
             ).fetchall()
-            base_artist_rows = db.execute(
-                "SELECT artist_key,artist_name,musicbrainz_artistid,primary_path "
-                "FROM artists"
-            ).fetchall()
-            owner_inputs = self._artist_owner_inputs(db)
-            artist_rows = self._artist_owner_candidates(
-                base_artist_rows, owner_inputs
-            )
-            presentation_groups = self._artist_groups(artist_rows)
-            group_by_artist_key = {
-                str(candidate["artist_key"]): group
-                for group in presentation_groups
-                for candidate in group
-            }
+            directory = self.navidrome_directory
+            owners = {str(row["artist_key"]) for row in rows
+                      if self._album_artist_art_applicable(str(row["artist_name"] or ""), self.album_library_group(row))}
+            if not owners:
+                group_by_artist_key, owner_inputs = {}, []
+            elif directory is not None and owners <= directory.artists.keys():
+                # Use the same Navidrome identity and owned releases as Artist
+                # Overview. One album click used to regroup the entire catalog.
+                group_by_artist_key = {key: directory.identity(key)[1] for key in owners}
+                album_keys = {album for key in owners for album in directory.owned.get(key, ())}
+                owner_inputs = self._artist_owner_inputs(db, sorted(album_keys))
+            else:
+                base_artist_rows = db.execute(
+                    "SELECT artist_key,artist_name,musicbrainz_artistid,primary_path "
+                    "FROM artists"
+                ).fetchall()
+                owner_inputs = self._artist_owner_inputs(db)
+                artist_rows = self._artist_owner_candidates(
+                    base_artist_rows, owner_inputs
+                )
+                presentation_groups = self._artist_groups(artist_rows)
+                group_by_artist_key = {
+                    str(candidate["artist_key"]): group
+                    for group in presentation_groups
+                    for candidate in group
+                }
             requested_groups = {}
             for row in rows:
                 group = group_by_artist_key.get(str(row["artist_key"]), [])
@@ -4656,7 +4668,8 @@ class Catalog:
                 return ""
         return releases.pop()
 
-    def album(self, album_id: str) -> dict[str, object]:
+    def album(self, album_id: str, *, part: str = "full") -> dict[str, object]:
+        """Paint local files first. Save Album still requires a fresh embedded-art readback."""
         if isinstance(self.database, Database):
             self.reload_categories()
         with closing(self.connect()) as db:
@@ -4682,27 +4695,34 @@ class Catalog:
         folder = Path(row["path"])
         if not inside(folder, self.music):
             raise KeyError("Album is outside the configured library")
+        cover = None if fallback else self.album_cover_path(row)
+        static_cover = (
+            cover if cover is not None and cover.suffix.casefold() != ".webp" else None
+        )
+        # COMP validates its tracks individually. Indexed releases need no
+        # per-file access at all until the separate readback request.
+        deferred = part == "preview" and not fallback and bool(track_rows)
+        embedded_paths = [] if fallback or (deferred and row["musicbrainz_albumid"]) else [
+            Path(item["path"])
+            for item in track_rows
+            if inside(Path(item["path"]), folder)
+        ]
+        embedded_meta = None if deferred else embedded_album_artwork_summary(
+            embedded_paths, self.comp_thumbnail_side, album_id=album_id,
+            cover=static_cover if not fallback and len(embedded_paths) == row["track_count"] else None,
+        )
+        if part == "embedded":
+            return {"id": album_id, "cover": self.image(cover), "embedded_meta": embedded_meta}
         candidates = []
         entries = [] if fallback else sorted(folder.iterdir(), key=lambda path: path.name.casefold())
         for file in entries:
-            if file.is_file() and not file.is_symlink() and file.suffix.casefold() in IMAGE_EXTENSIONS:
+            if file.suffix.casefold() in IMAGE_EXTENSIONS and file.is_file() and not file.is_symlink():
                 try:
                     candidates.append({"source": "Album folder", "kind": "cover",
                                        "image": self.image(file), **image_metadata(file)})
                 except (OSError, ValueError):
                     pass
-        cover = None if fallback else self.album_cover_path(row)
-        static_cover = (
-            cover if cover is not None and cover.suffix.casefold() != ".webp" else None
-        )
-        # COMP validates its tracks individually. Opening a large Fallback
-        # report must not first decode every embedded cover for Save Album.
-        embedded_paths = [] if fallback else [
-            Path(item["path"])
-            for item in track_rows
-            if inside(Path(item["path"]), folder)
-        ]
-        hydrated_status = self.album_artist_art_status([album_id])
+        hydrated_status = [] if fallback else self.album_artist_art_status([album_id])
         artist_art = hydrated_status[0] if hydrated_status else {
             "applicable_artist_art": False,
             "missing_artist_art": False,
@@ -4744,10 +4764,7 @@ class Catalog:
             # presenting it as this Album's requested cover.* background.
             "static_cover": self.image(static_cover),
             "cover_meta": image_metadata(cover) if cover else None,
-            "embedded_meta": embedded_album_artwork_summary(
-                embedded_paths, self.comp_thumbnail_side, album_id=album_id,
-                cover=static_cover if not fallback and len(embedded_paths) == row["track_count"] else None,
-            ),
+            "embedded_meta": embedded_meta,
             "candidates": candidates, "track_titles": track_titles,
         }
 

@@ -771,7 +771,7 @@ const artEditor = (() => {
       if ($("fileSizes") && event.target.matches(".selected-image")) sizes();
     }, true);
   }
-  return {sync, open, bind, canSaveAlbum, prepare, beforeCandidate, afterCandidate, active,
+  return {sync, open, bind, canSaveAlbum, saveLabel, prepare, beforeCandidate, afterCandidate, active,
     refreshFit, rasterPng, outputFit, fitCover, gestureTarget, placement, squareEdited,
     target: () => component, currentFiles};
 })();

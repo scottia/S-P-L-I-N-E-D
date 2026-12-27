@@ -105,6 +105,7 @@ class MusicBrainzOptions:
 class MusicBrainzLookup:
     retry: bool
     failure: str = ""
+    refresh_failed: bool = False
 
     def retry_info(self):
         if not self.failure:
@@ -132,6 +133,7 @@ class MusicBrainzRequests:
 
     def __init__(self):
         self.lock = Lock()
+        self.refresh_lock = Lock()
         self.last_start = None
         self.failures = Backoff()
 
@@ -141,6 +143,49 @@ class MusicBrainzRequests:
         while (remaining := deadline - time.perf_counter()) > 0:
             time.sleep(min(remaining, 1.0))
             check_cancelled()
+
+    def _start(self, key, lookup, options, check_cancelled):
+        """Called with the shared lock held through the provider response."""
+        try:
+            self.failures.check("server")
+            self.failures.check(key, retry=lookup.retry and not lookup.refresh_failed)
+        except ProviderDeferred as exc:
+            if exc.transient:
+                lookup.failure = str(exc)
+            raise
+        if self.last_start is not None:
+            self._wait_until(self.last_start + options.min_delay, check_cancelled)
+        check_cancelled()
+        self.last_start = time.perf_counter()
+
+    def renew(self, url, *, data, headers, options, check_cancelled):
+        """Pace the token exchange too. Never replay a potentially rotated token automatically."""
+        if not options.retry_max:
+            raise ProviderDeferred("MusicBrainz attempt budget is zero")
+        lookup = _active_lookup.get() or MusicBrainzLookup(False)
+        key = ("renew", sha256(repr((data, options)).encode()).digest())
+        check_cancelled()
+        with self.lock:
+            self._start(key, lookup, options, check_cancelled)
+            try:
+                response = requests.post(url, data=data, headers=headers, timeout=options.recording_timeout)
+            except requests.exceptions.SSLError:
+                raise
+            except (requests.Timeout, requests.ConnectionError) as exc:
+                reason = f"MusicBrainz OAuth renewal failed ({type(exc).__name__})"
+                delay = 0
+            else:
+                status = response.status_code
+                if status != 429 and not 500 <= status <= 599:
+                    return response
+                reason = f"MusicBrainz OAuth renewal returned HTTP {status}"
+                delay = retry_after(response)
+                if status == 429 or delay:
+                    self.failures.defer("server", delay or options.recording_timeout, reason, transient=True)
+            lookup.failure = reason
+            lookup.refresh_failed = True
+            self.failures.defer(key, delay or options.recording_timeout, reason, transient=True)
+            raise ProviderDeferred(reason, transient=True)
 
     def get(self, http, url, *, params, headers, options, report, check_cancelled):
         attempts = options.retry_max
@@ -154,19 +199,7 @@ class MusicBrainzRequests:
         for attempt in range(1, attempts + 1):
             check_cancelled()
             with self.lock:
-                # An explicit retry may bypass only local transient failures.
-                try:
-                    self.failures.check("server")
-                    self.failures.check(key, retry=lookup.retry)
-                except ProviderDeferred as exc:
-                    if exc.transient:
-                        lookup.failure = str(exc)
-                    raise
-                if self.last_start is not None:
-                    self._wait_until(self.last_start + spacing, check_cancelled)
-                # STOP may have arrived while another search held the lock.
-                check_cancelled()
-                self.last_start = time.perf_counter()
+                self._start(key, lookup, options, check_cancelled)
                 try:
                     response = http.get(url, params=params, headers=headers, timeout=options.recording_timeout)
                 except (requests.Timeout, requests.ConnectionError) as exc:

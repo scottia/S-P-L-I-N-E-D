@@ -4436,6 +4436,7 @@ class Services:
         reviewed = 0
         missing_releases = 0
         deferred_albums = []
+        renewal_failed = False
         retry_info = None
         saved_albums = []
         covered_pending = 0
@@ -4489,6 +4490,13 @@ class Services:
                     "message": "MusicBrainz release needed · " + row["album_name"],
                 })
                 continue
+            if renewal_failed:
+                # One sign-in is shared across this artist. Continue checking
+                # existing covers, but wait for Retry before more remote work.
+                deferred_albums.append(row["album_key"])
+                adapter.progress({"completed": position, "total": total,
+                                  "message": "MusicBrainz unavailable, retry later · " + row["album_name"]})
+                continue
             adapter.progress({
                 "completed": position - 1,
                 "total": total,
@@ -4503,6 +4511,7 @@ class Services:
                 if adapter.cancelled():
                     raise core.InteractionCancelled()
                 deferred_albums.append(row["album_key"])
+                renewal_failed = isinstance(exc, core.MusicBrainzRefreshUnavailable)
                 retry_info = lookup.retry_info() or {"message": str(exc), "retry_at": 0}
                 core.debug_log(f"album.batch.deferred album={row['album_key']!r} reason={exc}")
                 adapter.progress({

@@ -76,8 +76,9 @@ def exercise(browser):
     page.wait_for_function("""()=>compRowView.visible.length===11""")
     assert page.locator(".fallback-track:not([hidden])").count() == 11
     page.evaluate("""()=>{ $("fallbackReport").dispatchEvent(new Event("scroll")); }""")
-    page.wait_for_timeout(250)
-    page.evaluate("()=>responsiveness.flush()")
+    page.evaluate("""()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      responsiveness.flush();resolve();
+    })))""")
     assert page.evaluate("""()=>metrics.some(m=>m.action==="browser-responsiveness" &&
         m.details.input.count && m.details.scroll.count && !JSON.stringify(m).includes("Song 83"))""")
     page.evaluate("""() => {
@@ -184,6 +185,46 @@ def exercise(browser):
     page.wait_for_timeout(300)
     assert page.evaluate("""()=>requests.length===2 && state.renderedPreview.album.image==="/fresh" &&
       $("selectedFrame").querySelector("img").getAttribute("src")==="/fresh" """)
+    # Hold embedded readback until after an album switch. A slow result
+    # must never enable Save Album on a different selection or reset an edit.
+    page.evaluate("""() => {
+      state.libraryMode="artists";
+      state.selectedCover=null;
+      state.renderedPreview.album=null;
+      state.artist={id:"artist", name:"Artist", albums:[]};
+      window.readbacks=[];
+      window.fetch=async (url,options)=>{
+        if(!url.startsWith("/api/album?")) return oldFetch(url,options);
+        const query=new URL(url,location.href).searchParams, id=query.get("id");
+        if(query.get("part")==="preview") return Response.json({id, name:id,
+          artist_id:"artist", artist_name:"Artist", tracks:3, cover:"/"+id, cover_found:true,
+          static_cover_found:true, embedded_meta:null, candidates:[]});
+        if(query.get("part")==="embedded")
+          return new Promise(resolve=>readbacks.push({id, options, resolve}));
+        throw Error("Unexpected blocking album read");
+      };
+      window.finishRead=(i,cover="/"+readbacks[i].id)=>readbacks[i].resolve(Response.json({
+        id:readbacks[i].id, cover, embedded_meta:{save_existing_sha256:"test", track_count:3,
+          embedded_count:3, resolution:"1200 × 1200", current_width:1200, current_height:1200}
+      }));
+    }""")
+    page.evaluate('()=>chooseAlbum("first")')
+    page.wait_for_function("()=>readbacks.length===1",timeout=3000)
+    assert page.evaluate("""()=>state.album.cover==="/first" && $("saveAlbum").hidden &&
+        $("reviewExtra").textContent.includes("Checking embedded")""")
+    page.evaluate('()=>chooseAlbum("second")')
+    page.wait_for_function("()=>readbacks.length===2",timeout=3000)
+    page.evaluate("()=>finishRead(0)")
+    assert page.evaluate("""()=>readbacks[0].options.signal.aborted && state.album.id==="second" &&
+      state.album.embedded_meta===null && $("saveAlbum").hidden""")
+    page.evaluate('()=>finishRead(1,"/changed")')
+    page.wait_for_function("()=>!!state.album.readbackError",timeout=3000)
+    assert page.evaluate('()=>$("saveAlbum").hidden')
+    page.evaluate('()=>chooseAlbum("third")')
+    page.wait_for_function("()=>readbacks.length===3",timeout=3000)
+    page.evaluate("()=>finishRead(2)")
+    page.wait_for_function('()=>!$("saveAlbum").hidden',timeout=3000)
+    assert page.evaluate('()=>$("reviewExtra").textContent.includes("1200")')
     assert not errors, errors
 
 

@@ -5,6 +5,7 @@ from webgui import source_root
 
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
 from io import BytesIO
@@ -1336,9 +1337,12 @@ def create_app(storage=None, *, token=None, start_worker=True):
         return context.require().catalog.artist_comp_albums(id)
 
     @app.get("/api/album")
-    def album(id: str):
+    def album(id: str, part: Literal["full", "preview", "embedded"] = "full"):
         services = context.require()
-        return services.catalog.album(id)
+        started = time.perf_counter()
+        result = services.catalog.album(id, part=part)
+        core.debug_log(f"album.open part={part} elapsed_ms={round((time.perf_counter() - started) * 1000)}")
+        return result
 
     @app.get("/api/album/rating")
     def read_album_rating(id: str):

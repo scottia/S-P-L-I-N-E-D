@@ -107,6 +107,10 @@ class MusicBrainzUnavailable(SplinedError):
     """A temporary provider failure leaves the affected album pending."""
 
 
+class MusicBrainzRefreshUnavailable(MusicBrainzUnavailable):
+    """One temporary sign-in failure affects every remote album in this batch."""
+
+
 class InteractionCancelled(RuntimeError):
     """Internal control signal for an explicit Select Media session exit."""
 
@@ -2195,7 +2199,14 @@ def _mb_refresh_token(config_file: Path, cfg: dict[str, Any], cred: dict[str, An
         )
 
     try:
-        response = requests.post(
+        options = provider_requests.MusicBrainzOptions.from_credentials(cred)
+    except ValueError as exc:
+        raise SplinedError(str(exc)) from exc
+    started = time.perf_counter()
+    emit_ui("activity", category="authority", state="retry", source="musicbrainz",
+            message="Renewing MusicBrainz sign-in…")
+    try:
+        response = provider_requests.musicbrainz.renew(
             MB_OAUTH_ENDPOINT,
             data={
                 "grant_type": "refresh_token",
@@ -2204,13 +2215,18 @@ def _mb_refresh_token(config_file: Path, cfg: dict[str, Any], cred: dict[str, An
                 "client_secret": client_secret,
             },
             headers={"User-Agent": USER_AGENT},
-            timeout=REQUEST_TIMEOUT,
+            options=options, check_cancelled=_check_mb_cancelled,
         )
+    except provider_requests.ProviderDeferred as exc:
+        debug_log(f"musicbrainz.renewal elapsed_ms={round((time.perf_counter() - started) * 1000)} reason={exc}")
+        error = MusicBrainzRefreshUnavailable if exc.transient else SplinedError
+        raise error(str(exc)) from exc
     except requests.RequestException as exc:
         raise SplinedError(
             "MusicBrainz OAuth refresh request failed. Check network connectivity, "
             "then run Settings > Provider Credentials > Test Connection again."
         ) from exc
+    debug_log(f"musicbrainz.renewal elapsed_ms={round((time.perf_counter() - started) * 1000)} status={response.status_code}")
     if not response.ok:
         raise SplinedError(
             f"MusicBrainz OAuth refresh was rejected with HTTP {response.status_code}. "
@@ -2251,6 +2267,8 @@ def _mb_refresh_token(config_file: Path, cfg: dict[str, Any], cred: dict[str, An
     updated["expires_at_unix"] = now + expires_in
     path = credential_file(config_file, cfg, "musicbrainz")
     save_json_atomic(path, updated)
+    emit_ui("activity", category="authority", state="renewed", source="musicbrainz",
+            message="MusicBrainz sign-in renewed")
     return updated
 
 
@@ -2262,6 +2280,13 @@ def mb_headers(
 ) -> tuple[dict[str, str], str]:
     if not source_policy(cfg, "musicbrainz")["enabled"]:
         return {}, "Disabled"
+    # Read inside the lock so a waiter uses any newly saved token. Keep the
+    # provider request lock free until a renewal is actually required.
+    with provider_requests.musicbrainz.refresh_lock:
+        return _mb_headers_locked(config_file, cfg, force_refresh)
+
+
+def _mb_headers_locked(config_file, cfg, force_refresh):
     path = credential_file(config_file, cfg, "musicbrainz")
     cred = load_json(path, "MusicBrainz") if path.is_file() else {}
     token = str(cred.get("access_token") or "").strip()
@@ -2316,6 +2341,11 @@ def lastfm_signature(params: dict[str, str], secret: str) -> str:
 
 
 
+def _check_mb_cancelled():
+    if ui_cancelled():
+        raise InteractionCancelled()
+
+
 def musicbrainz_request(http, url, *, params, headers, options):
     # Log only the entity type. Paths, query strings and OAuth headers are private.
     entity = url.removeprefix(MB_BASE + "/").split("/", 1)[0]
@@ -2333,13 +2363,9 @@ def musicbrainz_request(http, url, *, params, headers, options):
                 message=f"MusicBrainz retry {attempt + 1}/{limit} in {wait:g}s",
             )
 
-    def check_cancelled():
-        if ui_cancelled():
-            raise InteractionCancelled()
-
     return provider_requests.musicbrainz.get(
         http, url, params=params, headers=headers, options=options,
-        report=report, check_cancelled=check_cancelled,
+        report=report, check_cancelled=_check_mb_cancelled,
     )
 
 

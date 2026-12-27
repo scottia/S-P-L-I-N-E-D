@@ -83,6 +83,79 @@ class ProviderRequests(TestCase):
                                 self.assertAlmostEqual(end - start, minimum * index)
                     self.assertEqual(path.read_text(encoding="utf-8"), original)
 
+    def expired_credentials(self, attempts=10):
+        path = Path(self.enterContext(TemporaryDirectory())) / "musicbrainz.json"
+        self.enterContext(patch.object(core, "credential_file", return_value=path))
+        path.write_text(json.dumps(dict(
+            oauth_enabled=True, client_id="client", client_secret="secret",
+            access_token="expired", refresh_token="rotate", expires_at_unix=1,
+            options=dict(retry_max=attempts, min_delay=1.75, recording_timeout=3.25),
+        )), encoding="utf-8")
+        return path, {"source_policies": {"musicbrainz": {"source_override": True}}}
+
+    def test_renewal_uses_json_pacing_coalesces_and_only_retries_on_demand_during_backoff(self):
+        path, cfg = self.expired_credentials()
+        original = path.read_bytes()
+        started = []
+        def renew(url, **kwargs):
+            started.append(self.now)
+            self.assertEqual(kwargs["timeout"], 3.25)
+            if len(started) == 1:
+                raise requests.Timeout("private diagnostic")
+            return reply(200, dict(access_token="fresh", refresh_token="next", expires_in=3600))
+
+        self.options = core.musicbrainz_settings(None, cfg)
+        self.http.get.return_value = reply(404)
+        self.lookup()
+        with patch.object(requests, "post", side_effect=renew):
+            for _ in range(2):
+                with providers.musicbrainz_lookup() as lookup:
+                    with self.assertRaisesRegex(core.MusicBrainzUnavailable, "Timeout"):
+                        core.mb_headers(None, cfg)
+                    self.assertNotIn("private", lookup.retry_info()["message"])
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(started, [101.75])
+            with providers.musicbrainz_lookup(True):
+                self.assertEqual(core.mb_headers(None, cfg)[0]["Authorization"], "Bearer fresh")
+            self.assertEqual(started, [101.75, 103.5])
+            self.lookup("b")
+            self.assertEqual(self.now, 105.25)
+        saved = json.loads(path.read_bytes())
+        self.assertEqual(saved["refresh_token"], "next")
+        self.assertEqual(saved["options"], json.loads(original)["options"])
+
+    def test_shared_renewal_reloads_the_rotated_credential_for_waiters(self):
+        _, cfg = self.expired_credentials()
+        with patch.object(requests, "post", return_value=reply(200, dict(
+                access_token="fresh", expires_in=3600))) as post, ThreadPoolExecutor(3) as workers:
+            results = list(workers.map(lambda _: core.mb_headers(None, cfg)[0], range(3)))
+        self.assertEqual(results, [{"Authorization": "Bearer fresh"}] * 3)
+        post.assert_called_once()
+
+    def test_renewal_honors_zero_budget_retry_after_and_hard_rejections(self):
+        with patch.object(requests, "post") as post:
+            _, cfg = self.expired_credentials(0)
+            with self.assertRaisesRegex(core.SplinedError, "zero"):
+                core.mb_headers(None, cfg)
+            post.assert_not_called()
+            path, cfg = self.expired_credentials()
+            original = path.read_bytes()
+            post.return_value = reply(503, **{"Retry-After": "40"})
+            for retry in (False, True):
+                with providers.musicbrainz_lookup(retry) as lookup:
+                    with self.assertRaisesRegex(core.MusicBrainzRefreshUnavailable, "503"):
+                        core.mb_headers(None, cfg)
+                    self.assertTrue(lookup.retry_info()["retry_at"])
+            post.assert_called_once()
+            self.advance(40)
+            post.return_value = reply(401)
+            post.return_value.ok = False
+            with providers.musicbrainz_lookup(True) as lookup:
+                with self.assertRaisesRegex(core.SplinedError, "rejected"):
+                    core.mb_headers(None, cfg)
+                self.assertIsNone(lookup.retry_info())
+            self.assertEqual(original, path.read_bytes())
+
     def test_invalid_or_missing_options_do_not_fall_back_to_constants(self):
         for name, bad in [("retry_max", -1), ("retry_max", 1.5), ("min_delay", False),
                           ("min_delay", 0), ("recording_timeout", "NaN")]:
@@ -335,6 +408,29 @@ class ProviderRequests(TestCase):
         service.search_album.side_effect = core.SplinedError("Authentication failed")
         with self.assertRaisesRegex(core.SplinedError, "Authentication failed"):
             Services.run_scan(service, payload, adapter)
+
+    def test_sign_in_outage_defers_remote_albums_once_and_still_checks_local_covers(self):
+        service, adapter = Mock(), Mock()
+        adapter.cancelled.return_value = False
+        service.runtime.cfg = {"mode": "write"}
+        service.runtime.processing = nullcontext()
+        service.catalog.album_cover_path.side_effect = [None, None, Path("cover.jpg")]
+        service.catalog.has_cover_file.return_value = False
+        service.catalog.artist_album_review_rows.side_effect = lambda rows: rows
+        service.album_row.side_effect = lambda key: {
+            "album_key": key, "album_name": key, "artist_name": "Artist", "path": ".",
+            "musicbrainz_albumid": "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb",
+        }
+        service._accept_existing_album.return_value = {"id": "local"}
+        service.search_album.side_effect = core.MusicBrainzRefreshUnavailable("OAuth renewal failed")
+        result = Services.run_scan(service, {
+            "artist_id": "artist", "album_ids": ["first", "second", "local"], "musicbrainz_retry": True,
+        }, adapter)
+        self.assertEqual(result["deferred_albums"], ["first", "second"])
+        self.assertEqual(result["verified_existing"], 1)
+        self.assertIn("renewal", result["musicbrainz_retry"]["message"])
+        service.search_album.assert_called_once()
+        service.write_cover.assert_not_called()
 
     def test_denied_deezer_album_search_resumes_and_artist_search_remains_available(self):
         self.http.get.side_effect = [reply(403, **{"Content-Type": "text/html"}),

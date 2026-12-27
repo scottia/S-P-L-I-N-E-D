@@ -4899,6 +4899,10 @@ function selectedImage() {
   });
   applyDatabaseMonitor(state.databaseMonitor);
   $("review").classList.toggle("comp-thumbnail-ready", !!preparedComp && !state.pendingCompWrite);
+  renderEmbeddedDetails();
+  applyPreviewEffects();
+}
+function renderEmbeddedDetails() {
   const extra = $("reviewExtra"); clear(extra); extra.classList.remove("embedded-metadata-row");
   const ribbon = $("embeddedRibbon");
   if (state.editorMode === "fallback") {
@@ -4909,6 +4913,11 @@ function selectedImage() {
     extra.append(node("span", "", state.compTrack.file), node("span", "", compTrackStatusLabel(state.compTrack)));
     ribbon.hidden = true;
   } else if (state.editorMode === "album" && state.album) {
+    if (state.album.embedded_meta === null) {
+      ribbon.hidden = true;
+      extra.append(node("span", "", state.album.readbackError || "Checking embedded artwork…"));
+      return;
+    }
     const embedded = state.album.embedded_meta || {};
     const trackCount = Number(embedded.track_count ?? state.album.tracks ?? 0);
     const embeddedCount = Number(embedded.embedded_count ?? state.album.embedded ?? 0);
@@ -4926,7 +4935,6 @@ function selectedImage() {
       ? "Embedded Art (now): " + embedded.current_width + " × " + embedded.current_height + " · " + size(Number(embedded.current_bytes || 0)) + (embedded.varying ? " · Varying Size" : "")
       : "";
   } else ribbon.hidden = true;
-  applyPreviewEffects();
 }
 function embeddedResolutionStatusClass(embedded, embeddedCount, resolution) {
   // Match strict physical validation: oversized and non-square embedded art
@@ -5508,7 +5516,32 @@ async function chooseAlbum(id, toggleFallback = false) {
     return runAction(activateCandidateWork);
   }
 }
+let albumReadback = null;
+async function loadEmbeddedDetails(album, request) {
+  const current = () => request === state.selectionRequest && state.editorMode === "album" &&
+    state.album?.id === album.id && state.album.cover === album.cover && state.album.embedded_meta === null;
+  if (!current()) return;
+  const controller = new AbortController();
+  albumReadback = controller;
+  try {
+    const result = await api("/api/album?id=" + encodeURIComponent(album.id) + "&part=embedded",
+      {priority: "low", signal: controller.signal});
+    if (!current() || controller.signal.aborted) return;
+    if (result.id !== album.id || result.cover !== album.cover || !result.embedded_meta)
+      throw new Error("Album changed · reopen to check embedded artwork");
+    state.album.embedded_meta = result.embedded_meta;
+  } catch (error) {
+    if (!current() || controller.signal.aborted) return;
+    state.album.readbackError = "Couldn’t check embedded artwork · reopen album";
+  } finally {
+    if (albumReadback === controller) albumReadback = null;
+  }
+  // Do not reselect a candidate or refresh the edited preview on readback.
+  renderEmbeddedDetails();
+  artEditor.saveLabel();
+}
 async function loadSelectedAlbum(id, toggleFallback, request) {
+  albumReadback?.abort();
   await cancelActiveCompWork();
   if (request !== state.selectionRequest) return;
   ++state.searchRequest;
@@ -5525,7 +5558,7 @@ async function loadSelectedAlbum(id, toggleFallback, request) {
   renderSources(); renderCandidates(); renderWorkspace();
   setStatus(state.editorMode === "fallback" ? "Loading COMP Report…" : "Loading album and existing cover…", "busy");
   try {
-    const album = await api("/api/album?id=" + encodeURIComponent(id));
+    const album = await api("/api/album?id=" + encodeURIComponent(id) + "&part=preview", {priority: "high"});
     if (request !== state.selectionRequest) return;
     const fallback = Boolean(album.fallback || ["fallback", "misc-curated"].includes(album.library_group));
     // Featured, soundtrack, Various Artists, and COMP cards belong to the
@@ -5560,6 +5593,7 @@ async function loadSelectedAlbum(id, toggleFallback, request) {
     setStatus(fallback ? `COMP ready · ${tracks.length} tracks · ${tracks.filter(item => !item.completed).length} pending · validating recorded thumbnails`
       : "Loaded " + album.artist_name + " · " + album.name + " · " + album.tracks + " tracks");
     if (fallback) probeFallbackStatuses({onOpen: !toggleFallback});
+    else if (album.embedded_meta === null) requestAnimationFrame(() => void loadEmbeddedDetails(album, request));
     return !fallback && !resumed && !album.cover && !album.cover_found && !album.static_cover_found &&
       !(album.cover_file_present ?? album.webp_found);
   } catch (error) { if (request === state.selectionRequest) setStatus(error.message, "error"); }
