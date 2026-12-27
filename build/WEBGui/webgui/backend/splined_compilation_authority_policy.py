@@ -16,7 +16,6 @@ from difflib import SequenceMatcher
 from functools import partial
 import hashlib
 import itertools
-import math
 import os
 from pathlib import Path
 import re
@@ -34,6 +33,7 @@ from mutagen.id3 import APIC, ID3, ID3NoHeaderError
 from mutagen.mp4 import MP4, MP4Cover
 import requests
 from webgui import provider_requests
+from webgui.provider_requests import MusicBrainzOptions
 from catalog_access import connect_catalog
 
 from splined_audio_integrity import assert_artwork_only
@@ -55,13 +55,6 @@ _MUSICBRAINZ_EMBEDDED_RELEASE_LIMIT = 25
 _ADVANCED_EDITIONS_PER_FAMILY = 20
 _ADVANCED_EDITION_LIMIT = 100
 _INSTALLED = False
-
-
-@dataclass(frozen=True)
-class MusicBrainzOptions:
-    retry_max: int
-    min_delay: float
-    recording_timeout: float
 
 
 @dataclass(frozen=True)
@@ -167,44 +160,10 @@ def credential_options(
     cfg: dict[str, Any],
 ) -> MusicBrainzOptions:
     """Read the exact credential JSON option names without fallback aliases."""
-    path = core.credential_file(config_file, cfg, "musicbrainz")
-    credential = core.load_json(path, "MusicBrainz")
-    options = credential.get("options")
-    if not isinstance(options, dict):
-        raise core.SplinedError(
-            "MusicBrainz credential options must be a JSON object."
-        )
-    names = ("retry_max", "min_delay", "recording_timeout")
-    missing = [name for name in names if name not in options]
-    if missing:
-        raise core.SplinedError(
-            "MusicBrainz credential options are missing: " + ", ".join(missing)
-        )
-    if isinstance(options["retry_max"], bool):
-        raise core.SplinedError(
-            "MusicBrainz credential option retry_max must be an integer."
-        )
-    try:
-        retry_max = int(options["retry_max"])
-        min_delay = float(options["min_delay"])
-        recording_timeout = float(options["recording_timeout"])
-    except (TypeError, ValueError) as exc:
-        raise core.SplinedError(
-            "MusicBrainz credential options contain invalid numeric values."
-        ) from exc
-    if retry_max < 0:
-        raise core.SplinedError(
-            "MusicBrainz credential option retry_max cannot be negative."
-        )
-    if not math.isfinite(min_delay) or min_delay <= 0:
-        raise core.SplinedError(
-            "MusicBrainz credential option min_delay must be finite and greater than 0."
-        )
-    if not math.isfinite(recording_timeout) or recording_timeout <= 0:
-        raise core.SplinedError(
-            "MusicBrainz credential option recording_timeout must be finite and greater than 0."
-        )
-    return MusicBrainzOptions(retry_max, min_delay, recording_timeout)
+    options = core.musicbrainz_settings(config_file, cfg)
+    if options is None:
+        raise core.SplinedError("MusicBrainz is disabled by [source_policies.musicbrainz].")
+    return options
 
 
 def _database_path(core: Any, config_file: Path, cfg: dict[str, Any]) -> Path:
@@ -704,10 +663,11 @@ def _request_musicbrainz_entity(
     options: MusicBrainzOptions,
     entity: str,
 ) -> tuple[dict[str, Any] | None, str]:
+    from splined import musicbrainz_request
+
     try:
-        response = provider_requests.musicbrainz.get(
-            http, url, params=params, headers=headers, attempts=options.retry_max,
-            min_delay=options.min_delay, timeout=options.recording_timeout,
+        response = musicbrainz_request(
+            http, url, params=params, headers=headers, options=options,
         )
     except provider_requests.ProviderDeferred as exc:
         return None, str(exc)

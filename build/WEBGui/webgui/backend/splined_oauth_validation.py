@@ -141,6 +141,10 @@ def _request_json(
             f"request failed ({type(exc).__name__})"
         ) from None
 
+    return _json_response(response)
+
+
+def _json_response(response) -> tuple[int, dict[str, Any]]:
     status = int(response.status_code)
     try:
         try:
@@ -341,6 +345,27 @@ def _validate_musicbrainz(config_file: Path, cfg: dict[str, Any]) -> str:
     if state != "CONFIGURED":
         return state
 
+    # Credential tests use the same pacing and attempt policy as library jobs.
+    try:
+        options = core.musicbrainz_settings(config_file, cfg)
+    except core.SplinedError as exc:
+        print(f"{FAIL}: {label}: {exc}")
+        return FAIL
+    if options is None or not options.retry_max:
+        print(f"{SKIP}: {label}: requests disabled")
+        return SKIP
+
+    http = core.Http()
+
+    def check(url, headers, params=None):
+        try:
+            response = core.musicbrainz_request(
+                http, url, params=params or {}, headers=headers, options=options,
+            )
+        except requests.RequestException as exc:
+            raise ProviderRequestError(f"request failed ({type(exc).__name__})") from None
+        return _json_response(response)
+
     try:
         headers, _mode = core.mb_headers(config_file, cfg)
     except core.SplinedError as exc:
@@ -349,21 +374,13 @@ def _validate_musicbrainz(config_file: Path, cfg: dict[str, Any]) -> str:
         return FAIL
 
     try:
-        status, _identity = _request_json(
-            "GET",
-            "https://musicbrainz.org/oauth2/userinfo",
-            headers=headers,
-        )
+        status, _identity = check("https://musicbrainz.org/oauth2/userinfo", headers)
     except ProviderRequestError as exc:
         return _request_failed(config_file, cfg, "musicbrainz", label, exc)
     if status in {401, 403}:
         try:
             headers, _mode = core.mb_headers(config_file, cfg, force_refresh=True)
-            status, _identity = _request_json(
-                "GET",
-                "https://musicbrainz.org/oauth2/userinfo",
-                headers=headers,
-            )
+            status, _identity = check("https://musicbrainz.org/oauth2/userinfo", headers)
         except core.SplinedError as exc:
             print(f"{FAIL}: {label}: OAuth refresh after token rejection failed: {exc}")
             _print_recovery(config_file, cfg, "musicbrainz", label)
@@ -383,8 +400,7 @@ def _validate_musicbrainz(config_file: Path, cfg: dict[str, Any]) -> str:
     for artist, album, release_mbid in _randomized(MUSICBRAINZ_TARGETS):
         print(f"Random test: {label}: {artist} - {album} (release {release_mbid})")
         try:
-            metadata_status, data = _request_json(
-                "GET",
+            metadata_status, data = check(
                 f"{core.MB_BASE}/release/{release_mbid}",
                 headers=headers,
                 params={"fmt": "json", "inc": "artist-credits+release-groups"},

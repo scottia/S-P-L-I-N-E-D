@@ -430,13 +430,15 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   &[data-library=full] #navTitle { display:none; }
   & #workspaceControls { display:flex; align-items:center; gap:8px; flex:none; }
   & #workspaceControls:not(:has(> :not([hidden]))) { display:none; }
-  & .workspace #workspaceControls :is(#displayStop,#searchStatus) {
+  & .workspace #workspaceControls :is(#displayStop,#searchStatus,#albumMusicBrainzRetry) {
     display:inline-flex; align-items:center; justify-content:center; min-height:44px;
     padding:5px 14px; border-radius:22px; font-weight:650; font-size:14px; white-space:nowrap;
     border:1px solid color-mix(in srgb,currentColor 58%,transparent);
     background:color-mix(in srgb,currentColor 13%,var(--studio));
   }
   & .workspace #workspaceControls #displayStop { color:#ff8585; }
+  & .workspace #workspaceControls #albumMusicBrainzRetry { color:var(--accent); }
+  & .musicbrainz-identity .mb-retry { align-self:flex-start; margin-top:6px; }
   & .workspace #workspaceControls #searchStatus {
     color:#ffad58;
     @media (prefers-reduced-motion:no-preference) { animation:searching-art 1.4s ease-in-out infinite; }
@@ -723,7 +725,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #taskChoices #candidateResultControls .candidate-source-radios { flex-wrap:wrap; max-width:100%; }
   & #taskChoices .candidate-source-radio { min-height:34px; }
   & .workspace #workspaceControls #displayQueue { font-size:14px; }
-  &[data-phone=true] .workspace #workspaceControls :is(#displayStop,#searchStatus,#displayQueue) {
+  &[data-phone=true] .workspace #workspaceControls :is(#displayStop,#searchStatus,#displayQueue,#albumMusicBrainzRetry) {
     font-size:12px; padding:4px 8px;
   }
   & #bannerBiography { cursor:pointer; }

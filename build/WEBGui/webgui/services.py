@@ -304,6 +304,7 @@ class Services:
             temporary_cache=runtime.temporary_cache,
             preview_cache=runtime.temporary_files.session_workspace("web-images"),
             storage=getattr(runtime, "storage", None),
+            musicbrainz_settings=lambda: core.musicbrainz_settings(runtime.config_file, runtime.cfg),
             artist_separator_regex=active_artist_separator,
             artist_separator_blocked=bool(separator_warning(configured_artist_separator)),
             **({"image_key": image_key} if image_key is not None else {}),
@@ -4391,6 +4392,8 @@ class Services:
         total = len(rows)
         reviewed = 0
         missing_releases = 0
+        deferred_albums = []
+        retry_info = None
         saved_albums = []
         covered_pending = 0
         adapter.progress({"completed": 0, "total": total, "message": "Loading Artist Albums"})
@@ -4448,7 +4451,22 @@ class Services:
                 "total": total,
                 "message": "Searching artwork sources · " + row["album_name"],
             })
-            result = self.search_album(row["album_key"], release_id=release_id)
+            try:
+                with provider_requests.musicbrainz_lookup(payload.get("musicbrainz_retry")) as lookup:
+                    result = self.search_album(row["album_key"], release_id=release_id)
+            except core.MusicBrainzUnavailable as exc:
+                if not payload.get("artist_id"):
+                    raise
+                if adapter.cancelled():
+                    raise core.InteractionCancelled()
+                deferred_albums.append(row["album_key"])
+                retry_info = lookup.retry_info() or {"message": str(exc), "retry_at": 0}
+                core.debug_log(f"album.batch.deferred album={row['album_key']!r} reason={exc}")
+                adapter.progress({
+                    "completed": position, "total": total,
+                    "message": "MusicBrainz unavailable, retry later · " + row["album_name"],
+                })
+                continue
             candidates = result["candidates"]
             if not candidates:
                 adapter.progress({"completed": position, "total": total, "message": row["album_name"]})
@@ -4500,6 +4518,8 @@ class Services:
             "reviewed": reviewed,
             "total": total,
             "missing_releases": missing_releases,
+            "deferred_albums": deferred_albums,
+            "musicbrainz_retry": retry_info,
             "verified_existing": len(saved_albums),
             "covered_pending": covered_pending,
             "mode": self.runtime.cfg.get("mode", "read"),

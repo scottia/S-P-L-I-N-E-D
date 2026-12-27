@@ -35,7 +35,7 @@ from webgui.auth import AdminAuth
 from webgui.browser_sessions import BrowserSessionStore, SESSION_MAX_AGE_SECONDS
 from webgui.audit import sanitize, sanitize_text, utc_now
 from webgui.storage import configured_storage, installation_storage
-from webgui import imaging
+from webgui import imaging, provider_requests
 from webgui import index_coordinator as indexer
 from webgui.media_state_policy import (
     database_media_state_policy,
@@ -332,10 +332,7 @@ def create_app(storage=None, *, token=None, start_worker=True):
 
     @contextmanager
     def observe_album_search(request, payload):
-        search_id = str(payload.get("search_id") or "")[:100]
-        if not search_id:
-            yield
-            return
+        search_id = str(payload.get("search_id") or uuid4().hex)[:100]
         activity = AlbumSearchActivity()
         key = (request.state.session["csrf"], search_id)
         with album_searches_lock:
@@ -343,8 +340,12 @@ def create_app(storage=None, *, token=None, start_worker=True):
                 raise ValueError("This Album search is already running")
             album_searches[key] = activity
         try:
-            with use_adapter(activity):
-                yield
+            with use_adapter(activity), provider_requests.musicbrainz_lookup(payload.get("musicbrainz_retry")) as lookup:
+                try:
+                    yield
+                except (core.MusicBrainzUnavailable, ValueError):
+                    request.state.musicbrainz_retry = lookup.retry_info()
+                    raise
         finally:
             with album_searches_lock:
                 album_searches.pop(key)
@@ -656,9 +657,10 @@ def create_app(storage=None, *, token=None, start_worker=True):
                 )
             except Exception:
                 pass
-        return JSONResponse(
-            {"error": message or "Operation failed"}, status_code=status
-        )
+        body = {"error": message or "Operation failed"}
+        if retry := getattr(request.state, "musicbrainz_retry", None):
+            body["musicbrainz_retry"] = retry
+        return JSONResponse(body, status_code=status)
 
     @app.get("/api/health")
     async def health():

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from collections import Counter, OrderedDict
+from collections.abc import Callable
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -48,6 +49,7 @@ from webgui.artist_overview import (
 from webgui.storage import artist_art_name_key, navidrome_artwork_filename
 from webgui.workspace_database import Database
 from webgui import imaging
+from webgui.provider_requests import MusicBrainzOptions
 from webgui.comp_report_policy import (
     artist_names_compatible,
     comp_report_policy,
@@ -683,6 +685,7 @@ class Catalog:
     artist_sources: tuple[str, ...] = (
         "fanarttv", "deezer", "lastfm", "discogs", "itunes", "navidrome"
     )
+    musicbrainz_settings: Callable[[], MusicBrainzOptions | None] | None = field(default=None, repr=False)
     artist_art_settings: dict[str, bool | int] = field(default_factory=lambda: artist_art_result_settings({}))
     images: dict[str, Path | bytes] = field(default_factory=dict)
     metadata_cache: dict[str, dict[str, object]] = field(default_factory=dict)
@@ -5794,6 +5797,7 @@ class Catalog:
                     query["search_name"],
                     query["search_mbid"],
                     self.credentials,
+                    musicbrainz_settings=self.musicbrainz_settings,
                 )
             except (OSError, ValueError, KeyError, TypeError, requests.RequestException):
                 profile = None

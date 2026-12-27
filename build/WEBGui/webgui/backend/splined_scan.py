@@ -20,6 +20,7 @@ from mutagen.mp4 import MP4
 from PIL import Image
 
 import splined as core
+from webgui import provider_requests
 import splined_strict_source_policy as strict_policy
 from interaction.aispline import validated_enhanced_results
 from webgui.comp_report_policy import (
@@ -1220,6 +1221,7 @@ def _manual_choose_release(
     advanced_search: bool = False,
     verified_recording_id: str = "",
     discovery_artist_ids: str = "",
+    musicbrainz_retry: dict | None = None,
 ) -> tuple[str, Any | None, dict[str, Any]]:
     options = _manual_discovery_options(
         items,
@@ -1278,6 +1280,7 @@ def _manual_choose_release(
             current_album=dict(current_album or {}),
             can_back=bool(can_back),
             local_first=local_first,
+            musicbrainz_retry=musicbrainz_retry,
         ).strip()
         answer = raw_answer.lower()
         if answer in {"__cancel__", "__manual_album_exit__"}:
@@ -1286,6 +1289,8 @@ def _manual_choose_release(
             return "back-candidates", None, {}
         if answer == "b":
             return "unchanged", None, {}
+        if musicbrainz_retry and answer == "__retry_musicbrainz__":
+            return "retry-musicbrainz", None, {}
         if local_first and answer == "m":
             return "search-musicbrainz", None, {}
         try:
@@ -1579,6 +1584,9 @@ def run_manual_compilation_album(
     selected_artist_id: str = "",
 ) -> bool:
     """Resolve and approve embedded artwork independently for every track."""
+    # Pin settings for this review, never for the lifetime of the server.
+    state.pop("mb_options", None)
+    state.pop("mb_options_error", None)
     lookup_local_artwork = local_artwork_lookup or core.compilation_local_artwork_rows
     if not core.compilation_manual_album_eligible(tracks):
         summary.unresolved += 1
@@ -1728,12 +1736,12 @@ def run_manual_compilation_album(
         # suggestion may supply artwork without validating the track's tagged
         # Recording ID.
         authority_completion_validated = False
+        retry_musicbrainz = False
         leave_track_unchanged = False
 
         while True:
             if show_discovery:
                 discovery_started = core.time.perf_counter()
-                options = _manual_musicbrainz_options(config_file, cfg, state)
                 search_error = ""
                 release_artwork_error = str(
                     state.pop("mb_release_artwork_error", "") or ""
@@ -1789,53 +1797,56 @@ def run_manual_compilation_album(
                     discovery_results = list(discovery_cache[cache_key])
                     discovery_identity = identity_cache.get(cache_key)
                     used_discovery_cache = True
-                if advanced_search is not None and options is not None:
-                    if discovery_identity is None:
-                        discovery_identity = core.compilation_resolve_advanced_interactive(
-                            http, config_file, cfg, authority_track, options, advanced_search,
-                            focused_artist_id=advanced_artist_id,
-                            verified_artist_name=advanced_artist_name,
-                        )
-                        discovery_results = list(discovery_identity.candidates)
-                    search_error = discovery_identity.error
-                elif not local_first and not discovery_results and options is not None:
-                    if musicbrainz_results_first:
-                        discovery_track = _manual_track_authority(
-                            authority_track,
-                            artist_id=discovery_artist_ids,
-                            recording_id=authority["recording_id"],
-                        )
-                        discovery_identity = (
-                            core.compilation_resolve_interactive_identity(
-                                http,
-                                config_file,
-                                cfg,
-                                discovery_track,
-                                options,
+                options = None if local_first else _manual_musicbrainz_options(config_file, cfg, state)
+                with provider_requests.musicbrainz_lookup(retry_musicbrainz) as lookup:
+                    retry_musicbrainz = False
+                    if advanced_search is not None and options is not None:
+                        if discovery_identity is None:
+                            discovery_identity = core.compilation_resolve_advanced_interactive(
+                                http, config_file, cfg, authority_track, options, advanced_search,
+                                focused_artist_id=advanced_artist_id,
+                                verified_artist_name=advanced_artist_name,
                             )
-                        )
-                        discovered = discovery_identity.candidates
+                            discovery_results = list(discovery_identity.candidates)
                         search_error = discovery_identity.error
-                    else:
-                        discovered, search_error = (
-                            core.compilation_discover_releases(
-                                http,
-                                config_file,
-                                cfg,
+                    elif not local_first and not discovery_results and options is not None:
+                        if musicbrainz_results_first:
+                            discovery_track = _manual_track_authority(
                                 authority_track,
-                                options,
+                                artist_id=discovery_artist_ids,
+                                recording_id=authority["recording_id"],
                             )
+                            discovery_identity = (
+                                core.compilation_resolve_interactive_identity(
+                                    http,
+                                    config_file,
+                                    cfg,
+                                    discovery_track,
+                                    options,
+                                )
+                            )
+                            discovered = discovery_identity.candidates
+                            search_error = discovery_identity.error
+                        else:
+                            discovered, search_error = (
+                                core.compilation_discover_releases(
+                                    http,
+                                    config_file,
+                                    cfg,
+                                    authority_track,
+                                    options,
+                                )
+                            )
+                        discovery_results = list(discovered)
+                        if discovery_results and not lookup.failure:
+                            discovery_cache[cache_key] = list(discovery_results)
+                        if discovery_identity is not None and not lookup.failure:
+                            identity_cache[cache_key] = discovery_identity
+                    elif not local_first and options is None:
+                        search_error = str(
+                            state.get("mb_options_error")
+                            or "Invalid MusicBrainz options"
                         )
-                    discovery_results = list(discovered)
-                    if discovery_results:
-                        discovery_cache[cache_key] = list(discovery_results)
-                    if discovery_identity is not None:
-                        identity_cache[cache_key] = discovery_identity
-                elif not local_first and options is None:
-                    search_error = str(
-                        state.get("mb_options_error")
-                        or "Invalid MusicBrainz options"
-                    )
                 if advanced_search is None and not discovery_existing_rows and discovery_results and discovery_identity:
                     resolved_artist = discovery_identity.focused_artist_mbid
                     best = discovery_results[0]
@@ -1946,7 +1957,19 @@ def run_manual_compilation_album(
                         advanced_search=advanced_search is not None,
                         verified_recording_id=authority["recording_id"] if authority_completion_validated else "",
                         discovery_artist_ids=artist_discovery_ids,
+                        musicbrainz_retry=lookup.retry_info(),
                     )
+                    if decision == "retry-musicbrainz":
+                        # Keep the same track, authority and advanced search fields.
+                        discovery_cache.pop(cache_key, None)
+                        identity_cache.pop(cache_key, None)
+                        state.pop("mb_options", None)
+                        state.pop("mb_options_error", None)
+                        discovery_results = []
+                        discovery_identity = None
+                        remote_search_requested = True
+                        retry_musicbrainz = True
+                        continue
                     if decision == "search-musicbrainz":
                         remote_search_requested = True
                         continue

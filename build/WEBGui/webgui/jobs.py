@@ -116,10 +116,11 @@ class JobAdapter:
         self.events.append({"event": event, "data": payload})
         self.events = self.events[-30:]
         progress = {"events": self.events, "current": self.current}
-        if self.kind == "scan":
+        if self.kind in {"scan", "comp"}:
             notice = album_search_retry_notice(event, payload)
             if notice is not None:
-                progress["message"] = f"{notice or 'Searching artwork sources'} · {self.context['album']}"
+                subject = self.context.get("track_title") or self.context.get("album")
+                progress["message"] = " · ".join(filter(None, [notice or "Searching artwork sources", subject]))
         self.progress(progress)
 
     def progress(self, value):

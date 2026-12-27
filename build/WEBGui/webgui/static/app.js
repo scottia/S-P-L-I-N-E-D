@@ -229,6 +229,7 @@ async function api(path, options) {
     auditEvent("api-client-error", path, {severity: "error", trace_id: trace, error: payload.error || "Request failed", request_status: "failed"});
     const error = new Error(payload.error || "Request failed");
     error.endpoint = path;
+    error.musicbrainzRetry = payload.musicbrainz_retry;
     error.httpStatus = response.status;
     error.traceId = trace;
     error.statusRevision = statusRevision;
@@ -3760,6 +3761,18 @@ function renderMusicBrainzWorkspace() {
       : `Artist ID · ${identity.artist_status || "unresolved"} · Recording ID · ${identity.recording_status || "unresolved"}`),
     node("span", "", identity.message || (decision.context?.local_first
       ? "Review matching library artwork or search MusicBrainz." : "MusicBrainz identity lookup completed."))); host.append(identityBand);
+  if (comp && decision.context?.musicbrainz_retry) {
+    const info = decision.context.musicbrainz_retry;
+    if (!identity.message?.includes(info.message)) identityBand.append(node("span", "operation-error", info.message));
+    const retry = node("button", "mb-retry");
+    retry.type = "button";
+    identityBand.append(retry);
+    configureMusicBrainzRetry(retry, info, () => {
+      const current = activeArtworkDecision();
+      if (current?.jobId !== decision.jobId || current.nonce !== decision.nonce || state.queuedDecisionPending) return;
+      return submitQueuedDecision("__retry_musicbrainz__");
+    });
+  }
   if (decision.jobKind === "comp" && !decision.context?.local_first && identity.status !== "valid"
       && state.compPreferredAlbum?.artistId && state.compPreferredAlbum.artistId === decision.payload?.artist_id
       && decision.existingArtwork?.some(item => item?.kind === "artist-album-cover-title"
@@ -3938,7 +3951,7 @@ function renderMusicBrainzWorkspace() {
       section.append(familyHost);
     }); host.append(section);
   });
-  if (!visible.length && !decision.context?.local_first) host.append(node("p", "musicbrainz-empty", (decision.options || []).length
+  if (!visible.length && !decision.context?.local_first && !decision.context?.musicbrainz_retry) host.append(node("p", "musicbrainz-empty", (decision.options || []).length
     ? "No MusicBrainz release families match the current filters."
     : `MusicBrainz returned no selectable release families for ${trackArtist} — ${trackTitle}. Correct Advanced IDs or keep the current track unchanged.`));
   if (decision.authoritySaved?.message) host.append(node("p", "operation-success", decision.authoritySaved.message));

@@ -1,6 +1,10 @@
 """Process-local request pacing and short, bounded provider failure backoffs."""
 
 from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+import math
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from threading import Lock
@@ -15,6 +19,10 @@ class ProviderRejected(requests.HTTPError):
 
 class ProviderDeferred(requests.RequestException):
     """An earlier request failed. No cached payload is used as evidence."""
+
+    def __init__(self, message, *, transient=False):
+        super().__init__(message)
+        self.transient = transient
 
 
 def retry_after(response):
@@ -38,20 +46,85 @@ class Backoff:
         self.lock = Lock()
         self.failures = OrderedDict()
 
-    def check(self, key):
+    def remaining(self, key):
         with self.lock:
             if key in self.failures:
-                expiry, reason = self.failures[key]
-                if time.monotonic() < expiry:
-                    raise ProviderDeferred(f"{reason} (retry deferred)")
+                return max(0, self.failures[key][0] - time.monotonic())
+            return 0
+
+    def check(self, key, *, retry=False):
+        with self.lock:
+            if key in self.failures:
+                expiry, reason, transient = self.failures[key]
+                if time.monotonic() < expiry and not (retry and transient):
+                    raise ProviderDeferred(f"{reason} (retry deferred)", transient=transient)
                 del self.failures[key]
 
-    def defer(self, key, seconds, reason):
+    def defer(self, key, seconds, reason, *, transient=False):
         with self.lock:
-            self.failures[key] = time.monotonic() + seconds, reason
+            self.failures[key] = time.monotonic() + seconds, reason, transient
             self.failures.move_to_end(key)
             if len(self.failures) > 256:
                 self.failures.popitem(last=False)
+
+
+@dataclass(frozen=True)
+class MusicBrainzOptions:
+    retry_max: int
+    min_delay: float
+    recording_timeout: float
+
+    @classmethod
+    def from_credentials(cls, credential):
+        options = credential.get("options")
+        if not isinstance(options, dict):
+            raise ValueError("musicbrainz.json requires options for retry_max, min_delay and recording_timeout")
+        missing = [name for name in ("retry_max", "min_delay", "recording_timeout") if name not in options]
+        if missing:
+            raise ValueError("Missing musicbrainz.json options: " + ", ".join(missing))
+        attempts = options["retry_max"]
+        if isinstance(attempts, str) and attempts.strip().isdecimal():
+            attempts = int(attempts)
+        if type(attempts) is not int or attempts < 0:
+            raise ValueError("musicbrainz.json retry_max must be a nonnegative integer")
+
+        def seconds(name):
+            value = options[name]
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                number = None
+            if isinstance(value, bool) or number is None or not math.isfinite(number) or number <= 0:
+                raise ValueError(f"musicbrainz.json {name} must be a positive finite number")
+            return number
+
+        return cls(attempts, seconds("min_delay"), seconds("recording_timeout"))
+
+
+@dataclass
+class MusicBrainzLookup:
+    retry: bool
+    failure: str = ""
+
+    def retry_info(self):
+        if not self.failure:
+            return None
+        remaining = musicbrainz.failures.remaining("server")
+        return {"message": self.failure, "retry_at": time.time() + remaining if remaining else 0}
+
+
+_active_lookup = ContextVar("musicbrainz_lookup", default=None)
+
+
+@contextmanager
+def musicbrainz_lookup(retry=False):
+    """Keep operator retries and temporary failures scoped to one search."""
+    lookup = MusicBrainzLookup(retry is True)
+    token = _active_lookup.set(lookup)
+    try:
+        yield lookup
+    finally:
+        _active_lookup.reset(token)
 
 
 class MusicBrainzRequests:
@@ -62,44 +135,73 @@ class MusicBrainzRequests:
         self.last_start = None
         self.failures = Backoff()
 
-    def get(self, http, url, *, params, headers, attempts, timeout, min_delay, on_retry=None):
+    @staticmethod
+    def _wait_until(deadline, check_cancelled):
+        # Recheck after every wake, including early wakes and STOP checks.
+        while (remaining := deadline - time.perf_counter()) > 0:
+            time.sleep(min(remaining, 1.0))
+            check_cancelled()
+
+    def get(self, http, url, *, params, headers, options, report, check_cancelled):
+        attempts = options.retry_max
         if attempts <= 0:
             raise ProviderDeferred("MusicBrainz attempt budget is zero")
-        # Fingerprint the request so searches and credentials stay out of the cache.
-        key = sha256(repr((url, sorted(params.items()), sorted(headers.items()))).encode()).digest()
-        # At most one retry for a transient server error. A full timeout has
-        # already used the interactive wait budget. Never sleep through a 429.
-        limit = min(attempts, 2)
-        for attempt in range(limit):
+        # Remember no raw query, header or response. A changed policy may retry.
+        key = sha256(repr((url, sorted(params.items()), sorted(headers.items()),
+                           options)).encode()).digest()
+        lookup = _active_lookup.get() or MusicBrainzLookup(False)
+        spacing = options.min_delay
+        for attempt in range(1, attempts + 1):
+            check_cancelled()
             with self.lock:
-                self.failures.check("server")
-                self.failures.check(key)
-                if self.last_start is not None:
-                    wait = max(1.0, min_delay) - (time.monotonic() - self.last_start)
-                    if wait > 0:
-                        time.sleep(wait)
-                self.last_start = time.monotonic()
+                # An explicit retry may bypass only local transient failures.
                 try:
-                    response = http.get(url, params=params, headers=headers, timeout=timeout)
-                except requests.RequestException as exc:
-                    self.failures.defer(key, 15, f"MusicBrainz transport failure: {type(exc).__name__}")
+                    self.failures.check("server")
+                    self.failures.check(key, retry=lookup.retry)
+                except ProviderDeferred as exc:
+                    if exc.transient:
+                        lookup.failure = str(exc)
                     raise
-                status = int(response.status_code)
-                if status == 404:
-                    self.failures.defer(key, 30, "MusicBrainz returned HTTP 404")
-                    return response
-                if status != 429 and not 500 <= status <= 599:
-                    return response
-                reason = f"MusicBrainz returned HTTP {status}"
-                delay = retry_after(response)
-                if delay or status == 429:
-                    self.failures.defer("server", delay or 30, reason)
-                    return response
-                if attempt + 1 == limit or time.monotonic() - self.last_start >= timeout:
-                    self.failures.defer(key, 30, reason)
-                    return response
-            if on_retry:
-                on_retry(attempt, limit - 1, f"HTTP {status}")
+                if self.last_start is not None:
+                    self._wait_until(self.last_start + spacing, check_cancelled)
+                self.last_start = time.perf_counter()
+                try:
+                    response = http.get(url, params=params, headers=headers, timeout=options.recording_timeout)
+                except (requests.Timeout, requests.ConnectionError) as exc:
+                    if isinstance(exc, requests.exceptions.SSLError):
+                        raise
+                    reason = f"MusicBrainz transport failure: {type(exc).__name__}"
+                    if attempt == attempts:
+                        lookup.failure = reason
+                        self.failures.defer(key, 15, reason, transient=True)
+                        report(attempt, attempts, reason, 0, 15)
+                        raise
+                    delay = 0
+                else:
+                    status = int(response.status_code)
+                    if status == 404:
+                        self.failures.defer(key, 30, "MusicBrainz returned HTTP 404")
+                        return response
+                    if status != 429 and not 500 <= status <= 599:
+                        return response
+                    reason = f"MusicBrainz returned HTTP {status}"
+                    delay = retry_after(response)
+                    # Honor a provider-wide pause across jobs. A long explicit
+                    # pause or a 429 must not tie up an interactive worker.
+                    if delay or status == 429:
+                        self.failures.defer("server", delay or 30, reason, transient=True)
+                    if status == 429 or delay > 30 or attempt == attempts:
+                        lookup.failure = reason
+                        if not delay and status != 429:
+                            self.failures.defer(key, 30, reason, transient=True)
+                        report(attempt, attempts, reason, 0, delay or 30)
+                        return response
+
+            # retry_max counts total attempts. Timeout applies independently
+            # to each request. Back off outside the lock so STOP stays usable.
+            wait = max(delay, spacing * attempt)
+            report(attempt, attempts, reason, wait)
+            self._wait_until(time.perf_counter() + wait, check_cancelled)
 
 
 musicbrainz = MusicBrainzRequests()

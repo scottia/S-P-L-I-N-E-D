@@ -77,7 +77,7 @@ function canOpenProcessingReview(job) {
 }
 
 function processingBlocked(job = processingQueueJob()) {
-  return !!(processingCommand || state.writePending || state.queuedDecisionPending
+  return !!(processingCommand || currentAlbumSearch() || state.writePending || state.queuedDecisionPending
     || state.launchActive || state.launchStopping || state.compBusy
     || (job && !processingPromptReady(job)));
 }
@@ -97,6 +97,7 @@ function albumBatchSummary(result) {
   if (result.verified_existing) parts.push(result.verified_existing + " verified locally");
   if (result.covered_pending) parts.push("Review existing cover · " + result.covered_pending);
   if (result.missing_releases) parts.push("Missing release · " + result.missing_releases);
+  if (result.deferred_albums?.length) parts.push("Retry MusicBrainz · " + result.deferred_albums.length);
   return parts.join(" · ");
 }
 function processingJobResult(job) {
@@ -121,6 +122,7 @@ function setProcessingOutcome(label, detail, tone = "idle") {
 }
 
 function renderProcessingStatus() {
+  syncAlbumMusicBrainzRetry();
   const phase = $("processingPhase");
   if (!phase) return;
   const job = processingQueueJob();
@@ -141,13 +143,13 @@ function renderProcessingStatus() {
   const count = total ? `${Number(progress.completed || 0)}/${total} ${job.kind === "scan" ? "Albums" : "tracks"}` : "";
   const subject = job?.kind === "scan" ? "Artist Album review" : job?.kind === "comp" ? "COMP track" : "Album embedding";
   const albumRetry = directAlbumSearch && albumSearchActivity.message;
-  const next = activity ? ["In process", activity, "busy"]
+  const next = albumRetry ? ["In process", [albumRetry, state.album.name].filter(Boolean).join(" · "), "busy"]
+    : activity ? ["In process", activity, "busy"]
     : ready ? ["Your turn", [prompt.context?.track_title || prompt.context?.album, prompt.label].filter(Boolean).join(" · "), "choice"]
     : unopened ? ["Review waiting", [subject, prompt.context?.track_title || prompt.context?.album].filter(Boolean).join(" · "), "choice"]
     : job?.state === "waiting" ? ["In process", job.decision ? "Applying the current decision…" : "Loading the current review…", "busy"]
     : job?.state === "running" ? ["In process", [job.kind === "embed-album" ? job.payload?.name : "", progress.message || subject].filter(Boolean).join(" · "), "busy"]
     : job ? ["Queued", [subject, job.payload?.name].filter(Boolean).join(" · "), "busy"]
-    : albumRetry ? ["In process", [albumRetry, state.album.name].filter(Boolean).join(" · "), "busy"]
     : processingBlocked(job) || indexJob || state.statusType === "busy" ? ["In process", $("statusText").textContent, "busy"]
     : workspaceAction ? ["In process", workspaceAction.label, "busy"]
     : pausedEmbeds ? ["Paused", `${pausedEmbeds} Album job(s) · Resume in Album Track Embedding`, "staged"]
@@ -916,7 +918,64 @@ renderReview = function () {
   $("writeButton").hidden = !!(compContext && !decision && unchangedCompPreview() && !writePending && !compWritePending);
   $("writeNotice").hidden = true;
 };
-async function postAlbumSearch(path, payload, id, request, signal) {
+function configureMusicBrainzRetry(button, info, retry) {
+  button.title = info.message;
+  button.dataset.processingControl = "";
+  const tick = () => {
+    clearTimeout(button.retryTimer);
+    if (!button.isConnected || button.hidden) return;
+    const seconds = Math.max(0, Math.ceil(Number(info.retry_at || 0) - Date.now() / 1000));
+    button.disabled = seconds > 0;
+    button.textContent = seconds ? `MusicBrainz Retry (${seconds}s)` : "MusicBrainz Retry";
+    if (seconds) button.retryTimer = setTimeout(tick, 1000);
+  };
+  tick();
+  const start = () => {
+    if (button.disabled || processingBlocked()) return;
+    button.disabled = true;
+    runAction(() => runProcessingCommand("Retrying MusicBrainz…", retry)).finally(() => {
+      if (button.onclick === start) tick();
+    });
+  };
+  button.onclick = start;
+}
+
+function syncAlbumMusicBrainzRetry() {
+  const button = $("albumMusicBrainzRetry");
+  if (!button) return;
+  const pending = state.albumMusicBrainzRetry;
+  if (!pending || !pending.current()) {
+    button.hidden = true;
+    state.albumMusicBrainzRetry = null;
+    button.onclick = null;
+    button.retryItem = null;
+    clearTimeout(button.retryTimer);
+    return;
+  }
+  if (!button.hidden && button.retryItem === pending) return;
+  button.hidden = false;
+  button.retryItem = pending;
+  configureMusicBrainzRetry(button, pending.info, async () => {
+    if (!pending.current()) return;
+    const controller = new AbortController();
+    state.launchActive = true;
+    state.launchAbort = controller;
+    try {
+      await pending.retry(controller.signal);
+    } catch (error) {
+      if (error?.name !== "AbortError") throw error;
+    } finally {
+      if (state.launchAbort === controller) {
+        state.launchAbort = null;
+        state.launchActive = false;
+        renderCandidateLaunchControl();
+      }
+    }
+  });
+}
+
+async function postAlbumSearch(path, payload, id, request, signal, retry) {
+  state.albumMusicBrainzRetry = null;
   const searchId = newActionId();
   const activity = {request, albumId: id, message: ""};
   albumSearchActivity = activity;
@@ -937,6 +996,12 @@ async function postAlbumSearch(path, payload, id, request, signal) {
   let timer = setTimeout(pollProgress, 1000);
   try {
     return await post(path, {...payload, search_id: searchId}, {signal});
+  } catch (error) {
+    const current = () => request === state.searchRequest && state.album?.id === id && !compContextActive();
+    if (error.musicbrainzRetry && current()) {
+      state.albumMusicBrainzRetry = {info: error.musicbrainzRetry, current, retry};
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
     poll.abort();
@@ -947,13 +1012,16 @@ async function postAlbumSearch(path, payload, id, request, signal) {
     }
   }
 }
-async function searchAlbum(releaseId = null, signal = null, review = null) {
+async function searchAlbum(releaseId = null, signal = null, review = null, retry = false) {
   if (!state.album) return;
   const id = state.album.id, request = ++state.searchRequest;
   clearAlbumSearchSession(false);
   state.sourceDiagnostics = []; state.quickCandidateSource = null;
   setStatus("Searching configured artwork sources…", "busy");
-  const result = await postAlbumSearch("/api/search/album", {id, release_id: releaseId}, id, request, signal);
+  const result = await postAlbumSearch("/api/search/album", {id, release_id: releaseId, musicbrainz_retry: retry},
+    id, request, signal, retrySignal => {
+      if (!review || activeArtworkDecision() === review) return searchAlbum(releaseId, retrySignal, review, true);
+    });
   if (request !== state.searchRequest || state.album?.id !== id) return;
   if (review) {
     if (state.queuedDecision !== review || (review.scanReview && !processingPromptReady(processingQueueJob()))) return;
@@ -1025,7 +1093,7 @@ function skipAlbumSearch() {
   renderSources(); renderCandidates(); renderPanes(); renderReview();
   setStatus("Album search skipped · " + name);
 }
-async function launchArtist(signal = null) {
+async function launchArtist(signal = null, retryIds = null) {
   if (state.pendingArtistSelection && state.pendingArtistSelection.request === state.selectionRequest) {
     setStatus("Loading the selected Artist's Albums…", "busy");
     return;
@@ -1034,13 +1102,16 @@ async function launchArtist(signal = null) {
     setStatus("Select an Artist to launch Album review");
     return;
   }
-  const ids = selectedArtistBatchAlbumIds();
+  const ids = retryIds || selectedArtistBatchAlbumIds();
   if (!ids.length) {
     setStatus("No selected Albums need review");
     return;
   }
   setStatus(`Opening Album review · ${ids.length} selected`, "busy");
-  const result = await post("/api/jobs", {kind: "scan", payload: {artist_id: state.artist.id, album_ids: ids}});
+  state.albumMusicBrainzRetry = null;
+  const result = await post("/api/jobs", {kind: "scan", payload: {
+    artist_id: state.artist.id, album_ids: ids, musicbrainz_retry: !!retryIds,
+  }});
   if (signal?.aborted) {
     if (!result.already_queued) await post("/api/jobs/action", {action:"cancel", id:result.id});
     return;
@@ -1641,7 +1712,7 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
       setStatus("Track skipped · keeping the current artwork", "busy");
     } else if (musicBrainz) {
       const subject = track ? " · " + track : "";
-      setStatus(decision.context?.local_first && value === "m"
+      setStatus(value === "__retry_musicbrainz__" || (decision.context?.local_first && value === "m")
         ? "Searching MusicBrainz releases" + subject
         : "MusicBrainz release selected" + subject + " · loading artwork candidates", "busy");
     } else {
@@ -2533,6 +2604,13 @@ async function performJobsPoll() {
             if (!completedEmbedJobs.some(item => item.id === job.id))
               setStatus(completedEmbedStatusMessage(job), "ready");
           } else if (job.kind === "scan") {
+            const ids = job.result?.deferred_albums, info = job.result?.musicbrainz_retry;
+            if (ids?.length && info && state.artist?.id === job.payload?.artist_id) {
+              const current = () => state.artist?.id === job.payload.artist_id && state.editorMode === "artist"
+                && !state.compReportVisible && !artistArtworkActive() && !state.reviewJobId;
+              state.albumMusicBrainzRetry = {info, current, retry: signal => launchArtist(signal, ids)};
+              syncAlbumMusicBrainzRetry();
+            }
             setStatus("Album batch complete · " + albumBatchSummary(job.result));
           } else if (job.kind === "comp") {
             const unresolved = Number(job.result?.unresolved || 0) + Number(job.result?.failed || 0);
@@ -4231,7 +4309,7 @@ async function editCredentials(provider) {
   });
   actionButton("Back", credentialsMenu);
 }
-async function chooseMusicBrainz(signal = null, advanced = null) {
+async function chooseMusicBrainz(signal = null, advanced = null, retry = false) {
   if (compContextActive()) {
     if (state.writePending || state.pendingCompWrite?.jobId) return;
     const decision = activeArtworkDecision();
@@ -4256,8 +4334,8 @@ async function chooseMusicBrainz(signal = null, advanced = null) {
   setStatus("Searching MusicBrainz Album releases…", "busy");
   const matches = await postAlbumSearch("/api/musicbrainz", {
     album_id: album.id, artist: album.artist_name, title: album.name,
-    ...(advanced ? {advanced} : {}),
-  }, album.id, request, signal);
+    ...(advanced ? {advanced} : {}), musicbrainz_retry: retry,
+  }, album.id, request, signal, retrySignal => chooseMusicBrainz(retrySignal, advanced, true));
   if (request !== state.searchRequest || state.album?.id !== album.id) return;
   if (scanReview && (activeArtworkDecision() !== current || !processingPromptReady(processingQueueJob()))) return;
   state.albumSearchChoice = null;

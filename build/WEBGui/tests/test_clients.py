@@ -305,6 +305,37 @@ class Postgres(unittest.TestCase):
                 enroll(client)
                 self.assertEqual(client.get("/tracks").status_code, 200)
 
+    def test_album_retry_starts_a_fresh_lookup_without_bypassing_pacing(self):
+        from webgui import provider_requests as providers
+        from webgui.services import core
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fixture(root / "music")
+        store = setup(root / "v4_common", root / "music", "Compilations", 64)
+        disposable_postgres(self, store)
+        with TestClient(create_app(store, token=TOKEN, start_worker=False)) as client:
+            enroll(client)
+            service = client.app.state.context.require()
+            options = {"retry_max": 1, "min_delay": 1.05, "recording_timeout": 7}
+            path = service.runtime.credentials / "musicbrainz.json"
+            path.write_text(json.dumps({"options": options}), encoding="utf-8")
+            http = Mock()
+            success = Mock(status_code=200)
+            success.json.return_value = {"releases": []}
+            http.get.side_effect = [Mock(status_code=503, headers={}), Mock(status_code=503, headers={}), success]
+            payload = {"album_id": "A", "artist": "Artist", "title": "Album"}
+            with patch.object(core, "Http", return_value=http), \
+                 patch.object(providers, "musicbrainz", providers.MusicBrainzRequests()), \
+                 patch.object(service, "album_row", return_value={"artist_name": "Artist", "album_name": "Album"}):
+                for retry in (False, False, True):
+                    response = client.post("/api/musicbrainz", json={**payload, "musicbrainz_retry": retry})
+                    self.assertTrue(response.is_error, response.text)
+                    self.assertIn("503", response.json()["musicbrainz_retry"]["message"])
+                self.assertEqual(http.get.call_count, 2)
+                result = client.post("/api/musicbrainz", json={**payload, "musicbrainz_retry": True})
+                self.assertEqual(result.json(), [])
+                self.assertEqual(http.get.call_count, 3)
+
     def test_job_history_poll_uses_direct_json(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         fixture(root/"music")

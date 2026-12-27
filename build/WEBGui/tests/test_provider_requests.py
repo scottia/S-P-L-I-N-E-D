@@ -1,5 +1,10 @@
 """Provider backoff uses simulated responses and a monotonic clock."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from io import BytesIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -8,11 +13,13 @@ import requests
 
 from webgui import provider_requests as providers
 from webgui.services import Services, core, compilation
-from interaction.artist_search import _deezer_references
+from interaction.artist_search import _deezer_references, _musicbrainz_artist_match
 
 
 def reply(status, data=None, **headers):
     result = Mock(status_code=status, headers=headers)
+    if status >= 400:
+        result.raise_for_status.side_effect = requests.HTTPError()
     result.json.return_value = data or {}
     return result
 
@@ -22,6 +29,7 @@ class ProviderRequests(TestCase):
         self.clock = self.enterContext(patch.object(providers, "time"))
         self.now = 100
         self.clock.monotonic.side_effect = lambda: self.now
+        self.clock.perf_counter.side_effect = lambda: self.now
         self.clock.sleep.side_effect = self.advance
         self.enterContext(patch.object(providers, "musicbrainz", providers.MusicBrainzRequests()))
         self.enterContext(patch.object(providers, "deezer_failures", providers.Backoff()))
@@ -38,19 +46,196 @@ class ProviderRequests(TestCase):
             {"inc": "artist-credits", "fmt": "json"}, headers or {}, self.options, "Recording",
         )
 
-    def test_retry_is_bounded_and_duplicate_failures_expire(self):
-        self.http.get.side_effect = [reply(503), reply(503), reply(200, {"id": "b"}),
-                                     reply(200, {"id": "a"})]
+    def test_json_controls_comp_album_and_artist_requests(self):
+        # Use the actual readers with disposable JSON. Change it between lookups
+        # to catch both a fixed ceiling and a stale negative cache.
+        cfg = {"source_policies": {"musicbrainz": {"source_override": True}}}
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "musicbrainz.json"
+            with patch.object(core, "credential_file", return_value=path):
+                for count, minimum, timeout in [(4, 1.05, 7), (10, 1.7, 3.25), (1, 2, 8), (0, 1, 5)]:
+                    options = {"retry_max": count, "min_delay": minimum, "recording_timeout": timeout}
+                    original = json.dumps({"options": options})
+                    path.write_text(original, encoding="utf-8")
+                    self.options = compilation.credential_options(core, None, cfg)
+                    for kind in ("comp", "album", "artist"):
+                        with self.subTest(count=count, kind=kind):
+                            times = []
+
+                            def denied(url, **kwargs):
+                                times.append(self.now)
+                                self.assertEqual(kwargs["timeout"], timeout)
+                                self.assertEqual(kwargs["params"]["fmt"], "json")
+                                return reply(503)
+
+                            self.http.get.side_effect = denied
+                            if kind == "comp":
+                                self.assertIn("503" if count else "zero", self.lookup()[1])
+                            elif kind == "album":
+                                with self.assertRaisesRegex(core.SplinedError, "503" if count else "zero"):
+                                    core.lookup_release(self.http, None, cfg, "release-id")
+                            else:
+                                with self.assertRaises(requests.HTTPError) if count else nullcontext():
+                                    _musicbrainz_artist_match("Name", "", self.http,
+                                                              lambda: core.musicbrainz_settings(None, cfg))
+                            self.assertEqual(len(times), count)
+                            for index, (start, end) in enumerate(zip(times, times[1:]), 1):
+                                self.assertAlmostEqual(end - start, minimum * index)
+                    self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+    def test_invalid_or_missing_options_do_not_fall_back_to_constants(self):
+        for name, bad in [("retry_max", -1), ("retry_max", 1.5), ("min_delay", False),
+                          ("min_delay", 0), ("recording_timeout", "NaN")]:
+            options = dict(retry_max=10, min_delay=1.5, recording_timeout=8)
+            options.pop(name)
+            with self.assertRaisesRegex(ValueError, name):
+                providers.MusicBrainzOptions.from_credentials({"options": options})
+            with self.assertRaisesRegex(ValueError, name):
+                providers.MusicBrainzOptions.from_credentials({"options": {**options, name: bad}})
+        with patch.object(core, "credential_file") as path:
+            cfg = {"source_policies": {"musicbrainz": {"enabled": False}}}
+            self.assertIsNone(core.musicbrainz_settings(None, cfg))
+            path.assert_not_called()
+
+    def test_multiple_sessions_and_manual_retries_share_minimum_interval(self):
+        starts = []
+        def query(index):
+            http = Mock()
+            def send(*args, **kwargs):
+                starts.append(self.now)
+                return reply(200)
+            http.get.side_effect = send
+            with providers.musicbrainz_lookup(retry=bool(index % 2)):
+                core.musicbrainz_request(
+                    http, core.MB_BASE + "/artist/" + str(index), params={"fmt": "json"},
+                    headers={}, options=self.options,
+                )
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            list(workers.map(query, range(12)))
+        self.assertEqual(len(starts), 12)
+        for start, end in zip(starts, starts[1:]):
+            self.assertAlmostEqual(end - start, self.options.min_delay)
+
+    def test_early_wake_cannot_shorten_minimum_delay(self):
+        self.http.get.return_value = reply(200)
+        self.lookup()
+        start = self.now
+        self.clock.sleep.side_effect = lambda seconds: self.advance(min(seconds, 0.4))
+        self.lookup("second")
+        self.assertAlmostEqual(self.now - start, self.options.min_delay)
+        self.assertGreater(self.clock.sleep.call_count, 1)
+
+    def test_connection_test_uses_the_same_json_and_request_clock(self):
+        import splined_oauth_validation as validation
+        options = {"min_delay": 2.3, "retry_max": 3, "recording_timeout": 7.5}
+        starts = []
+        def send(url, **kwargs):
+            starts.append(self.now)
+            self.assertEqual(kwargs["timeout"], options["recording_timeout"])
+            self.assertEqual(kwargs["headers"], {"Authorization": "Bearer test"})
+            return reply(503) if len(starts) in (2, 3) else reply(200, {"id": "test"})
+        self.http.get.side_effect = send
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "musicbrainz.json"
+            path.write_text(json.dumps({"options": options, "access_token": "test"}), encoding="utf-8")
+            with patch.object(core, "credential_file", return_value=path), patch.object(core, "Http", return_value=self.http):
+                self.assertEqual(validation._validate_musicbrainz(None, {}), validation.PASS)
+        self.assertEqual(len(starts), 4)
+        for first, second in zip(starts, starts[1:]):
+            self.assertGreaterEqual(second - first + 1e-8, options["min_delay"])
+
+    def test_retry_can_repeat_but_never_bypasses_provider_pause(self):
+        self.http.get.side_effect = [reply(503)] * 8 + [reply(429, **{"Retry-After": "8"}), reply(200)]
+        for index in range(2):
+            with providers.musicbrainz_lookup(retry=index > 0) as lookup:
+                self.assertIn("503", self.lookup()[1])
+                self.assertIn("503", lookup.retry_info()["message"])
+                self.assertEqual(self.http.get.call_count, 4 * (index + 1))
+        with providers.musicbrainz_lookup(retry=True) as lookup:
+            self.assertIn("429", self.lookup()[1])
+            self.assertIn("deferred", self.lookup()[1])
+            self.assertEqual(self.http.get.call_count, 9)
+            self.assertTrue(lookup.retry_info()["retry_at"])
+        self.advance(9)
+        with providers.musicbrainz_lookup(retry=True) as lookup:
+            self.assertEqual(self.lookup(), ({}, ""))
+            self.assertIsNone(lookup.retry_info())
+
+    def test_comp_retry_reloads_json_and_stays_on_the_same_prompt_target(self):
+        import splined_scan as scan
+        compilation.install(core)
+        artist = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+        recording = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
+        prompts = []
+        budgets = []
+        self.http.get.side_effect = [reply(503)] * 6 + [reply(200, {"id": artist})]
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "musicbrainz.json"
+            def configure(count):
+                path.write_text(json.dumps({"options": dict(retry_max=count, min_delay=1.05,
+                                                             recording_timeout=7)}), encoding="utf-8")
+            configure(4)
+            track = core.Track(path.with_suffix(".mp3"), "Song", "Artist", "Album", None,
+                               None, recording, "1", artist)
+            def resolve(http, config, cfg, current, options):
+                self.assertEqual(current.recording_mbid, recording)
+                budgets.append(options.retry_max)
+                _, error = compilation._request_musicbrainz_entity(
+                    http, core.MB_BASE + "/artist/" + artist, {"fmt": "json"}, {}, options, "Artist")
+                return compilation.DiscoveryResolution((), error)
+            def answer(prompt, **context):
+                prompts.append(context)
+                if len(prompts) <= 2:
+                    self.assertIn("503", context["musicbrainz_retry"]["message"])
+                    configure(2)
+                    return "__retry_musicbrainz__"
+                self.assertIsNone(context["musicbrainz_retry"])
+                return "__manual_album_exit__"
+            with patch.object(core, "credential_file", return_value=path), \
+                 patch.object(core, "compilation_resolve_interactive_identity", side_effect=resolve), \
+                 patch.object(core, "read_input", side_effect=answer):
+                scan.run_manual_compilation_album(
+                    core.AlbumDir(path.parent, [track.path]), [track], http=self.http,
+                    config_file=path, cfg={"mode": "read"}, sources=[], cache=path.parent,
+                    format_order=[], summary=core.Summary(), api_queried=set(), unresolved_items=[],
+                    state={}, local_artwork_lookup=lambda *a, **kw: [], musicbrainz_results_first=True,
+                )
+        self.assertEqual(budgets, [4, 2, 2])
+        self.assertEqual(self.http.get.call_count, 7)
+        self.assertFalse(track.path.exists())
+
+    def test_last_allowed_attempt_succeeds_and_logs_no_private_fields(self):
+        self.http.get.side_effect = [reply(503), requests.Timeout("private-url"),
+                                     reply(503), reply(200, {"id": "a"})]
+        with patch.object(core, "debug_log") as log:
+            result = self.lookup("private-query", {"Authorization": "private-token"})
+        self.assertEqual(result, ({"id": "a"}, ""))
+        self.assertEqual(self.http.get.call_count, 4)
+        messages = str(log.call_args_list)
+        self.assertIn("endpoint=recording attempt=3/4", messages)
+        self.assertIn("HTTP 503", messages)
+        self.assertNotIn("private", messages)
+
+    def test_duplicate_failures_expire(self):
+        self.http.get.side_effect = [reply(503)] * 4 + [reply(200, {"id": "b"}), reply(200, {"id": "a"})]
         self.assertIn("503", self.lookup()[1])
-        self.assertEqual(self.http.get.call_count, 2)
-        self.clock.sleep.assert_called_once_with(1.05)
-        # A second request for the same parameters must still back off.
         self.assertIn("deferred", self.lookup()[1])
-        self.assertEqual(self.http.get.call_count, 2)
+        self.assertEqual(self.http.get.call_count, 4)
         self.assertEqual(self.lookup("b"), ({"id": "b"}, ""))
         self.advance(31)
         self.assertEqual(self.lookup(), ({"id": "a"}, ""))
-        self.assertEqual(self.http.get.call_count, 4)
+        self.assertEqual(self.http.get.call_count, 6)
+
+    def test_short_retry_after_and_stop_during_backoff(self):
+        self.http.get.side_effect = [reply(503, **{"Retry-After": "5"}), reply(200), reply(503)]
+        start = self.now
+        self.assertEqual(self.lookup(), ({}, ""))
+        self.assertEqual(self.now - start, 5)
+        self.advance(2)
+        with patch.object(core, "ui_cancelled", side_effect=lambda: self.now > start + 7):
+            with self.assertRaises(core.InteractionCancelled):
+                self.lookup("cancel")
+        self.assertEqual(self.http.get.call_count, 3)
 
     def test_retry_after_applies_to_other_sessions_without_blocking_local_work(self):
         self.http.get.return_value = reply(503, **{"Retry-After": "60"})
@@ -64,14 +249,14 @@ class ProviderRequests(TestCase):
         self.http.get.return_value = reply(200, {"id": "other"})
         self.assertEqual(self.lookup("other"), ({"id": "other"}, ""))
 
-    def test_timeout_does_not_multiply_and_zero_budget_stays_zero(self):
+    def test_timeouts_use_configured_attempts_and_zero_budget_stays_zero(self):
         self.http.get.side_effect = requests.Timeout("private transport details")
         self.assertIn("Timeout", self.lookup()[1])
         self.assertIn("deferred", self.lookup()[1])
-        self.http.get.assert_called_once()
+        self.assertEqual(self.http.get.call_count, 4)
         self.options = compilation.MusicBrainzOptions(0, 1.05, 7)
         self.assertIn("zero", self.lookup("b")[1])
-        self.http.get.assert_called_once()
+        self.assertEqual(self.http.get.call_count, 4)
 
     def test_failed_lookup_never_supplies_artist_authority(self):
         key = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
@@ -103,11 +288,36 @@ class ProviderRequests(TestCase):
         key = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
         self.http.get.side_effect = [reply(503), reply(200, {"releases": [
             {"id": key, "title": "Original", "artist-credit": [{"name": "Artist"}]}]})]
-        with patch.object(core, "musicbrainz_settings", return_value={"enabled": True, "retry_max": 4}), \
+        with patch.object(core, "musicbrainz_settings", return_value=self.options), \
              patch.object(core, "mb_headers", return_value=({}, "public")):
             items = core.musicbrainz_search_releases(self.http, None, {}, "Artist", "Original")
         self.assertEqual(items[0]["id"], key)
         self.assertEqual(self.http.get.call_count, 2)
+
+    def test_artist_batch_leaves_temporary_failures_pending_and_continues(self):
+        service, adapter = Mock(), Mock()
+        adapter.cancelled.return_value = False
+        service.runtime.cfg = {"mode": "write"}
+        service.catalog.album_cover_path.return_value = None
+        service.catalog.has_cover_file.return_value = False
+        service.catalog.artist_album_review_rows.side_effect = lambda rows: rows
+        service.album_row.side_effect = lambda key: {
+            "album_key": key, "album_name": key, "artist_name": "Artist", "path": ".",
+            "musicbrainz_albumid": "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb",
+        }
+        service.search_album.side_effect = [
+            core.MusicBrainzUnavailable("MusicBrainz lookup returned HTTP 503"),
+            {"candidates": [{"image": "second", "acceptable": True}]},
+        ]
+        adapter.read.return_value = "1"
+        payload = {"artist_id": "artist", "album_ids": ["first", "second"]}
+        result = Services.run_scan(service, payload, adapter)
+        self.assertEqual(result["deferred_albums"], ["first"])
+        self.assertEqual(result["reviewed"], 1)
+        service.write_cover.assert_called_once_with({"album_id": "second", "image": "second"})
+        service.search_album.side_effect = core.SplinedError("Authentication failed")
+        with self.assertRaisesRegex(core.SplinedError, "Authentication failed"):
+            Services.run_scan(service, payload, adapter)
 
     def test_denied_deezer_album_search_resumes_and_artist_search_remains_available(self):
         self.http.get.side_effect = [reply(403, **{"Content-Type": "text/html"}),

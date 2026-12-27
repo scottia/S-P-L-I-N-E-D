@@ -33,16 +33,25 @@ def _plain_text(value: object) -> str:
 
 
 def _musicbrainz_artist_match(
-    artist: str, artist_mbid: str, http: requests.Session
+    artist: str, artist_mbid: str, http: requests.Session, settings
 ) -> tuple[str, str]:
     try:
         return artist, str(UUID(artist_mbid.strip()))
     except (ValueError, AttributeError):
         pass
-    response = provider_requests.musicbrainz.get(
-        http, f"{MUSICBRAINZ_API}/artist", headers={}, attempts=1, min_delay=1.05,
+    # Biography enrichment can use the name alone when MusicBrainz is disabled.
+    if settings is None:
+        return artist, ""
+    try:
+        policy = settings()
+    except core.SplinedError as exc:
+        core.debug_log(f"artist.profile MusicBrainz unavailable: {exc}")
+        return artist, ""
+    if policy is None or not policy.retry_max:
+        return artist, ""
+    response = core.musicbrainz_request(
+        http, f"{MUSICBRAINZ_API}/artist", headers={}, options=policy,
         params={"query": f'artist:"{artist}"', "fmt": "json", "limit": "10"},
-        timeout=15,
     )
     response.raise_for_status()
     payload = response.json()
@@ -79,6 +88,7 @@ def discover_artist_profile(
     credential_dir: Path,
     *,
     http: requests.Session | None = None,
+    musicbrainz_settings=None,
 ) -> dict[str, str] | None:
     """Resolve MusicBrainz identity, then obtain biography text from Last.fm."""
     path = credential_dir / "lastfm.json"
@@ -90,7 +100,9 @@ def discover_artist_profile(
         return None
     session = http or requests.Session()
     session.headers.update({"User-Agent": core.USER_AGENT})
-    matched_name, matched_id = _musicbrainz_artist_match(artist.strip(), artist_mbid, session)
+    matched_name, matched_id = _musicbrainz_artist_match(
+        artist.strip(), artist_mbid, session, musicbrainz_settings
+    )
     parameters = {
         "method": "artist.getinfo",
         "api_key": api_key,
