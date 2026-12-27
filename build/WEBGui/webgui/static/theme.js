@@ -5,6 +5,7 @@ const workspaceTheme = (() => {
   const system = matchMedia("(prefers-color-scheme: dark)");
   const themeKey = "splined.browser-preview.theme";
   const customKey = "splined.browser-preview.custom-theme.v1";
+  const fullscreenKey = "splined.launch-fullscreen.v1";
   const modes = {default: "Default", system: "System", dark: "Dark", light: "Light", custom: "Custom"};
   const palettes = {dark: "Dark", light: "Light", default: "Default", system: "System", chalk: "Chalk"};
   const icons = {original: "Original", neon: "Neon", mono: "Monochrome"};
@@ -31,12 +32,14 @@ const workspaceTheme = (() => {
       home: color(raw?.home, "#b58aff"),
       layout: choice(layouts, raw?.layout, "standard"),
       background: choice(backgrounds, raw?.background, "plain"),
+      dimming: Number.isInteger(raw?.dimming) ? Math.min(100, Math.max(0, raw.dimming)) : 50,
       style: choice(styles, raw?.style, "standard"),
     };
   }
 
-  let mode = "default", custom = readCustom(), temporary = false;
+  let mode = "default", custom = readCustom(), temporary = false, launchFullscreen = false;
   try {
+    launchFullscreen = localStorage.getItem(fullscreenKey) === "true";
     const stored = localStorage.getItem(themeKey);
     // A saved Chalk workspace remains visually unchanged, without a sixth menu item.
     if (stored === "chalk") {
@@ -59,6 +62,31 @@ const workspaceTheme = (() => {
       for (let i = 0; i < 3; i++) rgb[i] = Math.round(rgb[i] * .9 + (light ? 0 : 25.5));
     }
     return "#" + rgb.map(n => n.toString(16).padStart(2, "0")).join("");
+  }
+
+  const enterFullscreen = root.requestFullscreen || root.webkitRequestFullscreen;
+  const exitFullscreen = document.exitFullscreen || document.webkitExitFullscreen;
+  async function setFullscreen(enabled) {
+    const current = document.fullscreenElement || document.webkitFullscreenElement;
+    if (enabled === Boolean(current)) return;
+    try {
+      if (enabled) await enterFullscreen.call(root);
+      else await exitFullscreen.call(document);
+    } catch {
+      setStatus("Full screen was blocked by the browser. Try again in Display Options.", "error");
+    }
+  }
+  // Browsers require a real user gesture. Try once per launch so Escape
+  // stays effective even with the preference enabled for the next visit.
+  if (launchFullscreen && enterFullscreen) {
+    const start = event => {
+      if (!event.isTrusted || event.key === "Escape" || event.ctrlKey || event.metaKey || event.altKey) return;
+      document.removeEventListener("click", start, true);
+      document.removeEventListener("keydown", start, true);
+      if (launchFullscreen) void setFullscreen(true);
+    };
+    document.addEventListener("click", start, true);
+    document.addEventListener("keydown", start, true);
   }
 
   // Sample only the preview already loaded by the editor. The low-resolution
@@ -94,7 +122,7 @@ const workspaceTheme = (() => {
     for (const [value, label] of Object.entries(values)) menu.add(new Option(label, value));
   }
   options(quick, modes);
-  let defaultLine = "", colorFrame = 0;
+  let defaultLine = "", inputFrame = 0;
   function setFlag(key, value) {
     if (value === undefined) {
       if (Object.hasOwn(root.dataset, key)) delete root.dataset[key];
@@ -132,19 +160,21 @@ const workspaceTheme = (() => {
     setColor("--home-tint", active && custom.separate ? readable(custom.home, palette === "light") : "");
     setColor("--line", active ? custom.frame : "");
     if (quick.value !== mode) quick.value = mode;
+    backdrop.style.setProperty("--backdrop-brightness", String((100 - custom.dimming) / 100));
     artworkBackground(active && custom.background === "artwork");
   }
   function save() {
-    if (colorFrame) cancelAnimationFrame(colorFrame);
-    colorFrame = 0;
+    if (inputFrame) cancelAnimationFrame(inputFrame);
+    inputFrame = 0;
     apply();
     try {
       localStorage.setItem(customKey, JSON.stringify(custom));
       localStorage.setItem(themeKey, mode);
+      localStorage.setItem(fullscreenKey, String(launchFullscreen));
       temporary = false;
     } catch { temporary = true; }
   }
-  window.addEventListener("pagehide", () => { if (colorFrame) save(); });
+  window.addEventListener("pagehide", () => { if (inputFrame) save(); });
   quick.addEventListener("change", () => {
     mode = quick.value;
     save();
@@ -163,12 +193,14 @@ const workspaceTheme = (() => {
     note.setAttribute("role", "status");
     const columns = node("div", "theme-columns");
     const launch = node("section", "launch-options");
-    columns.append(launch, extras);
+    const appearanceColumn = node("section");
+    appearanceColumn.append(extras);
+    columns.append(launch, appearanceColumn);
     panel.append(appearance, columns, note);
-    function group(title) {
+    function group(title, host = extras) {
       const section = node("section"), rows = node("div", "theme-group");
       section.append(node("h4", "", title), rows);
-      extras.append(section);
+      host.append(section);
       return rows;
     }
 
@@ -194,7 +226,8 @@ const workspaceTheme = (() => {
         control.maxLength = 7;
         control.spellcheck = false;
       }
-      control.addEventListener(type === "color" ? "input" : "change", () => {
+      const continuous = type === "color" || type === "range";
+      control.addEventListener(continuous ? "input" : "change", () => {
         if (type === "color" && !color(control.value, "")) {
           note.textContent = "Enter a six-digit hex color, such as #FF537B.";
           return;
@@ -204,18 +237,22 @@ const workspaceTheme = (() => {
           refresh();
           return;
         }
-        if (key === "mode") mode = control.value;
+        if (key === "fullscreen") {
+          launchFullscreen = control.checked;
+          void setFullscreen(launchFullscreen);
+        } else if (type === "range") custom[key] = control.valueAsNumber;
+        else if (key === "mode") mode = control.value;
         else custom[key] = control.type === "checkbox" ? control.checked : control.value;
-        if (type === "color") {
-          label.style.setProperty("--swatch", control.value);
-          if (!colorFrame) colorFrame = requestAnimationFrame(() => { save(); refresh(); });
+        if (continuous) {
+          if (type === "color") label.style.setProperty("--swatch", control.value);
+          if (!inputFrame) inputFrame = requestAnimationFrame(() => { save(); refresh(); });
           return;
         }
         save();
         refresh();
       });
-      if (type === "color") control.addEventListener("change", () => {
-        if (colorFrame) { save(); refresh(); }
+      if (continuous) control.addEventListener("change", () => {
+        if (inputFrame) { save(); refresh(); }
       });
       label.append(icon, node("span", "", title), control);
       host.append(label);
@@ -243,7 +280,7 @@ const workspaceTheme = (() => {
     row(effect, "base", "Base Theme", palettes, circle + " M12 2a10 10 0 0 1 0 20Z");
     row(effect, "glass", "Liquid Glass", "checkbox", "M12 2Q5 11 5 15a7 7 0 0 0 14 0Q19 11 12 2Z M8 15q0 3 3 4");
     row(effect, "blur", "Scroll Edge Blur", blur, "M4 3h16v18H4z M4 7h16 M4 17h16");
-    const accent = group("Tint Color");
+    const accent = group("Tint Color", launch);
     row(accent, "tint", "Tint Color", tints, circle);
     row(accent, "color", "Choose Custom Color", "color", "M4 16L17 3l4 4L8 20H4z M14 6l4 4");
     row(accent, "frame", "Choose Frame Color", "color", "M3 4h18v16H3Z M6 7h12v10H6Z");
@@ -252,7 +289,20 @@ const workspaceTheme = (() => {
     const art = group("Artwork Workspace");
     row(art, "layout", "Artwork Layout", layouts, picture);
     row(art, "background", "Background Style", backgrounds, "M3 7l9-5 9 5-9 5z M3 12l9 5 9-5 M3 17l9 5 9-5");
+    row(art, "dimming", "Background Dimming", "range", circle + " M12 2v20");
+    const dimming = fields.dimming;
+    dimming.min = "0";
+    dimming.max = "100";
+    const amount = node("span", "dimming-value");
+    amount.setAttribute("aria-hidden", "true");
+    dimming.after(amount);
     row(art, "style", "Control Style", styles, "M3 6h18v12H3z M7 10h4 M7 14h10");
+    const display = group("Display Options", appearanceColumn);
+    row(display, "fullscreen", "Launch Full Screen", "checkbox", "M3 9V3h6 M15 3h6v6 M21 15v6h-6 M9 21H3v-6");
+    fields.fullscreen.disabled = !enterFullscreen;
+    display.after(node("p", "settings-subcopy", enterFullscreen
+      ? "Full screen starts on your first tap, click or keypress after launch."
+      : "This browser does not support full screen. Try Add to Home Screen."));
     const reset = node("button", "minor-button", "Reset Custom Theme");
     reset.type = "button";
     reset.addEventListener("click", () => {
@@ -260,17 +310,21 @@ const workspaceTheme = (() => {
       save();
       refresh();
     });
-    extras.append(reset);
+    launch.append(reset);
 
     function refresh() {
       for (const [key, field] of Object.entries(fields)) {
-        if (field.type === "checkbox") field.checked = launchspace.options[key] ?? custom[key];
+        if (key === "fullscreen") field.checked = launchFullscreen;
+        else if (field.type === "checkbox") field.checked = launchspace.options[key] ?? custom[key];
         else {
           const value = key === "frame" ? custom.frame || defaultLine : key === "mode" ? mode : custom[key];
-          if (field.value !== value) field.value = value;
+          if (field.value !== String(value)) field.value = value;
         }
       }
-      extras.hidden = mode !== "custom";
+      extras.hidden = accent.parentElement.hidden = reset.hidden = mode !== "custom";
+      dimming.parentElement.hidden = custom.background !== "artwork";
+      amount.textContent = custom.dimming + "%";
+      dimming.setAttribute("aria-valuetext", amount.textContent);
       fields.color.parentElement.style.setProperty("--swatch", custom.color);
       fields.frame.parentElement.style.setProperty("--swatch", fields.frame.value);
       fields.home.parentElement.style.setProperty("--swatch", custom.home);

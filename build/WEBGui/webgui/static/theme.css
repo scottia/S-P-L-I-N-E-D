@@ -25,9 +25,8 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
   border-radius:16px; overflow:hidden; background:var(--row);
   border:1px solid var(--rule); padding:0 15px;
 }
-.theme-panel .theme-extras { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,328px),1fr)); gap:14px; }
-.theme-panel .theme-extras > button {
-  grid-column:1/-1; justify-self:start; min-height:42px; padding:6px 14px;
+.theme-panel .launch-options > button {
+  margin-top:15px; min-height:42px; padding:6px 14px;
   color:var(--cyan); border:1px solid var(--rule); border-radius:20px; background:var(--row);
 }
 .display-settings .theme-panel h4 {
@@ -83,7 +82,6 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
   .theme-panel > .theme-group .theme-row { border-top:0; }
 }
 @container (max-width: 420px) {
-  .theme-panel .theme-extras { gap:4px; }
   .theme-panel .theme-group { padding:0 10px; }
   .display-settings .theme-panel .theme-row { font-size:14px; gap:7px; }
   .display-settings .theme-panel .theme-row select { padding:0 5px; }
@@ -121,7 +119,7 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
     isolation:isolate; border-radius:14px;
     & #themeBackdrop {
       position:absolute; z-index:-1; inset:0; width:100%; height:100%; pointer-events:none;
-      filter:blur(24px); opacity:.22;
+      filter:blur(24px) brightness(var(--backdrop-brightness, .5)); opacity:.22;
     }
   }
   &[data-background=artwork] #taskBody > #taskEditor #liveArtwork { position:relative; }
@@ -167,12 +165,11 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
 @container (min-width: 710px) {
   .theme-panel .theme-columns { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
-@container (min-width: 1400px) {
-  .theme-panel .theme-columns { grid-template-columns:repeat(4,minmax(0,1fr)); }
-}
-.theme-panel .theme-extras:not([hidden]) { display:contents; }
 .theme-panel .theme-columns > section, .theme-panel .theme-extras section { min-width:0; }
-.theme-panel .theme-extras > button { margin-top:15px; }
+.display-settings .theme-panel .theme-row #theme-dimming {
+  width:clamp(76px,36%,250px); height:40px; padding:0; border:0; accent-color:var(--cyan); cursor:pointer;
+}
+.display-settings .theme-panel .theme-row .dimming-value { color:var(--cyan); flex:none; width:4ch; text-align:right; font-variant-numeric:tabular-nums; }
 .display-settings .theme-panel .theme-row { align-items:center; justify-content:space-between; }
 .display-settings .theme-panel .theme-row span { min-width:0; text-align:left; }
 .theme-panel .theme-glyph { width:21px; flex:none; text-align:center; color:var(--cyan); font:20px/1 var(--face); }
