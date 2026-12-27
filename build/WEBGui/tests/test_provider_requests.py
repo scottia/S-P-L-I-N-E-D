@@ -597,6 +597,33 @@ class ProviderRequests(TestCase):
             self.assertEqual(main.convert("RGB").tobytes(), expected)
         self.assertEqual(self.http.get.call_count, 1)
 
+    def test_mpo_candidate_conversion_is_provider_scoped_and_bounded(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        url = "https://example.invalid/cover.jpg"
+
+        def download(provider, body):
+            response = requests.Response()
+            response.status_code = 200
+            response.raw = BytesIO(body)
+            self.http.get.return_value = response
+            return core.download_candidates(self.http, [core.Ref(provider, "cover", url)], [provider], root)
+
+        main = Image.new("RGB", (60, 40), "red")
+        mpo = BytesIO()
+        main.save(mpo, "MPO", save_all=True, append_images=[Image.new("RGB", (30, 20), "blue")])
+        candidates, errors = download("deezer", mpo.getvalue())
+        self.assertFalse(candidates)
+        self.assertIn("unsupported", str(errors).lower())
+        with patch.object(core, "MAX_IMAGE_PIXELS", 2000):
+            candidates, errors = download("musicbrainz", mpo.getvalue())
+            self.assertFalse(candidates)
+            self.assertIn("decoded-image limit", str(errors))
+        jpeg = BytesIO()
+        main.save(jpeg, "JPEG")
+        candidates, errors = download("coverartarchive", jpeg.getvalue())
+        self.assertFalse(errors)
+        self.assertEqual(candidates[0].path.read_bytes(), jpeg.getvalue())
+
     def test_group_art_converts_decodable_format_after_release_connection_failure(self):
         art = BytesIO()
         Image.new("RGB", (80, 60), "blue").save(art, "GIF")

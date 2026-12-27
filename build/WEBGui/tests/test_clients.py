@@ -1525,6 +1525,67 @@ class Postgres(unittest.TestCase):
         self.preferred_client = client
         return service, store, keys, first, duplicate, another, unrelated, cover
 
+    def test_caa_mpo_cover_writes_and_comp_thumbnail(self):
+        import requests
+        from webgui.services import core
+
+        service, _, keys, first, copy, _, _, _ = self.preferred_album_library()
+        client = self.preferred_client
+        raw = BytesIO()
+        Image.new("RGB", (300, 280), "red").save(
+            raw, "MPO", save_all=True, append_images=[Image.new("RGB", (150, 140), "blue")])
+        response = requests.Response()
+        response.status_code = 200
+        response.headers["Content-Type"] = "image/jpeg"
+        response.raw = BytesIO(raw.getvalue())
+        http = Mock()
+        http.get.return_value = response
+        release = "2f8df4a1-0d9f-44e1-8eee-54bac9a4c132"
+
+        def post(url, **values):
+            result = client.post(url, json=values)
+            self.assertEqual(result.status_code, 200, result.text[:200])
+            return result.json()
+
+        with patch.object(core, "Http", return_value=http):
+            preview = post("/api/musicbrainz/artwork-preview", release_id=release)
+        untouched = copy.read_bytes()
+        output = service.runtime.cfg["output"]
+        output["embedded_thumbnail_size"] = 1200
+        with tempfile.TemporaryDirectory() as temp:
+            for provider, target, suffix in (("musicbrainz", "jpeg", "jpg"), ("coverartarchive", "png", "png")):
+                ref = core.Ref(provider, "front", f"https://coverartarchive.org/release/{release}/front")
+                candidates, errors = core.download_candidates(http, [ref], [provider], Path(temp))
+                self.assertEqual(errors, [])
+                self.assertEqual(len(candidates), 1)
+                candidate = candidates[0]
+                self.assertEqual((candidate.format, candidate.width, candidate.height), ("png", 300, 280))
+                self.assertEqual(candidate.path.read_bytes(), service.catalog.image_bytes(preview["image"]))
+                source = service.catalog.image(candidate.path.read_bytes())
+                output["file_formats"] = [target]
+                saved = post("/api/artwork/cover", album_id="nd:house:1:Record", image=source)
+                self.assertEqual(saved["file"], f"cover.{suffix}")
+                with Image.open(service.runtime.music / "Record" / saved["file"]) as cover:
+                    self.assertEqual(cover.format, target.upper())
+                    self.assertGreater(cover.convert("RGB").getpixel((cover.width // 2, cover.height // 2))[0], 240)
+            service.embed_album(dict(album_id="nd:house:1:Record", image=preview["image"]))
+            album_front = ID3(service.runtime.music / "Record/track.mp3").getall("APIC")[0]
+            with Image.open(BytesIO(album_front.data)) as embedded:
+                self.assertEqual((embedded.format, embedded.size), ("JPEG", (1200, 1200)))
+                self.assertGreater(embedded.getpixel((600, 600))[0], 240)
+
+            track = dict(album_id="nd:house:1:Compilations", track_key=keys[0], image=source)
+            before = first.read_bytes()
+            prepared = post("/api/comp/thumbnail-preview", **track)
+            self.assertEqual(first.read_bytes(), before)
+            post("/api/comp/embed", **track, prepared_id=prepared["prepared_id"], prepared_sha256=prepared["sha256"])
+            front = ID3(first).getall("APIC")[0]
+            self.assertEqual(hashlib.sha256(front.data).hexdigest(), prepared["sha256"])
+            with Image.open(BytesIO(front.data)) as art:
+                self.assertEqual((art.format, art.size), ("JPEG", (1200, 1200)))
+                self.assertGreater(art.getpixel((600, 600))[0], 240)
+            self.assertEqual(copy.read_bytes(), untouched)
+
     def test_preferred_album_matches_whole_report(self):
         from webgui.services import core, compilation
         service, store, keys, first, duplicate, another, unrelated, cover = self.preferred_album_library()

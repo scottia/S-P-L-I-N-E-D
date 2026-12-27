@@ -35,7 +35,7 @@ from mutagen import File as MutagenFile
 from mutagen.flac import FLAC
 from mutagen.id3 import ID3
 from mutagen.mp4 import MP4
-from PIL import Image
+from PIL import Image, ImageOps
 
 from interaction.status import active as ui_active
 from interaction.status import cancelled as ui_cancelled
@@ -3552,6 +3552,20 @@ def discover_all(
 
 
 
+def musicbrainz_still_png(image: Image.Image) -> tuple[bytes, tuple[int, int]]:
+    """Keep the first CAA picture lossless until the configured output step."""
+    validate_image_dimensions(*image.size)
+    still = ImageOps.exif_transpose(image)
+    pixels = still.convert("RGBA" if still.has_transparency_data else "RGB")
+    # Keep color information but drop the MPO index of secondary pictures.
+    pixels.info.pop("mp", None)
+    encoded = io.BytesIO()
+    pixels.save(encoded, "PNG")
+    if encoded.tell() > MAX_DOWNLOAD_BYTES:
+        raise SplinedError("Prepared MusicBrainz artwork exceeds the 25 MiB limit")
+    return encoded.getvalue(), pixels.size
+
+
 def image_format(image: Image.Image) -> str:
     f = (image.format or "").upper()
     if f == "JPEG": return "jpeg"
@@ -3968,10 +3982,14 @@ def download_candidates(
                     ref.browser_url = resolved_url
                 artwork = read_bounded_artwork_response(response)
             with Image.open(io.BytesIO(artwork)) as im:
-                fmt = image_format(im)
-                width, height = im.size
-                validate_image_dimensions(width, height)
-                im.verify()
+                if ref.source in {"musicbrainz", "coverartarchive"} and im.format == "MPO":
+                    artwork, (width, height) = musicbrainz_still_png(im)
+                    fmt = "png"
+                else:
+                    fmt = image_format(im)
+                    width, height = im.size
+                    validate_image_dimensions(width, height)
+                    im.verify()
             digest = hashlib.sha256((ref.source + "\0" + ref.url).encode()).hexdigest()[:24]
             path = cache / f"splined-candidate-{digest}.{cache_extension_from_format(fmt)}"
             path.write_bytes(artwork)

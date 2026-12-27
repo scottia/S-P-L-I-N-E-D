@@ -24,7 +24,7 @@ import threading
 import time
 
 import requests
-from PIL import Image, ImageOps
+from PIL import Image
 from psycopg import sql
 from psycopg.errors import SerializationFailure
 from psycopg.types.json import Jsonb
@@ -4753,18 +4753,12 @@ class Services:
                     if original_format in {"JPEG", "PNG", "WEBP"}:
                         opened.verify()
                     elif original_format in {"MPO", "GIF", "AVIF", "TIFF", "BMP", "JPEG2000"}:
-                        still = ImageOps.exif_transpose(opened)
-                        converted = BytesIO()
-                        still.convert("RGBA" if still.has_transparency_data else "RGB").save(converted, "PNG")
-                        body = converted.getvalue()
-                        width, height = still.size
+                        body, (width, height) = core.musicbrainz_still_png(opened)
                         core.debug_log(f"comp.preview.convert {entity}={identity} format={original_format} output=PNG")
-                        if len(body) > 25 * 1024 * 1024:
-                            continue
                     else:
                         core.debug_log(f"comp.preview.miss {entity}={identity} format={original_format}")
                         continue
-            except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+            except (OSError, ValueError, SyntaxError, Image.DecompressionBombError, core.SplinedError) as exc:
                 core.debug_log(f"comp.preview.miss {entity}={identity} reason={type(exc).__name__}")
                 continue
             return {
