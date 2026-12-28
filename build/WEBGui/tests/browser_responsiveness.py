@@ -410,8 +410,8 @@ def exercise(browser):
     }""")
     assert page.evaluate("localRequests.length") == 2
 
-    # An existing individual front is never a bulk discovery destination.
-    # Check the actual local scan and job payloads in both report modes.
+    # Manual review includes unfinished individual fronts on All Tracks.
+    # Needs art remains restricted to unsaved or reset folder covers.
     page.evaluate("""async () => {
       const check=(ok, msg)=>{if(!ok)throw Error(msg)};
       const items=["Johnny Angel","The Loco-Motion","Hey Baby","The Wanderer","Missing","Saved"].map((title,i)=>({
@@ -445,7 +445,7 @@ def exercise(browser):
           if(artist)await launchArtistComp(); else await launchFallback();
           check(sent.splice(0).map(keys=>keys.join()).join("|")==="track2,track3|track2,track3","Discovery scope");
           state.compFilter="allTracks";
-          check(compBulkLaunchTargets(items).map(t=>t.key).join()==="track2,track3,track4","Missing art scope");
+          check(compBulkLaunchTargets(items).map(t=>t.key).join()==="track1,track2,track3,track4","Manual review scope");
           check(compSaveTargets(compReportGroups()).targets.map(t=>t.track_key).join()==="track0,track1","Save scope");
         }
       } finally {
@@ -453,6 +453,85 @@ def exercise(browser):
         state.editorMode="fallback";state.artist=null;state.compReportVisible=false;state.compGroups=[];
         state.fallbackTracks=allRows;
         renderCompWorkspace();
+      }
+    }""")
+
+    # RC.219 comparison. The old shared picture differs from cover.png.
+    # Click the real controls in both scopes, including a narrowed search.
+    page.evaluate("""async () => {
+      const check=(ok,msg)=>{if(!ok)throw Error(msg)};
+      const tracks=Array.from({length:100},(_,i)=>({
+        key:"t"+i, title:"Title "+i, file:i+".mp3", artist:"Artist "+i, side:1200,
+        width:i<69?1024:1200, height:i<69?1024:1200, artwork_present:true,
+        status:i<69?"blue":"green", completed:i>=69, album_cover_match:false,
+        save_existing_sha256:i<69?"a".repeat(64):""
+      }));
+      const sent=[], review=reviewJob, priorAlbum=state.album;
+      reviewJob=async()=>{};
+      window.fetch=async(url,opts)=>{
+        if(!opts?.body)return savedFetch(url,opts);
+        const data=JSON.parse(opts.body);
+        if(url==="/api/comp/local-matches") {
+          sent.push(["local",data.tracks.map(t=>t.track_key)]);
+          return Response.json([]);
+        }
+        if(url==="/api/jobs"||url==="/api/jobs/comp-batch") {
+          sent.push(["review",(data.payload||data.groups[0]).track_keys]);
+          return Response.json({id:"test"});
+        }
+        throw Error("Unexpected action "+url);
+      };
+      try {
+        for(const artist of [false,true]){
+          state.fallbackTracks=tracks;
+          state.compReportVisible=artist;
+          state.album=artist?null:{id:"comp",name:"Charts",tracks:100};
+          state.artist=artist?{id:"artist",name:"Artist",albums:[]}:null;
+          state.compGroups=artist?[{id:"comp",name:"Charts",tracks}]:[];
+          state.editorMode=state.libraryMode=artist?"artist":"fallback";
+          state.compFilter="allTracks";
+          renderCompWorkspace();displayProfiles.sync();
+          check(!sent.length,"Opening a report must not launch work");
+          check(!$("reportLocal").hidden&&!$("reportLaunch").hidden,"Both manual controls");
+          check($("reportSave").hidden&&$("needsArt").disabled,"Hold shared artwork outside Save and Needs art");
+          check(compRowLabel(tracks[0])==="Shared artwork · Review","Shared front label");
+          await $("reportLocal").onclick();
+          check(sent.length===1&&sent[0][0]==="local"&&sent[0][1].length===69&&
+            sent[0][1].every(key=>Number(key.slice(1))<69),"Local targets exclude verified tracks");
+          sent.length=0;
+          $("trackSearch").value="Title 67";searchCompRows();
+          await $("reportLaunch").onclick();
+          check(JSON.stringify(sent)===JSON.stringify([["local",["t67"]],["review",["t67"]]]),"Launch scope");
+          sent.length=0;
+          $("trackSearch").value="Title 99";searchCompRows();
+          check($("reportLocal").hidden&&$("reportLaunch").hidden,"No broadening a verified-only search");
+          $("trackSearch").value="";searchCompRows();
+        }
+        const copies=tracks.slice(0,2).map(t=>({...t,artist:"Solo"}));
+        check(compSaveTargets([{tracks:copies}]).targets.length===2,"Same-artist artwork remains eligible");
+        check(compSaveTargets(copies.map((t,i)=>({tracks:[{...t,artist:String(i)}]}))).targets.length===2,"Album scope");
+        for(const side of [1200,1024]) {
+          const preferred=tracks.slice(0,2).map(t=>({...t,width:side,height:side,side}));
+          check(compSaveTargets([{tracks:preferred}]).targets.length===2,"Verify existing preferred artwork");
+          check(preferred.every(t=>compRowLabel(t)==="Ready to save"&&!compLocalTarget(t)&&!compReviewTarget(t)),
+            "Preferred-size fronts never enter bulk discovery");
+        }
+        // Matching size alone never puts an image into Cover Match.
+        // A previously saved matching image stays there after a size change.
+        const saved={...tracks[80],cover_match_sha256:"d".repeat(64)};
+        const oldSize={...saved,key:"old",status:"purple",width:1024,height:1024,album_cover_match:true};
+        const untouched={...oldSize,key:"pending",status:"blue",completed:false,cover_match_sha256:""};
+        check(!compCoverMatch(tracks[81])&&!compCoverMatch(untouched)&&compPendingCover(untouched),"Unsaved vs saved");
+        for(const track of [saved,oldSize]) {
+          check(compCoverMatch(track)&&!compPendingCover(track)&&!compReviewTarget(track),"Saved cover recovery");
+          applyCompTrackStatus(track,{status:"blue",completed:false,cover_match_sha256:"",album_cover_match:true,
+            reapply_matching:true,save_existing_sha256:""});
+          check(!compCoverMatch(track)&&compPendingCover(track)&&compLocalTarget(track),"Reset moves to Needs art");
+        }
+      } finally {
+        window.fetch=savedFetch;reviewJob=review;state.album=priorAlbum;
+        state.editorMode=state.libraryMode="fallback";state.artist=null;state.compReportVisible=false;state.compGroups=[];
+        state.fallbackTracks=allRows;renderCompWorkspace();displayProfiles.sync();
       }
     }""")
 

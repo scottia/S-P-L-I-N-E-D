@@ -739,6 +739,7 @@ class Catalog:
     thumbnail_download_slots: BoundedSemaphore = field(
         default_factory=lambda: BoundedSemaphore(3), repr=False
     )
+    comp_front_digests: OrderedDict = field(default_factory=OrderedDict, init=False, repr=False)
     image_key: bytes = field(default_factory=lambda: secrets.token_bytes(32),repr=False)
 
     def _remember_classification(self, kind, identity, evidence, album_key=None):
@@ -5144,6 +5145,7 @@ class Catalog:
             completed_track = str(track_path).casefold() in completed
             groups[key]["tracks"].append({
                 "key": row["track_key"], "file": track_path.name, "title": row["title"],
+                "artist": row["artist_name"],
                 "completed": completed_track,
                 "status": "checking" if completed_track else "blue",
                 "thumbnail": None,
@@ -5175,7 +5177,7 @@ class Catalog:
                 continue
 
     def comp_cover_digests(self, folder: Path, *, fresh=False) -> set[str]:
-        """Saved Cover Match and reset always require the exact physical bytes."""
+        """Return the current folder cover fingerprints for reset revalidation."""
         digests = set()
         digest = _comp_cover_digest if fresh else _cached_comp_cover_digest
         for path, stamp in self._comp_cover_entries(folder, fresh=fresh):
@@ -5201,6 +5203,64 @@ class Catalog:
             except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
                 continue
         return False
+
+    def _remember_comp_front(self, path, stamp, digest):
+        # Status probes have already read the front. Retain only the digest
+        # so partial Artist reports can check siblings without re-reading tags.
+        with self.lock:
+            self.comp_front_digests[path] = (stamp, digest)
+            self.comp_front_digests.move_to_end(path)
+            if len(self.comp_front_digests) > 4096:
+                self.comp_front_digests.popitem(last=False)
+
+    @staticmethod
+    def _comp_front_stamp(stat):
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+    def shared_comp_fronts(self, album_id, folder, wanted):
+        """Identify the same embedded picture across different credits in one COMP.
+
+        A subset, search or Artist report may include only one of the copies.
+        Check the indexed album once before writing, without changing the
+        folder-cover classification or a previously verified track.
+        """
+        if not wanted or not inside(folder, self.music):
+            return set()
+        with closing(self.connect()) as db:
+            rows = db.execute(
+                "SELECT track_key, path, artist_name FROM tracks WHERE album_key=?", (album_id,)
+            ).fetchall()
+        first_credit, shared = {}, set()
+        directory = self.navidrome_directory
+        for row in rows:
+            path = Path(row["path"])
+            if directory and not directory.contains_track(album_id, row["track_key"], str(path)):
+                continue
+            credit = " ".join((row["artist_name"] or "").casefold().split())
+            if not credit or (path.parent != folder and not inside(path, folder)):
+                continue
+            # Most tracks are direct children of the validated album root.
+            # One stat is enough to reject symlinks and check the cache.
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue
+            if not S_ISREG(info.st_mode):
+                continue
+            stamp = self._comp_front_stamp(info)
+            with self.lock:
+                cached = self.comp_front_digests.get(path)
+            if cached and cached[0] == stamp:
+                digest = cached[1]
+            else:
+                body = embedded_track_artwork_bytes(path, strict=True)
+                digest = sha256(body).hexdigest() if body else ""
+                self._remember_comp_front(path, stamp, digest)
+            if digest in wanted and first_credit.setdefault(digest, credit) != credit:
+                shared.add(digest)
+                if shared == wanted:
+                    break
+        return shared
 
     def comp_track_status(
         self, album_id: str, track_key: str, *, expected_artwork_sha256: str = "",
@@ -5228,8 +5288,10 @@ class Catalog:
                 "WHERE track_path=?", (str(path),),
             ).fetchone()
 
+        stamp = self._comp_front_stamp(path.stat())
         artwork = embedded_track_artwork_bytes(path, strict=True)
         digest = hashlib.sha256(artwork).hexdigest() if artwork else ""
+        self._remember_comp_front(path, stamp, digest)
         width = height = 0
         if artwork:
             try:
@@ -5249,7 +5311,7 @@ class Catalog:
                     "artwork_present": bool(width and height), "width": width, "height": height,
                     "thumbnail": _comp_row_thumbnail(artwork) if width and height else None,
                     "cover_match_sha256": "", "reapply_matching": reset,
-                    "album_cover_match": album_front,
+                    "album_cover_match": album_front, "front_sha256": digest,
                     "save_existing_sha256": digest if width and height and not reset and not album_front else "",
                     "side": side}
 
@@ -5263,12 +5325,14 @@ class Catalog:
                 "artwork_sha256": expected_artwork_sha256 or recorded["artwork_sha256"],
                 "status": states[condition], "width": width, "height": height, "side": self.comp_thumbnail_side,
             }, album_id)
-        album_front = bool(width and height and not (preferred and matches)
-                           and self.comp_album_front(folder, artwork, digest))
+        # Cover Match requires the actual saved bytes and a matching folder
+        # image. A change to the preferred size cannot change picture identity.
+        album_front = bool(width and height and self.comp_album_front(folder, artwork, digest))
         repairable = bool(matches and width and height and not preferred and not album_front)
         return {"status": states[condition], "completed": True,
-                "cover_match_sha256": digest if preferred and matches and digest in self.comp_cover_digests(folder) else "",
-                "reapply_matching": False, "album_cover_match": album_front,
+                "cover_match_sha256": digest if matches and album_front else "",
+                "reapply_matching": False, "album_cover_match": album_front and not (preferred and matches),
+                "front_sha256": digest,
                 "repairable": repairable,
                 "width": width, "height": height, "side": side,
                 "artwork_present": bool(width and height), "save_existing_sha256": digest if repairable else "",
@@ -5325,8 +5389,11 @@ class Catalog:
         if current["status"] != repair_rule["from"] or not current["repairable"]:
             raise ValueError("Only readable purple COMP thumbnails can be repaired")
         with closing(self.connect()) as db:
-            row = db.execute("SELECT path FROM tracks WHERE album_key=? AND track_key=?",
-                             (album_id, track_key)).fetchone()
+            row = db.execute(
+                "SELECT tracks.path, albums.path AS album_path FROM tracks "
+                "JOIN albums ON albums.album_key=tracks.album_key "
+                "WHERE tracks.album_key=? AND tracks.track_key=?", (album_id, track_key),
+            ).fetchone()
         if row is None:
             raise KeyError("COMP track not found")
         path = Path(row["path"])
@@ -5335,6 +5402,8 @@ class Catalog:
         artwork = embedded_track_artwork_bytes(path)
         if not artwork:
             raise ValueError("The completed COMP track has no readable embedded art")
+        if self.shared_comp_fronts(album_id, Path(row["album_path"]), {sha256(artwork).hexdigest()}):
+            raise ValueError("Shared COMP artwork needs review before resizing")
         with Image.open(BytesIO(artwork)) as opened:
             body, image_format = self.prepare_comp_resize(opened, self.comp_thumbnail_side)
         self.backup_comp_artwork(path, artwork)

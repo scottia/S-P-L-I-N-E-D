@@ -7,7 +7,7 @@ import concurrent.futures
 import logging
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from functools import partial, wraps
+from functools import cache, partial, wraps
 from io import BytesIO
 from itertools import islice
 from pathlib import Path
@@ -3493,6 +3493,18 @@ class Services:
         for album, targets, indexed in selected:
             # Re-scan once per Save, independent of the report's folder cache.
             covers = tuple(self.catalog._comp_cover_entries(Path(album["path"]), fresh=True))
+
+            # Only a resize needs to inspect siblings. A report containing
+            # preferred-size fronts can verify them without a second scan.
+            @cache
+            def shared_fronts():
+                try:
+                    return self.catalog.shared_comp_fronts(
+                        album["album_key"], Path(album["path"]), {item["sha256"] for item in targets}
+                    )
+                except (OSError, ValueError):
+                    return None
+
             resized_album = False
             for target in targets:
                 key = target["track_key"]
@@ -3503,6 +3515,7 @@ class Services:
                             album, record, target["sha256"], partial(verified_identity, lookup=lookup),
                             skip_identity=skip_identity, accept_existing=accept_existing and not retry,
                             allow_resize=not retry, repair=target.get("repair") is True, covers=covers,
+                            shared_fronts=shared_fronts,
                         )
                     except scan.QueuedArtworkVerificationError:
                         reason, source, resized = "Resized artwork failed readback verification", "", {}
@@ -3514,6 +3527,8 @@ class Services:
                 cover_match = source == "album-cover"
                 result = {"album_id": album["album_key"], "track_key": key, "saved": not reason, "reason": reason,
                           "cover_match_sha256": "", "album_cover_match": cover_match, **resized}
+                if source == "shared-front":
+                    result["shared_front_sha256"] = target["sha256"]
                 if source == "unverified" and lookup.failure:
                     result["musicbrainz_retry"] = lookup.retry_info()
                 if source == "operator":
@@ -3546,18 +3561,22 @@ class Services:
         self.runtime.require_write()
         selected = self._comp_artwork_selection(artist_id, tracks)
         directory = self.catalog.navidrome_directory
-        side = self.catalog.comp_thumbnail_side
         thumbnails = {}
         stamps = {}
+        cover_sets = {}
         stale = "The tracks or album cover changed. Reopen the COMP report and check Cover Match again."
         # Do the slow media reads before taking database locks. Check the bytes
         # again even if the browser just displayed a green thumbnail.
         for album, targets, indexed in selected:
             folder = Path(album["path"])
-            covers = self.catalog.comp_cover_digests(folder, fresh=True)
+            entries = tuple(self.catalog._comp_cover_entries(folder, fresh=True))
+            cover_sets[folder] = self.catalog.comp_cover_digests(folder, fresh=True)
+            if not entries or not cover_sets[folder]:
+                raise ValueError(stale)
+            checked = set()
             for target in targets:
                 key, digest = target["track_key"], target["sha256"]
-                if key not in indexed or digest not in covers:
+                if key not in indexed:
                     raise ValueError(stale)
                 path = Path(indexed[key]["path"])
                 if (not inside(path, folder) or path in stamps or not path.is_file()
@@ -3567,11 +3586,14 @@ class Services:
                 body = embedded_track_artwork_bytes(path, strict=True)
                 if not body or hashlib.sha256(body).hexdigest() != digest:
                     raise ValueError(stale)
-                if digest not in thumbnails:
+                if digest not in checked:
+                    # The track can contain a resized or re-encoded copy.
+                    # Bind the request to its own bytes, then compare images.
                     with Image.open(BytesIO(body)) as image:
-                        if image.size != (side, side):
-                            raise ValueError(stale)
                         image.verify()
+                    if not self.catalog.comp_album_front(folder, body, digest, entries=entries):
+                        raise ValueError(stale)
+                    checked.add(digest)
                     thumbnails[digest] = _comp_row_thumbnail(body)
         for path, before in stamps.items():
             after = path.stat()
@@ -3587,7 +3609,7 @@ class Services:
                 ).fetchone():
                     raise ValueError("Finish queued work for this album before resetting cover matches")
                 covers = self.catalog.comp_cover_digests(Path(album["path"]), fresh=True)
-                if any(t["sha256"] not in covers for t in targets):
+                if covers != cover_sets[Path(album["path"])]:
                     raise ValueError(stale)
                 # Bind each digest to its own indexed key and path. A single
                 # stale/non-green ledger entry rolls the entire selection back.
@@ -3617,7 +3639,7 @@ class Services:
         return {"reopened": len(tracks), "thumbnails": thumbnails}
 
     def _save_existing_comp_track(self, album, record, expected_sha256, verified_identity, *,
-                                  skip_identity, accept_existing, allow_resize, repair, covers):
+                                  skip_identity, accept_existing, allow_resize, repair, covers, shared_fronts):
         if record is None:
             return "Track is no longer indexed", "", {}
         path, folder = Path(record["path"]), Path(album["path"])
@@ -3637,6 +3659,11 @@ class Services:
             if image.size != (side, side):
                 if not allow_resize:
                     return "Use Save COMP to resize the embedded artwork", "", {}
+                shared = shared_fronts()
+                if shared is None:
+                    return "Unable to check this album for shared artwork. Recheck the report.", "unchecked", {}
+                if expected_sha256 in shared:
+                    return "Shared artwork across artists. Use Local Matches or Launch Review.", "shared-front", {}
                 self.runtime.require_write()
                 body, image_format = self.catalog.prepare_comp_resize(image, side)
                 if self.catalog.comp_album_front(folder, body, hashlib.sha256(body).hexdigest(), entries=covers):
@@ -3753,8 +3780,8 @@ class Services:
             "bytes": len(body),
             "image": self.catalog.image(verified_body),
             "artwork_sha256": artwork_sha256,
-            "cover_match_sha256": artwork_sha256 if completed and artwork_sha256 in self.catalog.comp_cover_digests(
-                Path(row["path"])) else "",
+            "cover_match_sha256": artwork_sha256 if completed and self.catalog.comp_album_front(
+                Path(row["path"]), verified_body, artwork_sha256) else "",
             "upscaled": bool(rendered.get("upscaled")),
             "outcome": outcome,
         }

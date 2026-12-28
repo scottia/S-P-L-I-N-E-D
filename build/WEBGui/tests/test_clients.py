@@ -1098,6 +1098,82 @@ class Postgres(unittest.TestCase):
         self.assertFalse(save(items[1:2])[0]["saved"])
         self.assertEqual(paths[1].read_bytes(), originals[1])
 
+    def test_shared_comp_front_cannot_be_saved_from_a_partial_report(self):
+        from webgui.services import compilation, embedded_track_artwork_bytes
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store, rows = connected_categories(self, root)
+        disposable_postgres(self, store)
+        folder = root / "music/Collections/Charts"
+        original = folder / "track.mp3"
+        sibling = folder / "another.mp3"
+        sibling.write_bytes(original.read_bytes())
+        rows.append(dict(rows[1], id="other-credit", artist="Guest", artistId="Guest",
+                         participants={"artist": [{"id": "Guest"}], "albumartist": [{"id": "Owner"}]},
+                         path=sibling.relative_to(root / "music").as_posix()))
+        Image.new("RGB", (1254, 1254), "gold").save(folder / "cover.png")
+
+        def put(path, color):
+            picture = BytesIO()
+            Image.new("RGB", (1024, 1024), color).save(picture, "JPEG")
+            tags = ID3(path)
+            tags.setall("APIC", [APIC(mime="image/jpeg", type=3, data=picture.getvalue())])
+            tags.save(path)
+            return hashlib.sha256(picture.getvalue()).hexdigest()
+
+        digest = put(original, "navy")
+        self.assertEqual(digest, put(sibling, "navy"))
+        before = [p.read_bytes() for p in (original, sibling)]
+        client = self.enterContext(TestClient(create_app(store, token=TOKEN, start_worker=False)))
+        enroll(client)
+        client.headers["X-Splined"] = "review"
+        self.assertEqual(client.post("/refresh").json(), {"tracks": 5})
+        service = client.app.state.context.require()
+        service.runtime.cfg["mode"] = "write"
+        service.runtime.cfg["output"]["skip_save_comp_identity_verification"] = True
+        service.runtime.cfg["output"]["embedded_thumbnail_size"] = 1200
+        service.reload_settings()
+        group = client.get("/api/artist/comp-report?id=A").json()[0]
+        self.assertEqual([row["key"] for row in group["tracks"]], [rows[1]["id"]])
+        target = dict(album_id=group["id"], track_key=rows[1]["id"], sha256=digest)
+        other = dict(target, track_key="other-credit")
+        catalog = service.catalog
+        with patch.object(compilation, "replace_embedded_artwork", side_effect=AssertionError("write")), \
+             patch.object(catalog, "prepare_comp_resize", side_effect=AssertionError("resize")):
+            # A direct request, a single artist and the whole album must
+            # all respect a repeated older cover even without a warm cache.
+            for artist, selection in [("A", [target]), ("", [other]), ("", [target, other])]:
+                results = service.save_existing_comp_artwork(artist, selection, accept_existing=True)
+                self.assertEqual(len(results), len(selection))
+                for result in results:
+                    self.assertEqual(result["shared_front_sha256"], digest)
+                    self.assertFalse(result["saved"] or result["album_cover_match"])
+            self.assertEqual(before, [p.read_bytes() for p in (original, sibling)])
+            self.assertFalse(catalog.comp_track_status(group["id"], target["track_key"])["completed"])
+        # Once the sibling changes, invalidate its old digest and allow
+        # the now individual image to follow the configured resize path.
+        put(sibling, "red")
+        self.assertEqual(catalog.comp_thumbnail_side, 1200)
+        result = service.save_existing_comp_artwork("A", [target], accept_existing=True)[0]
+        self.assertTrue(result["saved"] and result["resized"])
+        front = embedded_track_artwork_bytes(original)
+        with Image.open(BytesIO(front)) as saved:
+            self.assertEqual(saved.size, (1200, 1200))
+        # The same individual image on another artist at the preferred
+        # size needs only verification. No resize, tag write or extra scan.
+        tags = ID3(sibling)
+        tags.setall("APIC", ID3(original).getall("APIC"))
+        tags.save(sibling)
+        before = sibling.read_bytes()
+        other["sha256"] = hashlib.sha256(front).hexdigest()
+        with patch.object(compilation, "replace_embedded_artwork", side_effect=AssertionError("write")), \
+             patch.object(catalog, "prepare_comp_resize", side_effect=AssertionError("resize")), \
+             patch.object(catalog, "shared_comp_fronts", side_effect=AssertionError("extra scan")):
+            result = service.save_existing_comp_artwork("", [other], accept_existing=True)[0]
+        self.assertTrue(result["saved"])
+        self.assertFalse(result.get("resized"))
+        self.assertEqual(catalog.comp_track_status(group["id"], other["track_key"])["status"], "green")
+        self.assertEqual(sibling.read_bytes(), before)
+
     def test_comp_placeholder_precedes_saved_size_and_rejects_stale_save(self):
         from webgui.services import compilation
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -1168,8 +1244,17 @@ class Postgres(unittest.TestCase):
         service.reload_settings()
         item = status()
         self.assertTrue(item["album_cover_match"])
+        self.assertEqual(item["cover_match_sha256"], target["sha256"])
         self.assertFalse(item["repairable"] or item["save_existing_sha256"])
         self.assertFalse(service.save_existing_comp_artwork("", [dict(target, repair=True)])[0]["saved"])
+        # A different resolution of the same picture is still the album
+        # cover. The saved embedded digest must remain identical on reset.
+        front.resize((1500, 1500)).save(cover)
+        self.assertEqual(status()["cover_match_sha256"], target["sha256"])
+        self.assertEqual(service.reset_cover_matches("", [target])["reopened"], 1)
+        item = status()
+        self.assertTrue(item["reapply_matching"] and item["album_cover_match"])
+        self.assertFalse(item["cover_match_sha256"] or item["save_existing_sha256"])
         self.assertEqual(path.read_bytes(), before)
 
     def test_comp_cover_match_reopens_only_verified_identical_covers(self):

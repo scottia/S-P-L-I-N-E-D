@@ -1164,12 +1164,19 @@ async function enqueueComp(albumId, keys, artistId = "", signal = null) {
   }
   await reviewJob(result.id, true);
 }
+function compReviewTarget(track) {
+  // Preferred-size individual fronts only need verification. The album
+  // placeholder and Cover Match recovery follow their separate rules.
+  return state.compFilter !== "coverMatch" && !track.checking && !track.checkStopped && !track.checkError &&
+    !compAtPreferredSize(track) && !compCoverMatch(track) &&
+    ["blue", "purple"].includes(track.status) && (state.compFilter !== "needsArt" || compPendingCover(track));
+}
+function compLocalTarget(track) {
+  // Previously saved destinations still require individual confirmation.
+  return compReviewTarget(track) && !track.completed;
+}
 function compBulkLaunchTargets(tracks) {
-  // Only a positive cover match can enter Needs art. Truly empty fronts
-  // remain discoverable from All tracks. Never search a save/resize target.
-  return tracks.filter(track => compPendingCover(track) ||
-    (state.compFilter !== "needsArt" && !track.checking && !track.checkStopped && !track.checkError &&
-      ["blue", "purple"].includes(track.status) && track.artwork_present === false && !track.save_existing_sha256));
+  return tracks.filter(compReviewTarget);
 }
 function fallbackCompLaunchTargets(trackKey = "") {
   if (trackKey) {
@@ -1659,9 +1666,8 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
 async function reviewLocalMatches(targets, signal, localOnly = false) {
   const scope = visibleCompPreferenceScope();
   const artist_id = state.compReportVisible ? state.artist.id : "";
-  // Local Matches only fills missing artwork. Launch Review and explicit
-  // Cover Match reapplication keep their own deliberate review scopes.
-  const wanted = new Set(localOnly ? compBulkLaunchTargets(targets).filter(t => !t.completed) : targets);
+  // Launch Review and explicit Cover Match recovery supply their own scope.
+  const wanted = new Set(localOnly ? targets.filter(compLocalTarget) : targets);
   if (localOnly && !wanted.size) {
     setStatus("No unfinished tracks in this view");
     return true;
@@ -5297,7 +5303,7 @@ async function repairFallback() {
   const albumId = state.album.id;
   let repaired = 0, failed = 0;
   const failures = [];
-  for (const track of state.fallbackTracks.filter(item => item.completed)) {
+  for (const track of state.fallbackTracks.filter(item => item.completed && !item.sharedFront)) {
     if (state.editorMode !== "fallback" || state.album?.id !== albumId) break;
     try {
       const status = await api('/api/fallback/track-status?id=' + encodeURIComponent(albumId) + '&key=' + encodeURIComponent(track.key));
