@@ -3930,19 +3930,45 @@ class Services:
             "verified": True,
         }
 
-    def search_album(self, album_id, release_id=None):
+    def search_album(self, album_id, release_id=None, *, interactive_lookup=None):
         row = self.album_row(album_id)
         mbid = release_id or str(row["musicbrainz_albumid"] or "")
         if not mbid.strip() and not self.catalog.is_fallback_album(row):
             mbid = self.catalog.album_release_id(row, self.album_files(row))
-        if not core.valid_mbid(mbid):
+        mbid = core.valid_mbid(mbid)
+        if not mbid:
             raise ValueError(
                 "Choose a MusicBrainz release before searching album artwork"
             )
         http = core.Http()
         r = self.runtime
         sources = core.resolve_sources(r.cfg, None, None, [])
-        release = core.lookup_release(http, r.config_file, r.cfg, mbid)
+        retry = None
+        try:
+            release = core.lookup_release(http, r.config_file, r.cfg, mbid)
+        except core.MusicBrainzUnavailable as exc:
+            # The Artist Albums worker may have read the ID before a refresh.
+            # Never substitute a different edition's artist or title.
+            if core.ui_cancelled():
+                raise core.InteractionCancelled() from exc
+            if (interactive_lookup is None or isinstance(exc, core.MusicBrainzRefreshUnavailable)
+                    or (release_id and mbid != core.valid_mbid(row["musicbrainz_albumid"]))
+                    or self.catalog.is_fallback_album(row)):
+                raise
+            retry = interactive_lookup.retry_info()
+            artist = str(row["artist_name"] or "").strip()
+            title = str(row["album_name"] or "").strip()
+            if not retry or not artist or not title:
+                raise
+            release = core.Release(mbid=mbid, title=title, artist_credit=artist,
+                                   release_group_id=None, release_group_title=None)
+            # Without a release group both archive providers request the same
+            # exact release. Keep the configured exact-release source once.
+            if "coverartarchive" in sources:
+                sources = [source for source in sources if source != "musicbrainz"]
+            core.debug_log("album.search.indexed reason=musicbrainz-unavailable")
+            core.emit_ui("activity", category="authority", state="done", source="musicbrainz",
+                         message="Searching artwork sources with indexed album details")
         refs, warnings = core.discover_all(http, r.config_file, r.cfg, release, sources)
         with _temporary_workspace(r, "web-candidates") as cache:
             found, download_warnings = core.download_candidates(
@@ -3982,10 +4008,11 @@ class Services:
                         "strict_reason": candidate.strict_reason,
                     }
                 )
-        return {
-            "candidates": candidates,
-            "warnings": [core._redact_log_message(str(item)) for item in warnings],
-        }
+        messages = [core._redact_log_message(str(item)) for item in warnings]
+        if retry:
+            messages.insert(0, f"{retry['message']} · Using indexed album details")
+        return {"candidates": candidates, "warnings": messages,
+                **({"musicbrainz_retry": retry} if retry else {})}
 
     def _album_choice_token(self, session, row, release_id):
         # Only a result returned by Apply IDs for this session and local Album
@@ -4715,7 +4742,8 @@ class Services:
             })
             try:
                 with provider_requests.musicbrainz_lookup(payload.get("musicbrainz_retry")) as lookup:
-                    result = self.search_album(row["album_key"], release_id=release_id)
+                    result = self.search_album(row["album_key"], release_id=release_id,
+                                               interactive_lookup=lookup if payload.get("artist_id") else None)
             except core.MusicBrainzUnavailable as exc:
                 if not payload.get("artist_id"):
                     raise
@@ -4731,25 +4759,28 @@ class Services:
                 })
                 continue
             candidates = result["candidates"]
-            if not candidates:
-                adapter.progress({"completed": position, "total": total, "message": row["album_name"]})
-                continue
-            items = [dict(item, index=n) for n, item in enumerate(candidates, 1)]
-            adapter.emit("candidates", {"items": items})
-            answer = adapter.read(
-                "Choose album artwork",
-                {
-                    "kind": "normal-picker",
-                    "album": row["album_name"],
-                    "artist": row["artist_name"],
-                    "options": items,
-                },
-            )
+            retry = result.get("musicbrainz_retry")
+            answer = "k"
+            if candidates:
+                items = [dict(item, index=n) for n, item in enumerate(candidates, 1)]
+                adapter.emit("candidates", {"items": items})
+                answer = adapter.read(
+                    "Choose album artwork · Using indexed album details" if retry else "Choose album artwork",
+                    {
+                        "kind": "normal-picker",
+                        "album": row["album_name"],
+                        "artist": row["artist_name"],
+                        "options": items,
+                    },
+                )
             if answer == "b":
                 self.bypass(row["album_key"], True)
                 adapter.progress({"completed": position, "total": total, "message": row["album_name"]})
                 continue
             if answer in {"k", "__batch_return__"}:
+                if retry:
+                    deferred_albums.append(row["album_key"])
+                    retry_info = retry
                 adapter.progress({"completed": position, "total": total, "message": row["album_name"]})
                 continue
             if answer == "__cancel__":

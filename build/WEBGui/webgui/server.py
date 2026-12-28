@@ -343,7 +343,7 @@ def create_app(storage=None, *, token=None, start_worker=True):
         try:
             with use_adapter(activity), provider_requests.musicbrainz_lookup(payload.get("musicbrainz_retry")) as lookup:
                 try:
-                    yield
+                    yield lookup
                 except (core.MusicBrainzUnavailable, ValueError):
                     request.state.musicbrainz_retry = lookup.retry_info()
                     raise
@@ -1527,8 +1527,10 @@ def create_app(storage=None, *, token=None, start_worker=True):
     def search_album(request: Request, payload: dict):
         services = context.require()
         album_id = str(payload.get("id", ""))
-        with observe_album_search(request, payload):
-            result = services.search_album(album_id, payload.get("release_id"))
+        release_id = payload.get("release_id")
+        with observe_album_search(request, payload) as lookup:
+            # A manual edition choice needs its own release metadata.
+            result = services.search_album(album_id, release_id, interactive_lookup=None if release_id else lookup)
         services.audit(
             "artwork-provider-outcome",
             "Album search",

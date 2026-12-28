@@ -2371,10 +2371,11 @@ def musicbrainz_request(http, url, *, params, headers, options):
             f"musicbrainz.request endpoint={entity} attempt={attempt}/{limit} "
             f"reason={reason} retry_seconds={wait:g} cooldown_seconds={cooldown:g}"
         )
-        if wait:
+        if wait or (attempt < limit and not cooldown and url.startswith(f"{MB_BASE}/release/")):
+            delay = f" in {wait:g}s" if wait else ""
             emit_ui(
                 "activity", category="authority", state="retry", source="musicbrainz",
-                message=f"MusicBrainz retry {attempt + 1}/{limit} in {wait:g}s",
+                message=f"MusicBrainz retry {attempt + 1}/{limit}{delay}",
             )
 
     return provider_requests.musicbrainz.get(

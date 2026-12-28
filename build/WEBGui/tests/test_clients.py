@@ -336,6 +336,99 @@ class Postgres(unittest.TestCase):
                 self.assertEqual(result.json(), [])
                 self.assertEqual(http.get.call_count, 3)
 
+    def test_album_launch_survives_release_timeout_and_retries_the_same_record(self):
+        import requests
+        from webgui import provider_requests as providers
+        from webgui.services import core
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root / "v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        release = "dddddddd-dddd-4ddd-addd-dddddddddddd"
+        rows = navidrome_api(self, store)
+        rows[0].update(mbzAlbumId=release)
+        app = create_app(store, token=TOKEN, start_worker=False)
+        client = self.enterContext(TestClient(app))
+        enroll(client)
+        service = app.state.context.require()
+        app.state.context.navidrome_imports.refresh(manual=True)
+        service.runtime.cfg["sources"]["cover_sources"] = ["itunes", "musicbrainz", "coverartarchive"]
+        options = {"retry_max": 2, "min_delay": 1.07, "recording_timeout": 3.25}
+        (service.runtime.credentials / "musicbrainz.json").write_text(json.dumps({"options": options}))
+        payload = {"id": "nd:house:1:Record"}
+        row = service.album_row(payload["id"])
+        audio = music / "Record/track.mp3"
+        before = audio.read_bytes()
+        image = BytesIO()
+        Image.new("RGB", (1800, 1800), "navy").save(image, format="JPEG")
+        attempts, archives = [], []
+        group = "cccccccc-cccc-4ccc-accc-cccccccccccc"
+
+        def get(url, **kwargs):
+            if url == f"{core.MB_BASE}/release/{release}":
+                attempts.append(kwargs["timeout"])
+                if len(attempts) <= options["retry_max"]:
+                    raise requests.ReadTimeout("private transport detail")
+                return Mock(status_code=200, headers={}, json=lambda: {
+                    "artist-credit": [{"name": "Official artist"}], "title": "Official title",
+                    "release-group": {"id": group}})
+            if url.startswith("https://coverartarchive.org/"):
+                archives.append(url)
+                return Mock(status_code=200, json=lambda: {
+                    "images": [{"id": 1, "image": "https://fixture.invalid/cover.jpg",
+                                "front": True, "approved": True, "types": ["Front"]}]})
+            if url == "https://fixture.invalid/cover.jpg":
+                response = requests.Response()
+                response.status_code = 200
+                response._content = image.getvalue()
+                response._content_consumed = True
+                return response
+            raise AssertionError(url)
+
+        self.enterContext(patch.object(providers, "musicbrainz", providers.MusicBrainzRequests()))
+        self.enterContext(patch.object(core.Http, "get", side_effect=get))
+        itunes = self.enterContext(patch.object(core, "discover_itunes", return_value=[]))
+        response = client.post("/api/search/album", json=payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(attempts, [3.25, 3.25])
+        self.assertEqual(archives, [f"https://coverartarchive.org/release/{release}/"])
+        self.assertEqual(len(data["candidates"]), 1, data["warnings"])
+        self.assertIn("ReadTimeout", data["musicbrainz_retry"]["message"])
+        self.assertNotIn("private transport detail", response.text)
+        self.assertIn("indexed", data["warnings"][0])
+        local = itunes.call_args.args[-1]
+        self.assertEqual((local.artist_credit, local.title, local.mbid),
+                         (row["artist_name"], row["album_name"], release))
+        self.assertIsNone(local.release_group_id)
+        result = client.post("/api/search/album", json={**payload, "musicbrainz_retry": True})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertNotIn("musicbrainz_retry", result.json())
+        self.assertEqual(attempts, [3.25] * 3)
+        self.assertIn(f"https://coverartarchive.org/release-group/{group}/", archives)
+        self.assertEqual(itunes.call_args.args[-1].title, "Official title")
+
+        # The Artist Albums picker can offer the same indexed artwork while
+        # the provider is paused. A manual edition must still wait for MB.
+        (music / "Record/cover.png").unlink()
+        providers.musicbrainz.failures.defer("server", 60, "MusicBrainz returned HTTP 429", transient=True)
+        adapter = Mock()
+        adapter.cancelled.return_value = False
+        adapter.read.return_value = "k"
+        batch = service.run_scan({"artist_id": row["artist_key"], "album_ids": [payload["id"]]}, adapter)
+        self.assertEqual(batch["deferred_albums"], [payload["id"]])
+        self.assertGreater(batch["musicbrainz_retry"]["retry_at"], 0)
+        adapter.read.assert_called_once()
+        self.assertIn("indexed", adapter.read.call_args.args[0])
+        manual = client.post("/api/search/album", json={**payload, "release_id": release})
+        self.assertTrue(manual.is_error)
+        self.assertIn("429", manual.json()["musicbrainz_retry"]["message"])
+        self.assertEqual(itunes.call_count, 3)
+        self.assertEqual(attempts, [3.25] * 3)
+        self.assertEqual(audio.read_bytes(), before)
+
     def test_job_history_poll_uses_direct_json(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         fixture(root/"music")
@@ -521,7 +614,9 @@ class Postgres(unittest.TestCase):
         before = snapshot()
         with patch.object(service, "search_album", return_value={"candidates":[]}) as search:
             result = service.run_scan(payload, adapter)
-            search.assert_called_once_with(prefix+"Missing", release_id=release)
+            search.assert_called_once_with(prefix+"Missing", release_id=release,
+                                           interactive_lookup=unittest.mock.ANY)
+            self.assertIsNotNone(search.call_args.kwargs["interactive_lookup"])
         self.assertEqual(result["total"], 10)
         self.assertEqual(result["verified_existing"], 3)
         self.assertEqual(result["covered_pending"], 6)

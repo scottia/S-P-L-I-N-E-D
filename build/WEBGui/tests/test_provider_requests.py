@@ -509,6 +509,55 @@ class ProviderRequests(TestCase):
         self.assertEqual(items[0]["id"], key)
         self.assertEqual(self.http.get.call_count, 2)
 
+    def test_slow_release_timeout_reports_retry_even_when_no_extra_wait_is_due(self):
+        from interaction.status import use_adapter
+        from webgui.jobs import AlbumSearchActivity
+
+        activity = AlbumSearchActivity()
+        observed = []
+
+        def release(url, **kwargs):
+            observed.append((self.now, activity.message))
+            if len(observed) == 1:
+                self.advance(kwargs["timeout"])
+                raise requests.ReadTimeout()
+            return reply(200, {"title": "Recovered"})
+
+        self.http.get.side_effect = release
+        with use_adapter(activity), patch.object(core, "mb_headers", return_value=({}, "public")), \
+                patch.object(core, "musicbrainz_settings", return_value=self.options):
+            result = core.lookup_release(self.http, None, {}, "release-id")
+        self.assertEqual(result.title, "Recovered")
+        self.assertEqual(observed, [(100, None), (107, "MusicBrainz retry 2/4")])
+        self.assertEqual(activity.message, "")
+
+    def test_indexed_album_search_does_not_substitute_other_editions_or_mask_errors(self):
+        service = Mock()
+        service.runtime.cfg = {"sources": {"cover_sources": ["itunes"]}}
+        service.album_row.return_value = {
+            "musicbrainz_albumid": "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",
+            "album_name": "Record", "artist_name": "Artist",
+        }
+        other = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
+        lookup = providers.MusicBrainzLookup(False, failure="MusicBrainz returned HTTP 503")
+        transient = core.MusicBrainzUnavailable("503")
+        with patch.object(core, "lookup_release") as fetch, patch.object(core, "discover_all") as discover:
+            for reason, interactive, edition, comp in [
+                (transient, None, None, False),
+                (transient, lookup, other, False),
+                (transient, lookup, None, True),
+                (core.MusicBrainzRefreshUnavailable("OAuth unavailable"), lookup, None, False),
+                (core.SplinedError("OAuth rejected"), lookup, None, False),
+                (core.SplinedError("Release not found"), lookup, None, False),
+            ]:
+                with self.subTest(reason=reason, edition=edition, comp=comp):
+                    fetch.side_effect = reason
+                    service.catalog.is_fallback_album.return_value = comp
+                    with self.assertRaises(type(reason)) as error:
+                        Services.search_album(service, "record", edition, interactive_lookup=interactive)
+                    self.assertIs(error.exception, reason)
+                    discover.assert_not_called()
+
     def test_artist_batch_leaves_temporary_failures_pending_and_continues(self):
         service, adapter = Mock(), Mock()
         adapter.cancelled.return_value = False
@@ -533,6 +582,31 @@ class ProviderRequests(TestCase):
         service.search_album.side_effect = core.SplinedError("Authentication failed")
         with self.assertRaisesRegex(core.SplinedError, "Authentication failed"):
             Services.run_scan(service, payload, adapter)
+
+    def test_artist_batch_keeps_only_unresolved_indexed_results_for_retry(self):
+        service, adapter = Mock(), Mock()
+        adapter.cancelled.return_value = False
+        service.runtime.cfg = {"mode": "write"}
+        service.catalog.album_cover_path.return_value = None
+        service.catalog.has_cover_file.return_value = False
+        service.catalog.artist_album_review_rows.side_effect = lambda rows: rows
+        service.album_row.side_effect = lambda key: {
+            "album_key": key, "album_name": key, "artist_name": "Artist", "path": ".",
+            "musicbrainz_albumid": "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb",
+        }
+        retry = {"message": "MusicBrainz transport failure: ReadTimeout", "retry_at": 0}
+        service.search_album.side_effect = [
+            {"musicbrainz_retry": retry, "candidates": []},
+            {"musicbrainz_retry": retry, "candidates": [{"image": "skipped", "acceptable": True}]},
+            {"musicbrainz_retry": retry, "candidates": [{"image": "confirmed", "acceptable": True}]},
+        ]
+        adapter.read.side_effect = ["k", "1"]
+        result = Services.run_scan(service, {"artist_id": "a", "album_ids": ["empty", "skip", "pick"]}, adapter)
+        self.assertEqual(result["deferred_albums"], ["empty", "skip"])
+        self.assertEqual(result["musicbrainz_retry"], retry)
+        self.assertEqual(adapter.read.call_count, 2)
+        self.assertIn("indexed", adapter.read.call_args.args[0])
+        service.write_cover.assert_called_once_with({"album_id": "pick", "image": "confirmed"})
 
     def test_sign_in_outage_defers_remote_albums_once_and_still_checks_local_covers(self):
         service, adapter = Mock(), Mock()

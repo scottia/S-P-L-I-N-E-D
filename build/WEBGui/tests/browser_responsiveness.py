@@ -753,6 +753,38 @@ def exercise(browser):
     page.wait_for_function('()=>!$("saveAlbum").hidden',timeout=3000)
     assert page.evaluate('()=>$("reviewExtra").textContent.includes("1200")')
 
+    # LAUNCH may have usable artwork and a temporary release lookup error
+    # together. Retry stays with this Album and clears on recovery or Skip.
+    page.evaluate("""() => {
+      state.album.album_mbid="dddddddd-dddd-4ddd-addd-dddddddddddd";
+      window.albumCalls=[];
+      window.fetch=async (url,options)=>{
+        if(url!=="/api/search/album") return oldFetch(url,options);
+        const payload=JSON.parse(options.body);
+        albumCalls.push([payload.id,payload.release_id,payload.musicbrainz_retry]);
+        const candidate={name:"cover.jpg",kind:"cover",source:"iTunes",width:1800,height:1800,
+                         acceptable:true,image:payload.musicbrainz_retry?"/official":"/indexed"};
+        return Response.json(payload.musicbrainz_retry ? {candidates:[candidate],warnings:[]} :
+          {candidates:[candidate],warnings:["Using indexed album details"],
+           musicbrainz_retry:{message:"ReadTimeout",retry_at:0}});
+      };
+    }""")
+    launch = page.locator("#searchButton")
+    launch.click(timeout=3000)
+    retry = page.locator("#albumMusicBrainzRetry")
+    retry.wait_for(state="visible", timeout=3000)
+    assert page.evaluate('()=>state.candidates.some(c=>c.image==="/indexed")')
+    retry.click(timeout=3000)
+    page.wait_for_function('()=>!processingBlocked() && state.candidates.some(c=>c.image==="/official")',
+                           timeout=4000)
+    assert retry.is_hidden()
+    assert page.evaluate("albumCalls") == [["third", None, False], ["third", None, True]]
+    launch.click(timeout=3000)
+    launch.click(timeout=3000)
+    retry.wait_for(state="visible", timeout=3000)
+    launch.click(timeout=3000)
+    retry.wait_for(state="hidden", timeout=3000)
+
     # Leave both kinds of report untouched while the initial checks finish.
     # A pending track with no local match must never auto-start a review.
     page.evaluate("""async () => {

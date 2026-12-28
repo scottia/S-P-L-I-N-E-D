@@ -1020,13 +1020,16 @@ async function postAlbumSearch(path, payload, id, request, signal, retry) {
     }
   };
   let timer = setTimeout(pollProgress, 1000);
+  const current = () => !signal?.aborted && request === state.searchRequest && state.album?.id === id && !compContextActive();
+  const offerRetry = info => {
+    if (info && current()) state.albumMusicBrainzRetry = {info, current, retry};
+  };
   try {
-    return await post(path, {...payload, search_id: searchId}, {signal});
+    const result = await post(path, {...payload, search_id: searchId}, {signal});
+    offerRetry(result.musicbrainz_retry);
+    return result;
   } catch (error) {
-    const current = () => request === state.searchRequest && state.album?.id === id && !compContextActive();
-    if (error.musicbrainzRetry && current()) {
-      state.albumMusicBrainzRetry = {info: error.musicbrainzRetry, current, retry};
-    }
+    offerRetry(error.musicbrainzRetry);
     throw error;
   } finally {
     clearTimeout(timer);
