@@ -3557,7 +3557,7 @@ class Services:
         return results
 
     def reset_cover_matches(self, artist_id, tracks):
-        """Reopen only verified COMP rows. Never write tags, audio or album covers."""
+        """Move reviewed cover copies to Needs art without editing media files."""
         self.runtime.require_write()
         selected = self._comp_artwork_selection(artist_id, tracks)
         directory = self.catalog.navidrome_directory
@@ -3571,7 +3571,9 @@ class Services:
             folder = Path(album["path"])
             entries = tuple(self.catalog._comp_cover_entries(folder, fresh=True))
             cover_sets[folder] = self.catalog.comp_cover_digests(folder, fresh=True)
-            if not entries or not cover_sets[folder]:
+            requested = {t["sha256"] for t in targets if t.get("shared") is True}
+            shared = self.catalog.shared_comp_fronts(album["album_key"], folder, requested)
+            if shared != requested:
                 raise ValueError(stale)
             checked = set()
             for target in targets:
@@ -3586,14 +3588,15 @@ class Services:
                 body = embedded_track_artwork_bytes(path, strict=True)
                 if not body or hashlib.sha256(body).hexdigest() != digest:
                     raise ValueError(stale)
-                if digest not in checked:
+                is_shared = target.get("shared") is True
+                if (digest, is_shared) not in checked:
                     # The track can contain a resized or re-encoded copy.
                     # Bind the request to its own bytes, then compare images.
                     with Image.open(BytesIO(body)) as image:
                         image.verify()
-                    if not self.catalog.comp_album_front(folder, body, digest, entries=entries):
+                    if not is_shared and not self.catalog.comp_album_front(folder, body, digest, entries=entries):
                         raise ValueError(stale)
-                    checked.add(digest)
+                    checked.add((digest, is_shared))
                     thumbnails[digest] = _comp_row_thumbnail(body)
         for path, before in stamps.items():
             after = path.stat()
@@ -3611,8 +3614,33 @@ class Services:
                 covers = self.catalog.comp_cover_digests(Path(album["path"]), fresh=True)
                 if covers != cover_sets[Path(album["path"])]:
                     raise ValueError(stale)
-                # Bind each digest to its own indexed key and path. A single
-                # stale/non-green ledger entry rolls the entire selection back.
+                # An untouched copy has no verification to clear. Record a
+                # digest-bound reset so it stays in Needs art on the next load.
+                # Never overwrite a verification made since the report opened.
+                pending = [t for t in targets if t.get("pending") is True]
+                if pending:
+                    marked = db.execute(
+                        "INSERT INTO compilation_track_artwork AS art "
+                        "(track_path,recording_mbid,artist_mbid,source_kind,source_locator,"
+                        "artwork_sha256,outcome,applied_at,splined_version) "
+                        "SELECT t.path,'','','comp-cover-reset','comp-cover-reset',wanted.digest,"
+                        "'embedded-unresolved',?,? "
+                        "FROM unnest(?::text[],?::text[],?::text[]) AS wanted(key,path,digest) "
+                        "JOIN tracks t ON t.track_key=wanted.key AND t.path=wanted.path "
+                        "JOIN albums a ON a.album_key=t.album_key WHERE a.album_key=? AND a.path=? "
+                        "ON CONFLICT(track_path) DO UPDATE SET artwork_sha256=excluded.artwork_sha256,"
+                        "source_locator=excluded.source_locator,applied_at=excluded.applied_at,"
+                        "splined_version=excluded.splined_version WHERE art.outcome='embedded-unresolved' "
+                        "AND (art.source_locator<>'comp-cover-reset' OR art.artwork_sha256<>excluded.artwork_sha256)",
+                        (now, core.VERSION, [t["track_key"] for t in pending],
+                         [str(indexed[t["track_key"]]["path"]) for t in pending], [t["sha256"] for t in pending],
+                         album["album_key"], str(album["path"])),
+                    )
+                    if marked.rowcount != len(pending):
+                        raise ValueError(stale)
+                # Saved copies still require the original verification. A
+                # stale row in either subset rolls the whole selection back.
+                saved = [t for t in targets if t.get("pending") is not True]
                 keys = [t["track_key"] for t in targets]
                 changed = db.execute(
                     "UPDATE compilation_track_artwork AS art SET outcome='embedded-unresolved',"
@@ -3622,10 +3650,11 @@ class Services:
                     "JOIN albums a ON a.album_key=t.album_key "
                     "WHERE a.album_key=? AND a.path=? AND art.track_path=t.path AND art.artwork_sha256=wanted.digest "
                     "AND art.outcome IN ('embedded-existing','embedded-replaced')",
-                    (keys, [str(indexed[k]["path"]) for k in keys], [t["sha256"] for t in targets],
+                    ([t["track_key"] for t in saved], [str(indexed[t["track_key"]]["path"]) for t in saved],
+                     [t["sha256"] for t in saved],
                      album["album_key"], str(album["path"])),
                 )
-                if changed.rowcount != len(targets):
+                if changed.rowcount != len(saved):
                     raise ValueError(stale)
                 db.execute(
                     "DELETE FROM cache_entries WHERE album_key=? AND cache_type=? AND cache_key=ANY(?)",

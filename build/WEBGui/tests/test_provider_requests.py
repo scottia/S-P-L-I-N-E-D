@@ -600,6 +600,55 @@ class ProviderRequests(TestCase):
         self.assertEqual([c.release_mbid for c in result.candidates], [release])
         self.assertEqual(self.http.get.call_count, 3)
 
+    def test_comp_artist_title_precedes_work_when_tagged_edition_is_ineligible(self):
+        from types import SimpleNamespace
+        artist, tagged, other, work, album, second = [
+            f"{i:08x}-aaaa-4aaa-aaaa-aaaaaaaaaaaa" for i in range(1, 7)]
+        track = SimpleNamespace(artist="Irene Cara", title="Flashdance... What a Feeling",
+                                artist_mbid=artist, recording_mbid=tagged)
+        credit = [{"artist": {"id": artist, "name": track.artist}}]
+        release = {"id": album, "title": "Artist LP", "status": "Official",
+                   "artist-credit": credit, "release-group": {"primary-type": "Album"}}
+        recording = {"id": tagged, "title": track.title, "artist-credit": credit,
+                     "relations": [{"work": {"id": work}}],
+                     "releases": [{**release, "release-group": {"primary-type": "Single"}}]}
+        indexed = {"recordings": [dict(recording, id=other, score=100,
+                                       releases=[release, dict(release, id=second, title="Second LP")])]}
+        self.http.get.side_effect = [reply(200, credit[0]["artist"]), reply(200, recording),
+                                    reply(503), reply(200, indexed)]
+        with patch.object(core, "mb_headers", return_value=({}, None)), providers.musicbrainz_lookup(share_failures=True):
+            result = compilation.resolve_interactive_identity_matches(core, self.http, None, {}, track, self.options)
+        self.assertEqual({c.release_mbid for c in result.candidates}, {album, second})
+        self.assertTrue(all(c.artist_album and c.match_basis == "same-artist-title" for c in result.candidates))
+        self.assertEqual(track.recording_mbid, tagged)
+        self.assertEqual(result.identity_status, "valid")
+        self.assertEqual(self.http.get.call_count, 4)
+        for call in self.http.get.call_args_list[2:]:
+            self.assertIn("arid:" + artist, call.kwargs["params"]["query"])
+            self.assertIn("recording:", call.kwargs["params"]["query"])
+
+    def test_comp_work_fallback_survives_missing_artist_albums(self):
+        from types import SimpleNamespace
+        artist, tagged, other, work, release = [
+            f"{i:08x}-aaaa-4aaa-aaaa-aaaaaaaaaaaa" for i in range(1, 6)]
+        track = SimpleNamespace(artist="Artist", title="Song", artist_mbid=artist, recording_mbid=tagged)
+        credit = [{"artist": {"id": artist, "name": track.artist}}]
+        missing = {"id": tagged, "artist-credit": credit, "relations": [{"work": {"id": work}}]}
+        related = {"id": other, "artist-credit": credit, "title": track.title}
+        hits = {"id": release, "title": "Hits", "status": "Official", "artist-credit": credit,
+                "release-group": {"primary-type": "Album", "secondary-types": ["Compilation"]}}
+        self.http.get.side_effect = [
+            reply(200, credit[0]["artist"]), reply(200, missing), reply(200, {"recordings": []}),
+            reply(200, {"id": work, "relations": [{"recording": related}]}),
+            reply(200, dict(related, releases=[hits])),
+        ]
+        with patch.object(core, "mb_headers", return_value=({}, None)), providers.musicbrainz_lookup(share_failures=True):
+            result = compilation.resolve_interactive_identity_matches(core, self.http, None, {}, track, self.options)
+        self.assertEqual([(c.release_mbid, c.match_basis) for c in result.candidates], [(release,"related-work")])
+        self.assertEqual(self.http.get.call_count, 5)
+        self.assertIn("query", self.http.get.call_args_list[2].kwargs["params"])
+        self.assertIn("/work/", self.http.get.call_args_list[3].args[0])
+
     def test_comp_picker_prioritizes_artist_album_without_replacing_recording_evidence(self):
         from dataclasses import replace
         from types import SimpleNamespace

@@ -1167,9 +1167,7 @@ async function enqueueComp(albumId, keys, artistId = "", signal = null) {
 function compReviewTarget(track) {
   // Preferred-size individual fronts only need verification. The album
   // placeholder and Cover Match recovery follow their separate rules.
-  return state.compFilter !== "coverMatch" && !track.checking && !track.checkStopped && !track.checkError &&
-    !compAtPreferredSize(track) && !compCoverMatch(track) &&
-    ["blue", "purple"].includes(track.status) && (state.compFilter !== "needsArt" || compPendingCover(track));
+  return state.compFilter !== "coverMatch" && compNeedsArt(track) && !compAtPreferredSize(track);
 }
 function compLocalTarget(track) {
   // Previously saved destinations still require individual confirmation.
@@ -1704,6 +1702,7 @@ async function reviewLocalMatches(targets, signal, localOnly = false) {
 
 async function launchFallback(signal = null, trackKey = "", pending = null) {
   if (!state.album) { setStatus("Select a COMP Album to review"); return; }
+  if (!trackKey && !pending && state.compFilter !== "needsArt") { setStatus("Open Needs art to launch review"); return; }
   if (state.server?.mode === "read") { setStatus("COMP review requires Write mode"); return; }
   const targets = pending ?? fallbackCompLaunchTargets(trackKey);
   if (!targets.length) { setStatus("No unfinished tracks are ready to review"); return; }
@@ -1713,6 +1712,7 @@ async function launchFallback(signal = null, trackKey = "", pending = null) {
 };
 async function launchArtistComp(signal = null, target = null, pending = null) {
   if (!state.artist || !state.compReportVisible) throw new Error("Open this Artist's COMP Report before launching work");
+  if (!target && !pending && state.compFilter !== "needsArt") { setStatus("Open Needs art to launch review"); return; }
   if (state.server?.mode === "read") { setStatus("COMP review requires Write mode"); return; }
   const artistId = state.artist.id;
   if (!target && !pending) pending = compBulkLaunchTargets(state.compGroups.flatMap(group => group.tracks || []));

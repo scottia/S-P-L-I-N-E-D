@@ -411,14 +411,15 @@ def exercise(browser):
     assert page.evaluate("localRequests.length") == 2
 
     # Manual review includes unfinished individual fronts on All Tracks.
-    # Needs art remains restricted to unsaved or reset folder covers.
+    # Untouched tracks and reset covers are in Needs art. Never search a
+    # preferred-size picture awaiting verification or a cover in Cover Match.
     page.evaluate("""async () => {
       const check=(ok, msg)=>{if(!ok)throw Error(msg)};
       const items=["Johnny Angel","The Loco-Motion","Hey Baby","The Wanderer","Missing","Saved"].map((title,i)=>({
         title,key:"track"+i,file:i+".mp3",status:i===5?"green":"blue",completed:i===5,
         side:1200,width:i===1||i===3?900:1200,height:i===1||i===3?900:1200,
         artwork_present:i!==4,save_existing_sha256:i<2?"a".repeat(64):"",
-        album_cover_match:i===2||i===3,cover_match_sha256:i===5?"digest":""
+        album_cover_match:i===2||i===3,reapply_matching:i===2,cover_match_sha256:i===5||i===3?"digest":""
       }));
       const sent=[];
       const review=reviewJob;
@@ -439,13 +440,14 @@ def exercise(browser):
           renderCompWorkspace();
           state.compFilter="needsArt";
           renderCompWorkspace();
-          check(compRowView.visible.map(r=>r.track.key).join()==="track2,track3","Needs art scope");
-          check(compRowView.visible.every(r=>compRowLabel(r.track)==="Needs art"),"Placeholder label");
-          check($("reportSave").textContent==="Save COMP (2)" && compRowView.covers===1,"Separate counts");
+          check(compRowView.visible.map(r=>r.track.key).join()==="track0,track1,track2,track4","Needs art scope");
+          check(compRowLabel(items[2])==="Ready to rematch"&&compRowLabel(items[3])==="Cover Match","Reset label");
+          check($("reportSave").textContent==="Save COMP (2)" && compRowView.covers===2,"Separate counts");
           if(artist)await launchArtistComp(); else await launchFallback();
-          check(sent.splice(0).map(keys=>keys.join()).join("|")==="track2,track3|track2,track3","Discovery scope");
+          check(sent.splice(0).map(keys=>keys.join()).join("|")==="track1,track2,track4|track1,track2,track4","Discovery scope");
           state.compFilter="allTracks";
-          check(compBulkLaunchTargets(items).map(t=>t.key).join()==="track1,track2,track3,track4","Manual review scope");
+          if(artist)await launchArtistComp(); else await launchFallback();
+          check(!sent.length,"All tracks cannot start Launch Review");
           check(compSaveTargets(compReportGroups()).targets.map(t=>t.track_key).join()==="track0,track1","Save scope");
         }
       } finally {
@@ -456,21 +458,28 @@ def exercise(browser):
       }
     }""")
 
-    # RC.219 comparison. The old shared picture differs from cover.png.
+    # Billboard 1962. The old shared picture differs from cover.png.
     # Click the real controls in both scopes, including a narrowed search.
     page.evaluate("""async () => {
       const check=(ok,msg)=>{if(!ok)throw Error(msg)};
       const tracks=Array.from({length:100},(_,i)=>({
         key:"t"+i, title:"Title "+i, file:i+".mp3", artist:"Artist "+i, side:1200,
         width:i<69?1024:1200, height:i<69?1024:1200, artwork_present:true,
-        status:i<69?"blue":"green", completed:i>=69, album_cover_match:false,
-        save_existing_sha256:i<69?"a".repeat(64):""
+        status:i<71?"blue":"green", completed:i>=71, album_cover_match:false,
+        save_existing_sha256:i<69?"a".repeat(64):i<71?"b".repeat(64):""
       }));
-      const sent=[], review=reviewJob, priorAlbum=state.album;
+      const sent=[], review=reviewJob, priorAlbum=state.album, confirmReset=window.confirm;
+      window.confirm=()=>true;
       reviewJob=async()=>{};
       window.fetch=async(url,opts)=>{
         if(!opts?.body)return savedFetch(url,opts);
         const data=JSON.parse(opts.body);
+        if(url==="/api/audit/events")return Response.json({});
+        if(url==="/api/fallback/reset-cover-matches") {
+          check(data.confirmed&&data.tracks.every(t=>t.pending&&t.shared&&t.sha256==="a".repeat(64)),"Reset evidence");
+          sent.push(["reset",data.tracks.map(t=>t.track_key)]);
+          return Response.json({reopened:data.tracks.length,thumbnails:{}});
+        }
         if(url==="/api/comp/local-matches") {
           sent.push(["local",data.tracks.map(t=>t.track_key)]);
           return Response.json([]);
@@ -483,6 +492,8 @@ def exercise(browser):
       };
       try {
         for(const artist of [false,true]){
+          for(const t of tracks.slice(0,69))Object.assign(t,{reapply_matching:false,album_cover_match:false,
+            save_existing_sha256:"a".repeat(64),front_sha256:"a".repeat(64)});
           state.fallbackTracks=tracks;
           state.compReportVisible=artist;
           state.album=artist?null:{id:"comp",name:"Charts",tracks:100};
@@ -492,9 +503,17 @@ def exercise(browser):
           state.compFilter="allTracks";
           renderCompWorkspace();displayProfiles.sync();
           check(!sent.length,"Opening a report must not launch work");
-          check(!$("reportLocal").hidden&&!$("reportLaunch").hidden,"Both manual controls");
-          check($("reportSave").hidden&&$("needsArt").disabled,"Hold shared artwork outside Save and Needs art");
+          check($("reportLocal").hidden&&$("reportLaunch").hidden,"All tracks stays a browser");
+          check($("reportSave").textContent==="Save COMP (2)"&&compRowView.needsArt===2&&compRowView.covers===69&&
+            compRowView.visible.length===100&&compRowView.verified===29,"Hold shared covers for review");
           check(compRowLabel(tracks[0])==="Shared artwork · Review","Shared front label");
+          $("coverMatch").click();
+          check(compRowView.visible.length===69&&!$("reportResetMatches").hidden,"Review all 69");
+          await $("reportResetMatches").onclick();
+          check(sent.length===1&&sent[0][0]==="reset"&&sent[0][1].length===69,"Explicit reset only");
+          sent.length=0;
+          check(state.compFilter==="needsArt"&&compRowView.needsArt===71&&compRowView.covers===0,"Reset switches tabs");
+          check(!$("reportLocal").hidden&&!$("reportLaunch").hidden,"Both manual controls after reset");
           await $("reportLocal").onclick();
           check(sent.length===1&&sent[0][0]==="local"&&sent[0][1].length===69&&
             sent[0][1].every(key=>Number(key.slice(1))<69),"Local targets exclude verified tracks");
@@ -507,11 +526,12 @@ def exercise(browser):
           check($("reportLocal").hidden&&$("reportLaunch").hidden,"No broadening a verified-only search");
           $("trackSearch").value="";searchCompRows();
         }
-        const copies=tracks.slice(0,2).map(t=>({...t,artist:"Solo"}));
+        const copies=tracks.slice(0,2).map(t=>({...t,artist:"Solo",reapply_matching:false,
+          album_cover_match:false,save_existing_sha256:"a".repeat(64)}));
         check(compSaveTargets([{tracks:copies}]).targets.length===2,"Same-artist artwork remains eligible");
         check(compSaveTargets(copies.map((t,i)=>({tracks:[{...t,artist:String(i)}]}))).targets.length===2,"Album scope");
         for(const side of [1200,1024]) {
-          const preferred=tracks.slice(0,2).map(t=>({...t,width:side,height:side,side}));
+          const preferred=copies.map((t,i)=>({...t,artist:String(i),width:side,height:side,side}));
           check(compSaveTargets([{tracks:preferred}]).targets.length===2,"Verify existing preferred artwork");
           check(preferred.every(t=>compRowLabel(t)==="Ready to save"&&!compLocalTarget(t)&&!compReviewTarget(t)),
             "Preferred-size fronts never enter bulk discovery");
@@ -520,23 +540,23 @@ def exercise(browser):
         // A previously saved matching image stays there after a size change.
         const saved={...tracks[80],cover_match_sha256:"d".repeat(64)};
         const oldSize={...saved,key:"old",status:"purple",width:1024,height:1024,album_cover_match:true};
-        const untouched={...oldSize,key:"pending",status:"blue",completed:false,cover_match_sha256:""};
-        check(!compCoverMatch(tracks[81])&&!compCoverMatch(untouched)&&compPendingCover(untouched),"Unsaved vs saved");
-        for(const track of [saved,oldSize]) {
-          check(compCoverMatch(track)&&!compPendingCover(track)&&!compReviewTarget(track),"Saved cover recovery");
+        const untouched={...oldSize,key:"pending",status:"blue",completed:false};
+        check(!compCoverMatch(tracks[81])&&compCoverMatch(untouched),"Match by picture");
+        for(const track of [saved,oldSize,untouched]) {
+          check(compCoverMatch(track)&&!compNeedsArt(track)&&!compReviewTarget(track),"Cover recovery");
           applyCompTrackStatus(track,{status:"blue",completed:false,cover_match_sha256:"",album_cover_match:true,
             reapply_matching:true,save_existing_sha256:""});
-          check(!compCoverMatch(track)&&compPendingCover(track)&&compLocalTarget(track),"Reset moves to Needs art");
+          check(!compCoverMatch(track)&&compNeedsArt(track)&&compLocalTarget(track),"Reset moves to Needs art");
         }
       } finally {
-        window.fetch=savedFetch;reviewJob=review;state.album=priorAlbum;
+        window.fetch=savedFetch;reviewJob=review;state.album=priorAlbum;window.confirm=confirmReset;
         state.editorMode=state.libraryMode="fallback";state.artist=null;state.compReportVisible=false;state.compGroups=[];
         state.fallbackTracks=allRows;renderCompWorkspace();displayProfiles.sync();
       }
     }""")
 
-    # Mixed report. Only the compilation fronts belong in Needs art. The
-    # other three eligible tracks save across the report without discovery.
+    # Mixed report. Verification removes three rows from Needs art while
+    # keeping the 432 reset tracks and one skipped song.
     page.evaluate("""() => {
       state.compFilter="needsArt";
       state.fallbackTracks=allRows.map((t,i)=>({
@@ -559,9 +579,9 @@ def exercise(browser):
     save = page.locator("#reportSave")
     rematch = page.locator("#reportReapply")
     assert rematch.is_visible() and rematch.inner_text() == "Reapply Matching (432)"
-    assert page.locator("#needsArt").inner_text().endswith("(432)")
-    assert page.locator(".fallback-track:not([hidden])").count() == 432
-    assert page.evaluate("fallbackCompLaunchTargets().map(t=>t.key)") == [f"k{i}" for i in range(562,994)]
+    assert page.locator("#needsArt").inner_text().endswith("(436)")
+    assert page.locator(".fallback-track:not([hidden])").count() == 436
+    assert page.evaluate("fallbackCompLaunchTargets().map(t=>t.key)") == [f"k{i}" for i in range(558,994) if i != 560]
     assert save.is_visible() and save.inner_text() == "Save COMP (3)"
     assert page.evaluate("compRowLabel(state.fallbackTracks[559])") == "Resize on save"
     assert local_button.is_visible() and page.locator("#reportLaunch").is_visible()
@@ -576,6 +596,7 @@ def exercise(browser):
     assert page.evaluate("state.fallbackTracks.slice(558,561).map(t=>t.width)") == [1200,1200,1200]
     assert page.evaluate("savedPreview.height===1200 && !state.fallbackTrack")
     assert page.locator("#trackProgress").inner_text() == "561 of 994 verified"
+    assert page.locator("#needsArt").inner_text().endswith("(433)")
     assert save.is_hidden() and rematch.is_visible() and rematch.inner_text() == "Reapply Matching (432)"
     assert page.evaluate("compRowLabel(state.fallbackTracks[561])") == "Skipped"
     page.evaluate("""() => {
@@ -763,9 +784,10 @@ def exercise(browser):
         page.wait_for_function("""()=>!compReads.checks && compRowView.visible[0]?.track.artwork_present===false""",
                                timeout=5000)
         assert page.evaluate("()=>!state.compTrack && !state.fallbackTrack && !state.launchActive && !autoWork.length")
-        assert local_button.is_visible() and page.locator("#reportLaunch").is_visible()
-        assert page.locator("#needsArt").is_disabled()
-        assert page.locator("#needsArt").inner_text().endswith("(0)")
+        assert local_button.is_visible() and page.locator("#reportLaunch").is_hidden()
+        assert page.locator("#needsArt").inner_text().endswith("(1)")
+        page.locator("#needsArt").click()
+        assert page.locator("#reportLaunch").is_visible()
     local_button.click()
     page.wait_for_function("()=>autoWork.length && !state.launchActive", timeout=4000)
     assert page.evaluate("autoWork") == ["/api/comp/local-matches"]

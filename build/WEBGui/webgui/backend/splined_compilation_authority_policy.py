@@ -1372,17 +1372,19 @@ def _search_recording_candidates(
 def _compilation_artist_albums(
     core, http, headers, options, candidates, artist_id, recording_id, title,
 ) -> tuple[list[DiscoveryCandidate], str]:
-    """Supplement a compilation-only recording once, using the existing lookup budget."""
-    if not (artist_id and recording_id and title and candidates):
+    """Run the artist/title search before spending retries on related recordings."""
+    if not (artist_id and recording_id and title):
         return [], ""
-    if any(item.release_class != "compilation" for item in candidates):
+    if any(item.artist_album for item in candidates):
         return [], ""
     matches, error = _search_recording_candidates(
         core, http, headers, options,
         f"{_recording_title_clause(title)} AND arid:{artist_id}",
-        artist_mbid=artist_id, tagged_recording_mbid=recording_id, include_details=False,
+        artist_mbid=artist_id, tagged_recording_mbid=recording_id, include_details=not candidates,
     )
-    return [item for item in matches if item.artist_album], error
+    # When the recording had no usable edition, retain the same official
+    # release choices as Apply IDs. Otherwise just supplement the artist albums.
+    return ([item for item in matches if item.artist_album] if candidates else matches), error
 
 
 def advanced_musicbrainz_fields(payload: dict[str, Any]) -> dict[str, str]:
@@ -1812,6 +1814,7 @@ def resolve_interactive_identity_matches(
 
     candidates: list[DiscoveryCandidate] = []
     exact_valid = False
+    searched_title = False
     friendly_title = local_title
     tagged_recording_mbid = recording_mbids[0] if len(recording_mbids) == 1 else ""
     recording_status = recording_input_status
@@ -1845,21 +1848,6 @@ def resolve_interactive_identity_matches(
                 "Recording Artist ID does not match the local Artist ID"
             )
             recording_status = "invalid"
-            # A featured Artist may be absent from this Recording's direct
-            # credit. Windows also checks its Work for an independently
-            # verified Recording credited to the focused Artist.
-            work_candidates, work_error = _interactive_work_candidates(
-                core,
-                http,
-                headers,
-                options,
-                str(recording.get("id") or tagged_recording_mbid),
-                focused_artist_mbid,
-                _related_work_mbids(recording),
-            )
-            candidates.extend(work_candidates)
-            if work_error and not work_candidates:
-                warnings.append(work_error)
         else:
             exact_valid = True
             recording_status = "valid"
@@ -1871,15 +1859,25 @@ def resolve_interactive_identity_matches(
                     comp_release_only=True,
                 )
             )
-            if include_artist_albums and candidates:
+            exact_error = (
+                "The Recording and Artist IDs are valid, but no eligible "
+                "official release was found."
+            )
+
+        if recording is not None:
+            # An ineligible edition or a featured credit used to go straight
+            # to Work. The first related compilation could then end the search.
+            direct = bool(candidates)
+            if include_artist_albums and not any(item.artist_album for item in candidates):
+                searched_title = bool(local_title or friendly_title)
                 albums, warning = _compilation_artist_albums(
                     core, http, headers, options, candidates, focused_artist_mbid,
-                    recording["id"].casefold(), local_title or friendly_title,
+                    str(recording.get("id") or tagged_recording_mbid).casefold(), local_title or friendly_title,
                 )
                 candidates.extend(albums)
                 if warning:
                     warnings.append(warning)
-            if not candidates:
+            if not direct and not any(item.artist_album for item in candidates):
                 work_candidates, work_error = _interactive_work_candidates(
                     core,
                     http,
@@ -1892,10 +1890,6 @@ def resolve_interactive_identity_matches(
                 candidates.extend(work_candidates)
                 if work_error and not work_candidates:
                     warnings.append(work_error)
-            exact_error = (
-                "The Recording and Artist IDs are valid, but no eligible "
-                "official release was found."
-            )
 
     # Broader recovery only runs when there is still no usable release.
     if not candidates and local_title:
@@ -1904,15 +1898,12 @@ def resolve_interactive_identity_matches(
                 f"{_recording_title_clause(local_title)} "
                 f"AND arid:{candidate_artist_mbid}"
             )
-            suggestions, search_error = _search_recording_candidates(
-                core,
-                http,
-                headers,
-                options,
-                query,
-                artist_mbid=candidate_artist_mbid,
-                tagged_recording_mbid="",
-            )
+            suggestions, search_error = [], ""
+            if not searched_title or candidate_artist_mbid != focused_artist_mbid:
+                suggestions, search_error = _search_recording_candidates(
+                    core, http, headers, options, query,
+                    artist_mbid=candidate_artist_mbid, tagged_recording_mbid="",
+                )
             if not candidates and not suggestions and not search_error and (lazy := _lazy_recording_clause(local_title)):
                 suggestions, search_error = _search_recording_candidates(
                     core, http, headers, options, f"{lazy} AND arid:{candidate_artist_mbid}",

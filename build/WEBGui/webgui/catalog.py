@@ -5310,7 +5310,7 @@ class Catalog:
             return {"status": states["pending_artwork"], "completed": False, "repairable": False,
                     "artwork_present": bool(width and height), "width": width, "height": height,
                     "thumbnail": _comp_row_thumbnail(artwork) if width and height else None,
-                    "cover_match_sha256": "", "reapply_matching": reset,
+                    "cover_match_sha256": digest if album_front and not reset else "", "reapply_matching": reset,
                     "album_cover_match": album_front, "front_sha256": digest,
                     "save_existing_sha256": digest if width and height and not reset and not album_front else "",
                     "side": side}
