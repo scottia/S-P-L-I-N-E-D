@@ -1177,11 +1177,16 @@ def _manual_discovery_options(
                 ),
             }
         )
-    return core.decorate_musicbrainz_results(
+        if getattr(item, "artist_album", None) is not None:
+            options[-1]["artist_album"] = "1" if item.artist_album else "0"
+    rows = core.decorate_musicbrainz_results(
         options,
         current_release_id=current_release_id,
         inspected_resolutions=inspected_resolutions,
     )
+    # Number the displayed releases in artist-album order. Do not reorder
+    # the recording evidence used for identity or the local artwork lookup.
+    return sorted(rows, key=lambda row: row.get("artist_album") != "1")
 
 
 def _selected_release_has_no_artwork(

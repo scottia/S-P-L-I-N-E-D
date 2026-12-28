@@ -583,7 +583,7 @@ class ProviderRequests(TestCase):
                 self.assertIn(reason, str(issues))
         self.http.get.assert_called_once()
 
-    def test_comp_discovery_stops_at_first_usable_response(self):
+    def test_comp_discovery_stops_when_recording_has_an_artist_album(self):
         from types import SimpleNamespace
         artist, recording, release = [f"{letter*8}-aaaa-4aaa-aaaa-aaaaaaaaaaaa" for letter in "abc"]
         track = SimpleNamespace(artist="Artist", title="Song", artist_mbid=artist, recording_mbid=recording)
@@ -599,6 +599,104 @@ class ProviderRequests(TestCase):
             result = compilation.resolve_interactive_identity_matches(core, self.http, None, {}, track, self.options)
         self.assertEqual([c.release_mbid for c in result.candidates], [release])
         self.assertEqual(self.http.get.call_count, 3)
+
+    def test_comp_picker_prioritizes_artist_album_without_replacing_recording_evidence(self):
+        from dataclasses import replace
+        from types import SimpleNamespace
+        import splined_scan as scan
+        artist, tagged, alt, other, album, collection, anthology = [
+            f"{i:08x}-aaaa-4aaa-aaaa-aaaaaaaaaaaa" for i in range(1, 8)]
+        track = SimpleNamespace(artist="Mary Wells", title="The One Who Really Loves You",
+                                artist_mbid=artist, recording_mbid=tagged)
+        mary = dict(id=artist, name=track.artist, score=100)
+        credit = [{"artist": mary}]
+        various = [{"artist": dict(id=other, name="Various Artists")}]
+        original = {"id": album, "title": track.title, "status": "Official",
+                    "artist-credit": credit, "release-group": {"primary-type": "Album"}}
+        hits = {**original, "id": anthology, "title": "Early Classics",
+                "release-group": {"primary-type": "Album", "secondary-types": ["Compilation"]}}
+        compilation_release = {**hits, "id": collection, "title": "Love Songs", "artist-credit": various}
+        exact = {"id": tagged, "title": track.title, "artist-credit": credit, "releases": [compilation_release]}
+        indexed = {"recordings": [
+            dict(exact, score=100),
+            dict(exact, id=alt, score=100, releases=[hits, original]),
+            {**exact, "id": other, "score": 100, "artist-credit": various, "releases": [dict(original, id=other)]},
+        ]}
+        self.http.get.side_effect = [
+            reply(200, mary), reply(200, exact), reply(200, indexed),
+            reply(200, {"artists": [mary]}), reply(200, indexed),
+            reply(200, exact), reply(200, indexed),
+            reply(200, dict(exact, releases=[compilation_release, original])),
+        ]
+        with patch.object(core, "mb_headers", return_value=({}, None)):
+            automatic = compilation.resolve_interactive_identity_matches(
+                core, self.http, None, {}, track, self.options)
+            self.assertEqual(self.http.get.call_count, 3)
+            def apply(fields):
+                return compilation.resolve_advanced_interactive_matches(
+                    core, self.http, None, {}, track, self.options, fields)
+            by_name = apply({"artist": track.artist})
+            by_id = apply({"artist_id": artist, "recording_id": tagged})
+            mixed = apply({"recording_id": tagged})
+        self.assertEqual(self.http.get.call_count, 8)
+        for i in (2, 4, 6):
+            request = self.http.get.call_args_list[i].kwargs
+            self.assertEqual(request["params"]["query"], f'recording:"{track.title}" AND arid:{artist}')
+            self.assertEqual(request["timeout"], self.options.recording_timeout)
+        self.assertEqual(automatic.identity_status, "valid")
+        self.assertEqual([c.recording_mbid for c in automatic.candidates], [tagged, alt])
+        self.assertEqual({c.release_mbid for c in by_name.candidates}, {album, anthology, collection})
+        for result in (automatic, by_id):
+            self.assertEqual([(c.match_basis, c.score) for c in result.candidates],
+                             [("exact-recording", 100), ("same-artist-title", 94)])
+        for result in (automatic, by_name, by_id, mixed):
+            rows = scan._manual_discovery_options(result.candidates, current_release_id=collection)
+            self.assertEqual(rows[0]["id"], album)
+            self.assertEqual([row["id"] for row in rows if row["artist_album"] == "1"], [album])
+            with patch.object(core, "read_input", return_value="1"):
+                action, chosen, _ = scan._manual_choose_release(list(result.candidates), current_release_id=collection)
+            self.assertEqual((action, chosen.release_mbid), ("selected", album))
+        self.assertEqual((track.recording_mbid, track.artist_mbid), (tagged, artist))
+
+        # Keep both kinds of release even when the edition limit cuts off
+        # the lower score, or a large set of artist albums crowds out the ID.
+        exact_hit, suggestion = by_id.candidates
+        for repeated, single in ((exact_hit, suggestion), (suggestion, exact_hit)):
+            many = [replace(repeated, release_mbid=str(i)) for i in range(5)]
+            limited = compilation._advanced_discovery_candidates([*many, single])
+            self.assertEqual(len(limited), 5)
+            self.assertIn(single, limited)
+            self.assertEqual(scan._manual_discovery_options(limited)[0]["release_class"], "Album")
+
+    def test_comp_supplement_is_bounded_and_optional_for_identity_checks(self):
+        from types import SimpleNamespace
+        artist, recording, release = [f"{c*8}-aaaa-4aaa-aaaa-aaaaaaaaaaaa" for c in "abc"]
+        track = SimpleNamespace(artist="Artist", title="Song", artist_mbid=artist, recording_mbid=recording)
+        credit = [{"artist": {"id": artist, "name": track.artist}}]
+        hits = {"id": release, "title": "Hits", "status": "Official", "artist-credit": credit,
+                "release-group": {"primary-type": "Album", "secondary-types": ["Compilation"]}}
+        tagged = {"id": recording, "title": track.title, "artist-credit": credit, "releases": [hits]}
+        partial = dict(tagged, score=100, releases=[])
+        options = compilation.MusicBrainzOptions(1, 1.37, 5)
+        for extra in (None, reply(200, {"recordings": [partial]}), reply(503)):
+            with self.subTest(extra=extra), patch.object(core, "mb_headers", return_value=({}, None)), \
+                 providers.musicbrainz_lookup(share_failures=True) as lookup:
+                self.http.get.reset_mock()
+                self.http.get.side_effect = [reply(200, credit[0]["artist"]), reply(200, tagged)] + (
+                    [extra] if extra else [])
+                started = self.now
+                result = compilation.resolve_interactive_identity_matches(
+                    core, self.http, None, {}, track, options, include_artist_albums=extra is not None)
+                self.assertEqual(self.http.get.call_count, 3 if extra else 2)
+                if extra:
+                    self.assertGreaterEqual(self.now - started + 1e-6, 2 * options.min_delay)
+                    self.assertEqual(self.http.get.call_args.kwargs["timeout"], options.recording_timeout)
+                self.assertEqual([c.release_mbid for c in result.candidates], [release])
+                self.assertEqual(result.identity_status, "valid")
+                self.assertFalse(result.error)
+                if extra and extra.status_code == 503:
+                    self.assertIn("503", str(result.warnings))
+                    self.assertIn("503", lookup.failure)
 
     def test_recording_search_uses_complete_hits_before_requesting_missing_details(self):
         artist, recording, release = [f"{letter*8}-aaaa-4aaa-aaaa-aaaaaaaaaaaa" for letter in "abc"]

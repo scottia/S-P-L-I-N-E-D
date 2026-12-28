@@ -3816,10 +3816,11 @@ function musicBrainzSameArtist(option, selectedArtist) {
   return !!artist && key(option.release_artist || option.artist) === artist;
 }
 function compReviewSameArtistAlbum(option) {
+  if (String(option.release_class || "").toLowerCase() !== "album") return false;
+  if (option.artist_album === "1" || option.artist_album === "0") return option.artist_album === "1";
   const artistKey = value => Array.from(String(value || "").replaceAll("&", "and"),
     char => char.toLowerCase()).join("").replace(/[^\p{Alphabetic}\p{Number}]/gu, "").replace(/^the/, "");
-  return ["album", "compilation"].includes(String(option.release_class || "").toLowerCase())
-    && !!String(option.release_artist || "").trim()
+  return !!String(option.release_artist || "").trim()
     && artistKey(option.release_artist) === artistKey(option.recording_artist);
 }
 function musicBrainzFamilySection(options, selectedArtist, comp) {
