@@ -3481,10 +3481,10 @@ function renderCompWorkspace(filterOnly = false) {
   $("reportSave").title = "Save COMP verifies individual artwork across this report and resizes it only when needed. Compilation covers are skipped.";
   // The track search can replace view.visible without rebuilding this toolbar.
   // Read it at click time so a narrowed search cannot submit a stale selection.
-  action("reportLocal", "Local Matches", normalActions && compBulkLaunchTargets(tracks).some(t => !t.completed), () =>
+  action("reportLocal", "Local Matches", normalActions && tracks.some(compLocalMatchTarget), () =>
     runAction(() => activateCandidateWork(signal => reviewLocalMatches(
       compRowView.visible.map(row => row.track), signal, true))));
-  $("reportLocal").title = "Find replacements for compilation covers or missing artwork in this view.";
+  $("reportLocal").title = "Compare local artwork for unfinished tracks in this view, including existing covers. Apply Results to embed selected matches.";
   action("reportLaunch", "Launch Review", normalActions && remaining && pending.length,
     () => runAction(activateCandidateWork));
   $("reportLaunch").title = `Check local matches before reviewing ${pending.length} tracks needing artwork`;

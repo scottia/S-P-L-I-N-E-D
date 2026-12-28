@@ -364,7 +364,11 @@ def exercise(browser):
     page.route("**/api/image/animated*", still)
     page.evaluate("""() => {
       window.allRows=state.fallbackTracks;
-      state.fallbackTracks=[6,7,8,500].map(i=>allRows[i]);
+      // Existing artwork can differ from today's cover.* while still
+      // being the wrong image. No empty front should be needed to open
+      // the local picker. Verified songs may supply art, never targets.
+      state.fallbackTracks=[6,7,8,500].map(i=>({...allRows[i],album_cover_match:false,
+        save_existing_sha256:i===500?"":String(i).repeat(64)}));
       state.server.animate_webp_preview=true;
       state.compFilter="allTracks";
       window.localRequests=[];
@@ -377,7 +381,8 @@ def exercise(browser):
       renderCompWorkspace();
     }""")
     local_button = page.locator("#reportLocal")
-    assert not local_button.evaluate("b=>b.hidden")
+    assert local_button.is_visible() and page.locator("#reportLaunch").is_hidden()
+    assert page.locator("#needsArt").is_disabled()
     local_button.evaluate("b=>b.click()")
     dialog.wait_for(timeout=4000)
     assert page.evaluate("localRequests[0].sort()") == ["k6", "k7", "k8"]
@@ -409,8 +414,8 @@ def exercise(browser):
     }""")
     assert page.evaluate("localRequests.length") == 2
 
-    # An existing individual front is never a bulk discovery destination.
-    # Check the actual local scan and job payloads in both report modes.
+    # Automatic review skips existing individual fronts. Explicit local
+    # comparison works on any unfinished song in the current tab/search.
     page.evaluate("""async () => {
       const check=(ok, msg)=>{if(!ok)throw Error(msg)};
       const items=["Johnny Angel","The Loco-Motion","Hey Baby","The Wanderer","Missing","Saved"].map((title,i)=>({
@@ -441,9 +446,13 @@ def exercise(browser):
           check(compRowView.visible.map(r=>r.track.key).join()==="track2,track3","Needs art scope");
           check(compRowView.visible.every(r=>compRowLabel(r.track)==="Needs art"),"Placeholder label");
           check($("reportSave").textContent==="Save COMP (2)" && compRowView.covers===1,"Separate counts");
+          await reviewLocalMatches(items,null,true);
+          check(sent.splice(0).map(keys=>keys.join()).join("|")==="track2,track3","Local Needs art scope");
           if(artist)await launchArtistComp(); else await launchFallback();
           check(sent.splice(0).map(keys=>keys.join()).join("|")==="track2,track3|track2,track3","Discovery scope");
           state.compFilter="allTracks";
+          await reviewLocalMatches(items,null,true);
+          check(sent.splice(0).map(keys=>keys.join()).join("|")==="track0,track1,track2,track3,track4","All unfinished locally");
           check(compBulkLaunchTargets(items).map(t=>t.key).join()==="track2,track3,track4","Missing art scope");
           check(compSaveTargets(compReportGroups()).targets.map(t=>t.track_key).join()==="track0,track1","Save scope");
         }

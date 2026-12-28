@@ -1164,6 +1164,14 @@ async function enqueueComp(albumId, keys, artistId = "", signal = null) {
   }
   await reviewJob(result.id, true);
 }
+// Manual Local Matches is a read-only comparison until Apply Results.
+// Existing artwork may be an older compilation front, so it must not
+// disqualify an unfinished track from a user-requested local search.
+function compLocalMatchTarget(track) {
+  return !track.completed && !track.checking && !track.checkStopped && !track.checkError &&
+    ["blue", "purple"].includes(track.status) && state.compFilter !== "coverMatch" &&
+    (state.compFilter !== "needsArt" || compPendingCover(track));
+}
 function compBulkLaunchTargets(tracks) {
   // Only a positive cover match can enter Needs art. Truly empty fronts
   // remain discoverable from All tracks. Never search a save/resize target.
@@ -1659,9 +1667,8 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
 async function reviewLocalMatches(targets, signal, localOnly = false) {
   const scope = visibleCompPreferenceScope();
   const artist_id = state.compReportVisible ? state.artist.id : "";
-  // Local Matches only fills missing artwork. Launch Review and explicit
-  // Cover Match reapplication keep their own deliberate review scopes.
-  const wanted = new Set(localOnly ? compBulkLaunchTargets(targets).filter(t => !t.completed) : targets);
+  // Launch Review and explicit Cover Match recovery supply their own scope.
+  const wanted = new Set(localOnly ? targets.filter(compLocalMatchTarget) : targets);
   if (localOnly && !wanted.size) {
     setStatus("No unfinished tracks in this view");
     return true;
