@@ -2353,10 +2353,10 @@ def _mb_timing(endpoint, options, auth):
         gap = "first" if interval is None else f"{interval * 1000:.2f}"
         status = response.status_code if response is not None else "transport-error"
         pause = provider_requests.retry_after(response) if response is not None else 0
-        runtime_log("debug", f"musicbrainz.timing endpoint={endpoint} status={status} auth={auth} "
+        runtime_log("debug", f"musicbrainz.timing endpoint={endpoint} status={status} "
                     f"start_gap_ms={gap} elapsed_ms={elapsed * 1000:.2f} min_delay={options.min_delay:g} "
                     f"recording_timeout={options.recording_timeout:g} retry_max={options.retry_max} "
-                    f"retry_after={pause:g}")
+                    f"retry_after={pause:g} auth={auth}")
     return record
 
 
@@ -2371,7 +2371,7 @@ def musicbrainz_request(http, url, *, params, headers, options):
             f"musicbrainz.request endpoint={entity} attempt={attempt}/{limit} "
             f"reason={reason} retry_seconds={wait:g} cooldown_seconds={cooldown:g}"
         )
-        if wait or (attempt < limit and not cooldown and url.startswith(f"{MB_BASE}/release/")):
+        if attempt < limit and not cooldown:
             delay = f" in {wait:g}s" if wait else ""
             emit_ui(
                 "activity", category="authority", state="retry", source="musicbrainz",

@@ -3955,7 +3955,7 @@ function appendMusicBrainzAuthorityEditor(host, decision) {
   update();
   fields.addEventListener("submit", event => {
     event.preventDefault();
-    if (apply.disabled || activeArtworkDecision() !== decision) return;
+    if (apply.disabled || processingBlocked() || activeArtworkDecision() !== decision) return;
     const advanced = {...search.values};
     runAction(() => albumSearch
       ? chooseMusicBrainz(null, advanced)
@@ -4288,14 +4288,26 @@ function renderMusicBrainzWorkspace() {
         if (showVerifiedRecording)
           rowCopy.append(node("small", "musicbrainz-release-state", `Verified Recording ID ${option.recording_id}`));
         row.append(rowCopy);
+        let hoverTimer;
         const previewResult = () => {
-          if ((!directAlbum || decision.selectedResult == null) && canPreviewInPlace() && decision.hoveredResult !== resultIndex) previewMusicBrainzResult(decision, resultIndex);
+          clearTimeout(hoverTimer);
+          hoverTimer = setTimeout(() => {
+            if (row.isConnected && (!directAlbum || decision.selectedResult == null) && canPreviewInPlace()
+                && decision.hoveredResult !== resultIndex) previewMusicBrainzResult(decision, resultIndex);
+          }, 180);
         };
         row.addEventListener("pointerenter", previewResult);
         row.addEventListener("mouseenter", previewResult);
         row.addEventListener("focus", previewResult);
-        row.addEventListener("pointerleave", () => { if (decision.hoveredResult === resultIndex) { clearCompDerivedPreview(); decision.hoveredResult = null; renderReview(); } });
-        row.addEventListener("click", () => previewMusicBrainzResult(decision, resultIndex, true));
+        row.addEventListener("blur", () => clearTimeout(hoverTimer));
+        row.addEventListener("pointerleave", () => {
+          clearTimeout(hoverTimer);
+          if (decision.hoveredResult === resultIndex) { clearCompDerivedPreview(); decision.hoveredResult = null; renderReview(); }
+        });
+        row.addEventListener("click", () => {
+          clearTimeout(hoverTimer);
+          previewMusicBrainzResult(decision, resultIndex, true);
+        });
         familyHost.append(row);
         if (selected) {
           const rowActions = node("div", "musicbrainz-release-actions");
@@ -4461,6 +4473,7 @@ async function loadMusicBrainzArtworkPreview(decision, index) {
     history?.pending.delete(option.id);
     option.artwork_preview_loading = false;
     const current = activeArtworkDecision();
+    if (current?.options?.[current.selectedResult] === option) renderProcessingStatus();
     if (current?.options?.[index] === option && musicBrainzPreviewOption(current) === option) {
       // A late preview must never replace a row under the pointer between down and click.
       if (current.selectedResult === index && current.jobKind !== "direct-musicbrainz") renderMusicBrainzWorkspace();
@@ -4471,7 +4484,7 @@ async function loadMusicBrainzArtworkPreview(decision, index) {
   }
 }
 function previewMusicBrainzResult(decision, index, selected = false) {
-  if (state.pendingCompWrite || decision !== activeArtworkDecision()) return;
+  if (state.pendingCompWrite || decision !== activeArtworkDecision() || processingBlocked()) return;
   clearCompDerivedPreview();
   if (selected) {
     if (decision.selected?.uploaded && decision.selectedResult !== index) decision.selected = null;
@@ -4493,6 +4506,7 @@ function previewMusicBrainzResult(decision, index, selected = false) {
   renderReview();
   if (selected && musicBrainzArtworkSource(decision.options[index])) autoCompThumbnail(decision);
   else void loadMusicBrainzArtworkPreview(decision, index);
+  if (selected) renderProcessingStatus();
 }
 function musicBrainzExistingPreview(decision = activeArtworkDecision()) {
   if (decision?.kind !== "musicbrainz-results") return null;

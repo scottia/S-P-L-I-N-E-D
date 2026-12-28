@@ -174,6 +174,42 @@ def exercise(browser):
         page.locator("#musicbrainzReview .musicbrainz-filter select").last.select_option(label="Album")
         assert results.count() == 1 and results.first.get_attribute("data-release-index") == "2"
 
+    # Hold a selected cover request open. A passing hover must not fetch,
+    # and neither clicking nor submitting Advanced IDs can race the preview.
+    page.evaluate("""() => {
+      window.beforePreview = window.fetch;
+      window.previewCalls = [];
+      window.fetch = (url,options) => {
+        if (url === "/api/musicbrainz/artwork-preview" || url === "/api/jobs/action") {
+          previewCalls.push(url);
+          return new Promise(resolve => {window.finishPreview = resolve});
+        }
+        return beforePreview(url,options);
+      };
+      state.queuedDecision.selectedResult=null;
+      state.queuedDecision.releaseTypeFilter="";
+      renderMusicBrainzWorkspace();
+      const rows=$("musicbrainzReview").querySelectorAll(".musicbrainz-release-row");
+      rows[1].dispatchEvent(new Event("pointerenter"));
+      rows[1].dispatchEvent(new Event("pointerleave"));
+    }""")
+    page.wait_for_timeout(250)
+    assert page.evaluate("previewCalls") == []
+    results.first.evaluate("row=>row.click()")
+    assert page.evaluate("""()=>processingBlocked() && $("processingPhase").textContent==="In process"
+      && $("processingDetail").textContent.includes("MusicBrainz cover")
+      && $("musicbrainzButton").getAttribute("aria-disabled")==="true" """)
+    page.evaluate("""()=>{
+      const form=$("musicbrainzReview").querySelector(".musicbrainz-authority-fields");
+      form.elements.artist.value="Artist";
+      form.elements.artist.dispatchEvent(new Event("input"));
+      form.requestSubmit();
+      $("musicbrainzButton").click();
+    }""")
+    assert page.evaluate("previewCalls") == ["/api/musicbrainz/artwork-preview"]
+    page.evaluate("""()=>{window.fetch=beforePreview; finishPreview(Response.json({image:""}))}""")
+    page.wait_for_function("()=>!processingBlocked()",timeout=3000)
+
     # Album COMP reports have no focused artist. Exercise the actual cards
     # and confirmation dialog before shortening the thousand-row fixture.
     page.evaluate("""() => {
@@ -784,6 +820,27 @@ def exercise(browser):
     retry.wait_for(state="visible", timeout=3000)
     launch.click(timeout=3000)
     retry.wait_for(state="hidden", timeout=3000)
+
+    # Direct album searches own the status bar before the first poll, even
+    # if another action tries to start in the very same turn.
+    page.evaluate("""()=>{
+      window.releaseCalls=0;
+      window.fetch=(url,options)=>{
+        if(url!=="/api/musicbrainz")return oldFetch(url,options);
+        ++releaseCalls;
+        return new Promise(resolve=>{window.releaseResult=resolve});
+      };
+      $("musicbrainzButton").click();
+      $("musicbrainzButton").click();
+      chooseMusicBrainz();
+    }""")
+    assert page.evaluate("""()=>releaseCalls===1 && processingBlocked()
+      && $("processingPhase").textContent==="In process"
+      && $("processingDetail").textContent.includes("Searching MusicBrainz")
+      && $("musicbrainzButton").getAttribute("aria-disabled")==="true" """)
+    page.evaluate("""()=>releaseResult(Response.json([]))""")
+    page.wait_for_function("()=>!processingBlocked()",timeout=3000)
+    page.evaluate("""()=>{clearQueuedDecision();window.fetch=oldFetch}""")
 
     # Leave both kinds of report untouched while the initial checks finish.
     # A pending track with no local match must never auto-start a review.

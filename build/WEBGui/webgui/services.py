@@ -3235,34 +3235,49 @@ class Services:
         with closing(self.catalog.connect()) as db:
             return directory.corroborates(db, track, embedded_track_artwork_bytes)
 
-    def _comp_track_authority_validated(self, path):
-        """Validate the file's current Recording/Artist relationship."""
+    def _verified_comp_evidence(self, path, record):
+        """Keep the IDs we actually checked, without rewriting the Navidrome import."""
         try:
             track = core.read_track(Path(path))
-            if self._navidrome_comp_match(track):
-                return True
-            options = core.compilation_credential_options(
-                self.runtime.config_file, self.runtime.cfg
-            )
-            resolution = core.compilation_resolve_interactive_identity(
-                core.Http(),
-                self.runtime.config_file,
-                self.runtime.cfg,
-                track,
-                options,
-                include_artist_albums=False,
-            )
+            recording = core.valid_mbid(str(track.recording_mbid or ""))
+            artists = compilation._mbids(track.artist_mbid)
+            indexed_recording = str(record.get("musicbrainz_recordingid") or "").strip().lower()
+            indexed_artists = str(record.get("musicbrainz_artistid") or "").strip()
+            if (not recording or not artists or (indexed_recording and indexed_recording != recording.lower())
+                    or (indexed_artists and compilation._mbids(indexed_artists) != artists)):
+                core.debug_log("comp.direct.identity missing_or_conflicting_ids")
+                return None
+            directory = self.catalog.navidrome_directory
+            if directory and not (indexed_recording and indexed_artists):
+                # A blank imported field is not a conflict. Require the same
+                # indexed song and check any IDs on its individual credits.
+                with closing(self.catalog.connect()) as db:
+                    source = db.raw.execute(
+                        "SELECT title,artist,recording,participants FROM public.tracks "
+                        "WHERE source_track=%s AND album_key=%s",
+                        (record["track_key"], record["album_key"]),
+                    ).fetchone()
+                if not source or not directory.matches_import(track, source):
+                    return None
+                credits = json.loads(source["participants"])["roles"]["artist"]
+                if any(compilation._mbids(c.get("mbzArtistId")) - artists for c in credits):
+                    return None
+            if not self._navidrome_comp_match(track):
+                options = core.compilation_credential_options(self.runtime.config_file, self.runtime.cfg)
+                resolution = core.compilation_resolve_interactive_identity(
+                    core.Http(), self.runtime.config_file, self.runtime.cfg, track, options,
+                    include_artist_albums=False,
+                )
+                if not all(getattr(resolution, key, "") == "valid" for key in
+                           ("identity_status", "recording_status", "artist_status")):
+                    return None
+            return dict(record, musicbrainz_recordingid=recording, musicbrainz_artistid="; ".join(sorted(artists)))
         except Exception as error:
             core.debug_log(
                 "compilation.direct.authority_validation_failed "
                 f"file={str(path)!r} error={type(error).__name__!r}"
             )
-            return False
-        return bool(
-            getattr(resolution, "identity_status", "") == "valid"
-            and getattr(resolution, "recording_status", "") == "valid"
-            and getattr(resolution, "artist_status", "") == "valid"
-        )
+            return None
 
     def _write_comp_resize(self, db, row, record, body, resize):
         """Write only after the reviewed track and its completion row are locked."""
@@ -3766,14 +3781,14 @@ class Services:
             row["album_key"], [track_key]
         )
         refreshed = refreshed_rows[0] if refreshed_rows else record
-        with provider_requests.musicbrainz_lookup() as lookup:
-            authority_validated = matched or self._comp_track_authority_validated(path)
+        with provider_requests.musicbrainz_lookup(share_failures=True) as lookup:
+            evidence = refreshed if matched else self._verified_comp_evidence(path, refreshed)
         completed = self._record_comp_track_artwork(
             row,
-            refreshed,
+            evidence or refreshed,
             body,
             outcome,
-            authority_validated=authority_validated,
+            authority_validated=evidence is not None,
             navidrome_match=matched,
         )
         if not matched:

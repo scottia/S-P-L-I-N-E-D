@@ -1751,18 +1751,40 @@ def resolve_interactive_identity_matches(
     artist_resolved_but_mismatched = False
     resolved_artists: list[tuple[str, str, int]] = []
     warnings: list[str] = []
-    for artist_mbid in artist_mbids:
-        artist, error = _request_musicbrainz_entity(
-            http,
-            f"{core.MB_BASE}/artist/{artist_mbid}",
-            {"inc": "aliases", "fmt": "json"},
-            headers,
-            options,
-            "Artist",
+    tagged_recording_mbid = recording_mbids[0] if len(recording_mbids) == 1 else ""
+
+    def read_recording():
+        return _request_musicbrainz_entity(
+            http, f"{core.MB_BASE}/recording/{tagged_recording_mbid}",
+            {"inc": "artist-credits+releases+release-groups+work-rels", "fmt": "json"},
+            headers, options, "Recording",
         )
+
+    # The recording already includes canonical artist IDs and names. Reuse
+    # that response only for an unambiguous credit. Keep the alias lookup
+    # for incomplete credits, name changes and multi-artist decisions.
+    fetched = None
+    credited_artist = None
+    if tagged_recording_mbid and len(artist_mbids) == 1:
+        fetched = read_recording()
+        credits = (fetched[0] or {}).get("artist-credit") or []
+        expected_name = _artist_name_key(tagged_artist_credit)
+        for credit in credits:
+            artist = credit.get("artist") if isinstance(credit, dict) else None
+            if (isinstance(artist, dict) and str(artist.get("id") or "").casefold() == artist_mbids[0]
+                    and expected_name and _artist_name_key(artist.get("name")) == expected_name):
+                credited_artist = artist
+                break
+    for artist_mbid in artist_mbids:
+        artist = credited_artist
         if artist is None:
-            last_error = error
-            continue
+            artist, error = _request_musicbrainz_entity(
+                http, f"{core.MB_BASE}/artist/{artist_mbid}",
+                {"inc": "aliases", "fmt": "json"}, headers, options, "Artist",
+            )
+            if artist is None:
+                last_error = error
+                continue
         artist_name = str(artist.get("name") or "").strip()
         # A single verified Artist can own the whole credit, even when its
         # name contains a collaboration separator (for example, AC/DC).
@@ -1816,7 +1838,6 @@ def resolve_interactive_identity_matches(
     exact_valid = False
     searched_title = False
     friendly_title = local_title
-    tagged_recording_mbid = recording_mbids[0] if len(recording_mbids) == 1 else ""
     recording_status = recording_input_status
     exact_error = (
         "The track has no MusicBrainz Recording ID."
@@ -1824,17 +1845,7 @@ def resolve_interactive_identity_matches(
         else "The track has an invalid MusicBrainz Recording ID."
     )
     if tagged_recording_mbid:
-        recording, error = _request_musicbrainz_entity(
-            http,
-            f"{core.MB_BASE}/recording/{tagged_recording_mbid}",
-            {
-                "inc": "artist-credits+releases+release-groups+work-rels",
-                "fmt": "json",
-            },
-            headers,
-            options,
-            "Recording",
-        )
+        recording, error = fetched if fetched is not None else read_recording()
         if recording is None:
             exact_error = error
             recording_status = (
@@ -1864,11 +1875,11 @@ def resolve_interactive_identity_matches(
                 "official release was found."
             )
 
-        if recording is not None:
+        if recording is not None and include_artist_albums:
             # An ineligible edition or a featured credit used to go straight
             # to Work. The first related compilation could then end the search.
             direct = bool(candidates)
-            if include_artist_albums and not any(item.artist_album for item in candidates):
+            if not any(item.artist_album for item in candidates):
                 searched_title = bool(local_title or friendly_title)
                 albums, warning = _compilation_artist_albums(
                     core, http, headers, options, candidates, focused_artist_mbid,
@@ -1891,8 +1902,8 @@ def resolve_interactive_identity_matches(
                 if work_error and not work_candidates:
                     warnings.append(work_error)
 
-    # Broader recovery only runs when there is still no usable release.
-    if not candidates and local_title:
+    # Direct embed verification needs the identity, never release suggestions.
+    if include_artist_albums and not candidates and local_title:
         for candidate_artist_mbid, candidate_artist_name, _artist_score in resolved_artists:
             query = (
                 f"{_recording_title_clause(local_title)} "
@@ -1919,7 +1930,7 @@ def resolve_interactive_identity_matches(
             if candidates:
                 break
 
-    if exact_valid and not candidates and local_title:
+    if include_artist_albums and exact_valid and not candidates and local_title:
         albums, search_error = _same_title_artist_album_candidates(
             core, http, headers, options, focused_artist_mbid, friendly_artist, local_title,
         )

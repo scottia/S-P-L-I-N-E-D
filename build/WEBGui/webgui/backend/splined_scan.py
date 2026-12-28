@@ -1793,6 +1793,7 @@ def run_manual_compilation_album(
                     original_track=track if not remote_search_requested else None,
                     album_tracks=state.setdefault("comp_local_album_tracks", {}),
                 )
+                library_candidates = sum(bool(row.get("source_album_key")) for row in discovery_existing_rows)
                 discovery_existing_rows = _manual_emit_existing_artwork(
                     discovery_existing_rows,
                     cache,
@@ -1815,6 +1816,14 @@ def run_manual_compilation_album(
                     discovery_results = list(discovery_cache[cache_key])
                     discovery_identity = identity_cache.get(cache_key)
                     used_discovery_cache = True
+                core.debug_log(
+                    f"comp.local.check library_candidates={library_candidates} matches={comp_matches} "
+                    f"related={sum(bool(row.get('related')) for row in discovery_existing_rows)} "
+                    f"local_first={local_first} explicit_remote={remote_search_requested} "
+                    f"cached={used_discovery_cache} elapsed_ms={int((core.time.perf_counter() - discovery_started) * 1000)}"
+                )
+                if not local_first and not discovery_results:
+                    core.emit_ui("activity", category="authority", state="searching", source="musicbrainz")
                 options = None if local_first else _manual_musicbrainz_options(config_file, cfg, state)
                 with provider_requests.musicbrainz_lookup(retry_musicbrainz, share_failures=True) as lookup:
                     retry_musicbrainz = False

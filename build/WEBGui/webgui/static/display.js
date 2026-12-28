@@ -973,10 +973,12 @@ const displayProfiles = (() => {
       setText(status, compReads.preview ? "Loading Art" : "Checking Art");
       return;
     }
+    if (loadingSelectedRelease()) { setText(status, "Loading cover"); return; }
     if (task === "report") {
       const running = state.jobs.find(job => job.kind === "comp" && job.state === "running");
       const message = running?.progress?.message || "";
-      const phase = message.startsWith("Checking track credits") ? "Checking credits"
+      const phase = /^(Searching MusicBrainz|MusicBrainz retry)/.test(message) ? "MusicBrainz"
+        : message.startsWith("Checking track credits") ? "Checking credits"
         : message.startsWith("Verifying COMP artwork") ? "Verifying Art"
         : message.startsWith("Preparing COMP artwork") ? "Preparing Art"
         : message.startsWith("Embedding COMP artwork") || state.pendingCompWrite ? "Embedding" : "";

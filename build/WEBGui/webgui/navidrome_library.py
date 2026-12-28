@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from hashlib import sha256
 import json
+import os
 import logging
 import re
 import threading
@@ -44,6 +45,7 @@ class Directory:
         self.track_locations = {}
         self.comp = set()
         self.primary = set()
+        credit_ids = defaultdict(set)
         pending = defaultdict(set)
         self.comp_song = {}
         for t in tracks:
@@ -53,6 +55,18 @@ class Directory:
             primary = data.get("artist_id")
             if not primary or primary not in self.artists or t.credits != [c["id"] for c in roles["artist"]]:
                 raise ValueError("Invalid Navidrome track credits")
+            # Some servers supply the artist MBID only on song credits.
+            # Never assign a multi-artist tag to one of its participants.
+            for credit in roles["artist"]:
+                key = credit["id"]
+                if self.identities.get(key) != key:
+                    continue
+                values = [credit.get("mbzArtistId")]
+                if len(t.credits) == 1 and key == primary:
+                    values.append(data.get("mbz_artist_id"))
+                for value in values:
+                    if isinstance(value, str) and (mbid := library.mbid(value)):
+                        credit_ids[key].add(mbid)
             self.primary.add(primary)
             if t.song_key:
                 self.song_keys[_review_title(t.title)].add(t.song_key)
@@ -75,10 +89,16 @@ class Directory:
                 self.appearances[credit][t.album_key].append(t.path)
             if t.compilation:
                 self.comp.add(t.album_key)
-                if t.song_key and not t.release_id:
-                    song = self._song_identity(t)
-                    pending[song].add(t.source_track)
-                    self.comp_song[t.source_track] = (song, _review_title(t.title))
+        # Resolve once after seeing the whole import, so conflicting credits
+        # cannot join distinct artist rows or depend on track order.
+        for key, ids in credit_ids.items():
+            if len(ids) == 1:
+                self.identities[key] = next(iter(ids))
+        for t in tracks:
+            if t.compilation and t.song_key and not t.release_id:
+                song = self._song_identity(t)
+                pending[song].add(t.source_track)
+                self.comp_song[t.source_track] = (song, _review_title(t.title))
         # Artist albums can supply several songs. A verified embedded cover
         # can only supply the same song and artist credits in another COMP.
         self.comp_by_song = pending
@@ -299,7 +319,13 @@ class Directory:
             # between imports, so look in this specific album folder now.
             folder = Path(source["path"]).parent
             cover = None
-            for name in library.COVERS:
+            try:
+                with os.scandir(path.parent) as files:
+                    names = [f.name for f in files if f.name.casefold() in library.COVERS
+                             and f.is_file(follow_symlinks=False)]
+            except OSError:
+                names = []
+            for name in sorted(names, key=lambda n: (library.COVERS.index(n.casefold()), n != n.casefold(), n)):
                 try:
                     candidate = library.media({"music": self.music}, (folder / name).as_posix())
                     if candidate.parent == path.parent and candidate.is_file():

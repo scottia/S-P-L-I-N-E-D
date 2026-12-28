@@ -22,7 +22,7 @@ def album_search_retry_notice(event, payload):
     if event == "activity" and payload.get("category") == "authority" and payload.get("source") == "musicbrainz":
         if payload.get("state") == "retry":
             return payload["message"]
-        if payload.get("state") == "renewed":
+        if payload.get("state") in ("searching", "renewed"):
             return "Searching MusicBrainz…"
         if payload.get("state") == "done":
             return ""

@@ -1502,6 +1502,56 @@ class Postgres(unittest.TestCase):
             self.assertEqual(status(0)["status"], "green")
             self.assertFalse(status(0)["cover_match_sha256"])
 
+    def test_direct_verified_comp_cover_is_available_in_another_report_immediately(self):
+        from webgui.services import core, scan
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root/"v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        rows = navidrome_api(self, store)
+        second = "dddddddd-dddd-4ddd-addd-dddddddddddd"
+        for row, recording in zip(rows, [RECORDING, second]):
+            row.update(compilation=True, mbzRecordingID=recording)
+            row["participants"]["artist"] = [{"id": "A", "mbzArtistId": ARTIST}]
+            # No top-level mbzArtistId on this Navidrome import.
+            tags = ID3(music / row["path"])
+            tags.add(UFID(owner="http://musicbrainz.org", data=recording.encode()))
+            tags.save()
+        target = music / rows[1]["path"]
+        original = target.read_bytes()
+        app = create_app(store, token=TOKEN, start_worker=False)
+        client = self.enterContext(TestClient(app))
+        enroll(client)
+        app.state.context.navidrome_imports.refresh(manual=True)
+        service = app.state.context.require()
+        service.runtime.cfg["mode"] = "write"
+        targets = [dict(album_id="nd:house:1:Compilations", track_key="Compilations1")]
+        self.assertFalse(service.comp_local_matches("", targets))
+        image = BytesIO()
+        Image.new("RGB", (service.catalog.comp_thumbnail_side,) * 2, "blue").save(image, "JPEG")
+        payload = dict(album_id="nd:house:1:Record", track_key="Record1", image=service.catalog.image(image.getvalue()))
+        prepared = service.prepare_comp_thumbnail(payload)
+        checked = Mock(identity_status="valid", artist_status="valid", recording_status="valid")
+        with patch.object(core, "compilation_credential_options", return_value=Mock()), \
+                patch.object(core, "compilation_resolve_interactive_identity", return_value=checked) as mb:
+            result = service.embed_comp_track(dict(payload, prepared_id=prepared["prepared_id"],
+                                                   prepared_sha256=prepared["sha256"]))
+            self.assertTrue(result["completed"])
+            offer, = service.comp_local_matches("", targets)
+            self.assertTrue(offer["verified_comp"])
+            self.assertEqual(offer["keys"], ["Compilations1"])
+            choices = service._comp_local_artwork_rows(store.config_file, service.runtime.cfg,
+                core.read_track(target), current_album_path=target.parent, include_artist_albums=True)
+            eligible, = scan._manual_emit_existing_artwork(choices, root)
+            self.assertEqual(eligible["comp_match"], "navidrome")
+            indexed, = service.indexed_tracks(payload["album_id"], ["Record1"])
+            self.assertFalse(indexed["musicbrainz_artistid"])
+            conflict = dict(indexed, musicbrainz_artistid=second)
+            self.assertIsNone(service._verified_comp_evidence(music / rows[0]["path"], conflict))
+            mb.assert_called_once()
+        self.assertEqual(target.read_bytes(), original)
+
     def test_comp_reuses_verified_cover_across_compilations(self):
         from webgui.services import core, scan, compilation
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -2357,6 +2407,52 @@ class Postgres(unittest.TestCase):
                     self.assertEqual(first["comp_match"], "navidrome")
                     self.assertEqual(Path(first["cover_path"]), music / "Record/cover.png")
                 self.assertEqual(choose.call_count, 2)
+
+    def test_comp_uses_local_credit_ids_and_mixed_case_cover_before_musicbrainz(self):
+        from webgui.services import core, scan
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        cover = music / "Record/Cover.PNG"
+        (music / "Record/cover.png").rename(cover)
+        store = setup(root/"v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        artists = [dict(id=k, name=k, roles=["artist"]) for k in ("A", "Alias", "Guest", "Owner")]
+        rows = navidrome_api(self, store, artists=artists)
+        rows[0].update(artistId="Alias")
+        rows[0]["participants"]["artist"][0].update(id="Alias", mbzArtistId=ARTIST)
+        rows[1]["participants"]["artist"][0].update(mbzArtistId=ARTIST)
+        path = music / rows[1]["path"]
+        track = core.read_track(path)
+        targets = [dict(album_id="nd:house:1:Compilations", track_key="Compilations1")]
+        app = create_app(store, token=TOKEN, start_worker=False)
+        with TestClient(app) as client:
+            enroll(client)
+            service = app.state.context.require()
+            imports = app.state.context.navidrome_imports
+            imports.refresh(manual=True)
+            self.assertEqual([r["keys"] for r in service.comp_local_matches("", targets)], [["Compilations1"]])
+            with patch.object(core, "emit_ui") as emit, patch.object(scan, "_manual_musicbrainz_options") as mb, \
+                    patch.object(scan, "_manual_choose_release", return_value=("exit-album", None, {})) as choose:
+                scan.run_manual_compilation_album(
+                    core.AlbumDir(path.parent, [path]), [track], http=Mock(), config_file=store.config_file,
+                    cfg={"mode": "read"}, sources=[], cache=root, format_order=[], summary=core.Summary(),
+                    api_queried=set(), unresolved_items=[], state={},
+                    target_track_paths={str(path)}, local_artwork_lookup=service._comp_local_artwork_rows,
+                    selected_artist_name="Artist", selected_artist_id=ARTIST, musicbrainz_results_first=True)
+            mb.assert_not_called()
+            self.assertTrue(choose.call_args.kwargs["local_first"])
+            self.assertEqual(Path(choose.call_args.kwargs["existing_rows"][0]["cover_path"]).name, "Cover.PNG")
+            self.assertFalse(any(c.kwargs.get("state") == "searching" for c in emit.call_args_list))
+
+            # Conflicting credit IDs on a second song cannot join two artists.
+            another = dict(rows[0], id="Record2", path="Record/other.mp3", title="Other",
+                           participants={"artist": [{"id": "Alias", "mbzArtistId": RECORDING}]})
+            (music / another["path"]).write_bytes(path.read_bytes())
+            rows.append(another)
+            imports.refresh(manual=True)
+            self.assertFalse(service.comp_local_matches("", targets))
+            self.assertFalse(service._navidrome_comp_match(track))
 
     def test_related_covers_keep_musicbrainz_fallback(self):
         from types import SimpleNamespace
