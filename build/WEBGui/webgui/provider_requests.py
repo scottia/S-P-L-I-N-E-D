@@ -170,7 +170,11 @@ class MusicBrainzRequests:
             raise
         previous = self.last_start
         if previous is not None:
-            self._wait_until(previous + options.min_delay, check_cancelled)
+            # A cancelled waiter must not occupy the lock for a pacing interval.
+            deadline = previous + options.min_delay
+            if deadline > time.perf_counter():
+                check_cancelled()
+                self._wait_until(deadline, check_cancelled)
         check_cancelled()
         self.last_start = time.perf_counter()
         response = None
@@ -187,12 +191,28 @@ class MusicBrainzRequests:
             raise ProviderDeferred("MusicBrainz attempt budget is zero")
         lookup = _active_lookup.get() or MusicBrainzLookup(False)
         key = ("renew", sha256(repr((data, options)).encode()).digest())
+
+        def before_redirect(response, **kwargs):
+            # Keep a successful in-flight rotation. Only a redirect would
+            # dispatch a further request inside requests.post().
+            if response.is_redirect:
+                try:
+                    check_cancelled()
+                    # requests drains this body before following Location.
+                    # STOP can arrive while that read is still blocked.
+                    _ = response.content
+                    check_cancelled()
+                except Exception:
+                    response.close()
+                    raise
+
         check_cancelled()
         with self.lock:
             try:
                 response = self._send(
                     key, lookup, options, check_cancelled, timing,
-                    lambda: requests.post(url, data=data, headers=headers, timeout=options.recording_timeout),
+                    lambda: requests.post(url, data=data, headers=headers, timeout=options.recording_timeout,
+                                          hooks={"response": before_redirect}),
                 )
             except requests.exceptions.SSLError:
                 raise

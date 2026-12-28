@@ -39,7 +39,7 @@ from PIL import Image, ImageOps
 
 from interaction.status import active as ui_active
 from interaction.status import cancelled as ui_cancelled
-from interaction.status import emit as emit_ui, scan_preview, search_stop_event
+from interaction.status import emit as emit_ui, provider_worker, scan_preview, search_stop_event
 from interaction.status import read_input
 from interaction.picker_index import (
     should_ignore as picker_should_ignore,
@@ -1955,8 +1955,10 @@ class _SearchSession(requests.Session):
         return super().get_adapter(url)
 
     def send(self, request, **kwargs):
-        # requests follows CAA redirects via send(), including after STOP.
-        if self.stop_event is not None and self.stop_event.is_set():
+        # Includes follow-up calls and each redirect inside requests.
+        if self.stop_event is None:
+            _check_request_cancelled()
+        elif self.stop_event.is_set():
             raise InteractionCancelled()
         return super().send(request, **kwargs)
 
@@ -2243,7 +2245,7 @@ def _mb_refresh_token(config_file: Path, cfg: dict[str, Any], cred: dict[str, An
                 "client_secret": client_secret,
             },
             headers={"User-Agent": USER_AGENT},
-            options=options, check_cancelled=_check_mb_cancelled,
+            options=options, check_cancelled=_check_request_cancelled,
             timing=_mb_timing("renewal", options, "refresh"),
         )
     except provider_requests.ProviderDeferred as exc:
@@ -2370,7 +2372,7 @@ def lastfm_signature(params: dict[str, str], secret: str) -> str:
 
 
 
-def _check_mb_cancelled():
+def _check_request_cancelled():
     if ui_cancelled():
         raise InteractionCancelled()
 
@@ -2408,7 +2410,7 @@ def musicbrainz_request(http, url, *, params, headers, options):
 
     return provider_requests.musicbrainz.get(
         http, url, params=params, headers=headers, options=options,
-        report=report, check_cancelled=_check_mb_cancelled,
+        report=report, check_cancelled=_check_request_cancelled,
         timing=_mb_timing(entity + ("-search" if "query" in params else ""), options,
                           "bearer" if headers.get("Authorization", "").startswith("Bearer ") else "anonymous"),
     )
@@ -3410,7 +3412,9 @@ def discover_fallback(
         and (source != "musicbrainz" or bool(release_mbid))
     ]
 
+    @provider_worker
     def work(source: str) -> tuple[list[Ref], str | None]:
+        _check_request_cancelled()
         started = time.perf_counter()
         emit_ui(
             "activity",
@@ -3449,6 +3453,8 @@ def discover_fallback(
                 message=f"{provider_label(source)} returned {len(found)} reference(s) in {elapsed:.2f}s",
             )
             return found, None
+        except InteractionCancelled:
+            raise
         except Exception as exc:
             elapsed = time.perf_counter() - started
             emit_ui(
@@ -3488,11 +3494,10 @@ def discover_all(
     queried_sources: set[str] | None = None,
 ) -> tuple[list[Ref], list[tuple[str, str]]]:
     preview = scan_preview()
-    stop = search_stop_event()
 
+    @provider_worker
     def work(source: str) -> tuple[list[Ref], str | None]:
-        if stop is not None and stop.is_set():
-            raise InteractionCancelled()
+        _check_request_cancelled()
         if preview is not None:
             preview.start(provider_label(source))
         started = time.perf_counter()
@@ -3544,6 +3549,8 @@ def discover_all(
                 message=f"{provider_label(source)} returned {len(found)} reference(s) in {elapsed:.2f}s",
             )
             return found, None
+        except InteractionCancelled:
+            raise
         except Exception as exc:
             elapsed = time.perf_counter() - started
             event = "deferred" if isinstance(exc, provider_requests.ProviderDeferred) else "error"
@@ -3988,9 +3995,9 @@ def download_candidates(
     preview = scan_preview()
     stop = search_stop_event()
 
+    @provider_worker
     def work(ref: Ref) -> tuple[Candidate | None, str | None]:
-        if stop is not None and stop.is_set():
-            raise InteractionCancelled()
+        _check_request_cancelled()
         candidate = None
         if preview is not None:
             preview.start(provider_label(ref.source))
@@ -4018,6 +4025,7 @@ def download_candidates(
                 if resolved_url and not ref.url.startswith(NAVIDROME_INTERNAL_SCHEME):
                     ref.browser_url = resolved_url
                 artwork = read_bounded_artwork_response(response, stop=stop)
+            _check_request_cancelled()
             with Image.open(io.BytesIO(artwork)) as im:
                 if ref.source in {"musicbrainz", "coverartarchive"} and im.format == "MPO":
                     artwork, (width, height) = musicbrainz_still_png(im)
@@ -4047,6 +4055,8 @@ def download_candidates(
                 message=f"{provider_label(ref.source)} {width}×{height} downloaded in {elapsed:.2f}s",
             )
             return candidate, None
+        except InteractionCancelled:
+            raise
         except Exception as exc:
             elapsed = time.perf_counter() - started
             debug_log(
