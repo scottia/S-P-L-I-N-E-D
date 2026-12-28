@@ -1696,6 +1696,8 @@ class Postgres(unittest.TestCase):
             self.assertEqual(len(offers), 2)
             second = next(item for item in offers if item["title"] == "Second record")
             self.assertEqual(second["keys"], sorted(keys[1:]))
+            self.assertEqual((second["width"], second["height"]), (180, 180))
+            self.assertEqual(second["side"], service.runtime.cfg["output"]["embedded_thumbnail_size"])
             self.assertEqual({item["key"] for item in second["originals"]}, {"Second1", "Second2"})
             self.assertFalse(any("Alternate" in item["keys"] for item in offers))
             artist = service.comp_local_matches("A", [*targets, dict(album_id="nd:house:1:Compilations", track_key=keys[0])])

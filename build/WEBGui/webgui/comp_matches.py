@@ -73,6 +73,8 @@ def describe(service, artist_id, targets, cache):
             image = service.catalog.album_thumbnail_url(album)
         result.append(dict(ref=ref, album_ref=source["album_ref"], title=source["album_name"], artist=source["album_artist"],
                            year=source.get("year"), verified_comp=bool(verified), image=image,
+                           width=source["cover_width"], height=source["cover_height"],
+                           side=service.catalog.comp_thumbnail_side,
                            keys=sorted(source["match_keys"]), originals=[
                                dict(key=k, title=row["title"], artist=row["artist"], keys=sorted(matches))
                                for k, (row, matches) in source["originals"].items()]))
