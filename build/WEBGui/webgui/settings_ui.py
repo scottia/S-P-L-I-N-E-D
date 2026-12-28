@@ -371,7 +371,7 @@ SETTINGS_UI = {'contract_version': 1,
                            'default': False,
                            'runtimes': ['webgui'],
                            'help': 'On skips credit lookups. Off checks the local library first, then MusicBrainz. '
-                                   'Save COMP resizes existing covers to the preferred thumbnail size when needed. '
+                                   'Save COMP skips compilation covers and resizes individual track artwork when needed. '
                                    'Unconfirmed credits cannot verify other tracks.'},
                           {'path': 'webgui_ui.animate_webp_preview',
                            'label': 'Play Animated cover.webp Preview',

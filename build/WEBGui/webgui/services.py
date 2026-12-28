@@ -3483,14 +3483,15 @@ class Services:
 
     @serialized
     def save_existing_comp_artwork(self, artist_id, tracks, *, retry=False, accept_existing=False):
-        """Verify existing covers and resize only off-size fronts on an explicit Save COMP."""
+        """Verify track-specific covers and resize only those outside the preferred size."""
         results = []
         selected = self._comp_artwork_selection(artist_id, tracks)
         verified_identity = self._comp_identity_verifier()
         skip_identity = self.runtime.cfg.get("output", {}).get("skip_save_comp_identity_verification") is True
 
         for album, targets, indexed in selected:
-            covers = self.catalog.comp_cover_digests(Path(album["path"]))
+            # Re-scan once per Save, independent of the report's folder cache.
+            covers = tuple(self.catalog._comp_cover_entries(Path(album["path"]), fresh=True))
             resized_album = False
             for target in targets:
                 key = target["track_key"]
@@ -3500,7 +3501,7 @@ class Services:
                         reason, source, resized = self._save_existing_comp_track(
                             album, record, target["sha256"], partial(verified_identity, lookup=lookup),
                             skip_identity=skip_identity, accept_existing=accept_existing and not retry,
-                            allow_resize=not retry, repair=target.get("repair") is True,
+                            allow_resize=not retry, repair=target.get("repair") is True, covers=covers,
                         )
                     except scan.QueuedArtworkVerificationError:
                         reason, source, resized = "Resized artwork failed readback verification", "", {}
@@ -3509,10 +3510,9 @@ class Services:
                 if source == "unverified" and lookup.failure:
                     reason = lookup.failure
                 resized_album |= bool(resized)
-                digest = resized.get("artwork_sha256", target["sha256"])
-                cover_match = not reason and digest in covers
+                cover_match = source == "album-cover"
                 result = {"album_id": album["album_key"], "track_key": key, "saved": not reason, "reason": reason,
-                          "cover_match_sha256": digest if cover_match else "", **resized}
+                          "cover_match_sha256": "", "album_cover_match": cover_match, **resized}
                 if source == "unverified" and lookup.failure:
                     result["musicbrainz_retry"] = lookup.retry_info()
                 if source == "operator":
@@ -3525,7 +3525,8 @@ class Services:
                     f"key={sanitize_text(key, limit=150)!r} "
                     f"title={sanitize_text((record or {}).get('title'), limit=180)!r} "
                     f"outcome={'skipped' if reason else 'saved'} "
-                    f"resized={bool(resized)} cover_match={cover_match} identity={source or 'unchecked'} reason={reason!r}"
+                    f"resized={bool(resized)} cover_match={cover_match} "
+                    f"identity={'unchecked' if cover_match else source or 'unchecked'} reason={reason!r}"
                 ))
             if resized_album:
                 self.refresh_comp_track_baseline(album)
@@ -3615,7 +3616,7 @@ class Services:
         return {"reopened": len(tracks), "thumbnails": thumbnails}
 
     def _save_existing_comp_track(self, album, record, expected_sha256, verified_identity, *,
-                                  skip_identity, accept_existing, allow_resize, repair):
+                                  skip_identity, accept_existing, allow_resize, repair, covers):
         if record is None:
             return "Track is no longer indexed", "", {}
         path, folder = Path(record["path"]), Path(album["path"])
@@ -3625,6 +3626,10 @@ class Services:
         artwork = embedded_track_artwork_bytes(path, strict=True)
         if not artwork or hashlib.sha256(artwork).hexdigest() != expected_sha256:
             return "Artwork changed. Reopen the report to check it again", "", {}
+        # A stale report or a direct request must not promote the compilation
+        # cover, even when it already has the preferred dimensions.
+        if self.catalog.comp_album_front(folder, artwork, expected_sha256, entries=covers):
+            return "Embedded artwork matches the COMP album cover. Find track artwork.", "album-cover", {}
         resize = None
         with Image.open(BytesIO(artwork)) as image:
             side = self.catalog.comp_thumbnail_side
@@ -3633,6 +3638,8 @@ class Services:
                     return "Use Save COMP to resize the embedded artwork", "", {}
                 self.runtime.require_write()
                 body, image_format = self.catalog.prepare_comp_resize(image, side)
+                if self.catalog.comp_album_front(folder, body, hashlib.sha256(body).hexdigest(), entries=covers):
+                    return "Resized artwork matches the COMP album cover. Find track artwork.", "album-cover", {}
                 resize = _CompResize(artwork, before, image_format, side, repair)
                 artwork = body
             elif repair:

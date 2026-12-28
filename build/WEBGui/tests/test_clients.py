@@ -1098,6 +1098,80 @@ class Postgres(unittest.TestCase):
         self.assertFalse(save(items[1:2])[0]["saved"])
         self.assertEqual(paths[1].read_bytes(), originals[1])
 
+    def test_comp_placeholder_precedes_saved_size_and_rejects_stale_save(self):
+        from webgui.services import compilation
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store, _ = connected_categories(self, root)
+        disposable_postgres(self, store)
+        client = self.enterContext(TestClient(create_app(store, token=TOKEN, start_worker=False)))
+        enroll(client)
+        client.headers["X-Splined"] = "review"
+        self.assertEqual(client.post("/refresh").json(), {"tracks": 4})
+        service = client.app.state.context.require()
+        service.runtime.cfg["mode"] = "write"
+        service.runtime.cfg["output"]["embedded_thumbnail_size"] = 900
+        service.reload_settings()
+        group = client.get("/api/artist/comp-report?id=A").json()[0]
+        key = group["tracks"][0]["key"]
+        path = root / "music/Collections/Charts/track.mp3"
+        cover = path.with_name("CoVeR.PNG")
+        front = Image.new("RGB", (900, 900), "navy")
+        front.paste("yellow", (220, 270, 600, 750))
+        front.save(cover)
+        original = cover.read_bytes()
+
+        def status():
+            return service.catalog.comp_track_status(group["id"], key)
+
+        def embed(body, mime):
+            tags = ID3(path)
+            tags.setall("APIC", [APIC(mime=mime, type=3, data=body)])
+            tags.save(path)
+            return dict(album_id=group["id"], track_key=key, sha256=hashlib.sha256(body).hexdigest())
+
+        self.assertFalse(status()["album_cover_match"])
+        with patch.object(compilation, "replace_embedded_artwork", side_effect=AssertionError("write")), \
+             patch.object(service.catalog, "prepare_comp_resize", side_effect=AssertionError("resize")), \
+             patch.object(service, "_navidrome_comp_match", side_effect=AssertionError("identity lookup")):
+            for side in (900, 640, 1440):
+                with self.subTest(side=side):
+                    encoded = BytesIO()
+                    front.resize((side, side)).save(encoded, "JPEG", quality=90)
+                    target = embed(original, "image/png") if side == 900 else embed(encoded.getvalue(), "image/jpeg")
+                    before = path.read_bytes()
+                    # A new cover can appear between opening the report and saving.
+                    cover.rename(cover.with_name("alternate.png"))
+                    self.assertEqual(status()["save_existing_sha256"], target["sha256"])
+                    cover.with_name("alternate.png").rename(cover)
+                    item = status()
+                    self.assertTrue(item["album_cover_match"])
+                    self.assertFalse(item["save_existing_sha256"] or item["repairable"] or item["cover_match_sha256"])
+                    result = service.save_existing_comp_artwork("A", [target], accept_existing=True)[0]
+                    self.assertTrue(result["album_cover_match"])
+                    self.assertFalse(result["saved"] or status()["completed"])
+                    self.assertEqual(path.read_bytes(), before)
+                    self.assertEqual(cover.read_bytes(), original)
+        # Even very similar individual art is eligible if a detail differs.
+        front.paste("red", (400, 400, 460, 460))
+        other = BytesIO()
+        front.save(other, "PNG")
+        target = embed(other.getvalue(), "image/png")
+        self.assertEqual(status()["save_existing_sha256"], target["sha256"])
+        before = path.read_bytes()
+        service.runtime.cfg["output"]["skip_save_comp_identity_verification"] = True
+        self.assertTrue(service.save_existing_comp_artwork("", [target], accept_existing=True)[0]["saved"])
+        self.assertEqual(path.read_bytes(), before)
+        # A previously saved front at the old size must not become repairable
+        # when it is now the folder cover.
+        cover.write_bytes(other.getvalue())
+        service.runtime.cfg["output"]["embedded_thumbnail_size"] = 1200
+        service.reload_settings()
+        item = status()
+        self.assertTrue(item["album_cover_match"])
+        self.assertFalse(item["repairable"] or item["save_existing_sha256"])
+        self.assertFalse(service.save_existing_comp_artwork("", [dict(target, repair=True)])[0]["saved"])
+        self.assertEqual(path.read_bytes(), before)
+
     def test_comp_cover_match_reopens_only_verified_identical_covers(self):
         from webgui.services import core, compilation
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -1160,16 +1234,20 @@ class Postgres(unittest.TestCase):
                 return client.post("/api/fallback/reset-cover-matches",
                                    json={"tracks": items, "confirmed": True, **options})
 
+            # Reproduce a previously verified copy by adding the identical
+            # album front after the save. New saves reject that placeholder.
+            cover.unlink()
             with patch.object(core, "runtime_log") as log:
                 result = save(targets[:3] + [dict(targets[3], sha256="0"*64)])
-            self.assertEqual([r["cover_match_sha256"] for r in result], [digest, digest, "", ""])
+            self.assertEqual([r["saved"] for r in result], [True, True, True, False])
+            cover.write_bytes(common)
             self.assertFalse(result[3]["saved"])
             events = [args[1] for args, _ in log.call_args_list if args[1].startswith("comp.save.")]
             self.assertEqual(len(events), 5)
             for i, event in enumerate(events[:4]):
                 self.assertIn(f"jaar-{i}", event)
                 self.assertIn("outcome=saved" if i < 3 else "outcome=skipped", event)
-                self.assertIn(f"cover_match={i < 2}", event)
+                self.assertIn("cover_match=False", event)
                 self.assertNotIn(digest, event)
                 self.assertNotIn(str(folder), event)
             self.assertIn(result[3]["reason"], events[3])
@@ -1211,7 +1289,8 @@ class Postgres(unittest.TestCase):
             self.assertEqual([status(i)["reapply_matching"] for i in range(4)], [True, True, False, False])
             self.assertFalse(status(0)["save_existing_sha256"])
             self.assertFalse(save(targets[:1])[0]["saved"])
-            self.assertTrue(status(3)["save_existing_sha256"])
+            self.assertTrue(status(3)["album_cover_match"])
+            self.assertFalse(status(3)["save_existing_sha256"])
             self.assertEqual([path.read_bytes() for path in paths], original)
             self.assertEqual(cover.read_bytes(), common)
             with catalog.connect() as db:

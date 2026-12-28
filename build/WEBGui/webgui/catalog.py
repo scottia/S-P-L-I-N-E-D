@@ -29,7 +29,7 @@ from urllib.parse import quote, urlsplit
 from uuid import UUID
 import unicodedata
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageOps, ImageStat
 from mutagen import File as MutagenFile
 from mutagen.id3 import ID3, ID3NoHeaderError
 from mutagen.flac import Picture
@@ -452,6 +452,31 @@ def _comp_cover_digest(path, stamp):
 
 _cached_comp_cover_files = lru_cache(maxsize=128)(_comp_cover_files)
 _cached_comp_cover_digest = lru_cache(maxsize=256)(_comp_cover_digest)
+
+
+def _comp_cover_sample(source):
+    """Compare the full front in color, including resized/re-encoded copies."""
+    with Image.open(source) as image:
+        if image.width * image.height > 64 * 1024 * 1024:
+            return None
+        image.seek(0)
+        image.thumbnail((128, 128), Image.Resampling.LANCZOS)
+        front = ImageOps.exif_transpose(image)
+        return front.width / front.height, front.convert("RGB").resize((64, 64), Image.Resampling.LANCZOS)
+
+
+@lru_cache(maxsize=256)
+def _comp_folder_sample(path, stamp):
+    return _comp_cover_sample(path)
+
+
+def _same_comp_front(left, right):
+    if not left or not right or abs(left[0] / right[0] - 1) > .02:
+        return False
+    # Only exclude near-identical copies from bulk work. Similar layouts,
+    # matching dimensions or a single common color aren't sufficient evidence.
+    diff = ImageChops.difference(left[1], right[1])
+    return max(high for _, high in diff.getextrema()) <= 18 and max(ImageStat.Stat(diff).rms) <= 3
 
 
 def animated_canonical_cover(folder: Path) -> bool:
@@ -5129,26 +5154,53 @@ class Catalog:
             })
         return list(groups.values())
 
-    def comp_cover_digests(self, folder: Path, *, fresh=False) -> set[str]:
-        """Only physical album covers count. Never compare resized display thumbnails."""
-        digests = set()
+    @staticmethod
+    def _comp_cover_entries(folder: Path, *, fresh=False):
         try:
             directory = folder.stat()
-            files = _comp_cover_files if fresh else _cached_comp_cover_files
-            digest = _comp_cover_digest if fresh else _cached_comp_cover_digest
+            # Two rapid renames can share a directory timestamp. Do not
+            # cache a transient listing while a folder is being updated.
+            recent = abs(time.time_ns() - directory.st_mtime_ns) < 1_000_000_000
+            files = _comp_cover_files if fresh or recent else _cached_comp_cover_files
             paths = files(folder, (directory.st_ino, directory.st_mtime_ns))
         except OSError:
-            return digests
+            return
         for path in paths:
             try:
                 stat = path.lstat()
                 if not S_ISREG(stat.st_mode):
                     continue
-                stamp = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+                yield path, (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            except OSError:
+                continue
+
+    def comp_cover_digests(self, folder: Path, *, fresh=False) -> set[str]:
+        """Saved Cover Match and reset always require the exact physical bytes."""
+        digests = set()
+        digest = _comp_cover_digest if fresh else _cached_comp_cover_digest
+        for path, stamp in self._comp_cover_entries(folder, fresh=fresh):
+            try:
                 digests.add(digest(path, stamp))
             except OSError:
                 continue
         return digests
+
+    def comp_album_front(self, folder: Path, artwork: bytes, digest: str, *, entries=None) -> bool:
+        """A compilation front is a placeholder, never a Save COMP resize source."""
+        if entries is None:
+            entries = list(self._comp_cover_entries(folder))
+        if not entries or not artwork:
+            return False
+        if any(_cached_comp_cover_digest(path, stamp) == digest for path, stamp in entries):
+            return True
+        sample = _comp_cover_sample(BytesIO(artwork))
+        for path, stamp in entries:
+            try:
+                if _same_comp_front(sample, _comp_folder_sample(path, stamp)):
+                    return True
+            except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+                continue
+        return False
 
     def comp_track_status(
         self, album_id: str, track_key: str, *, expected_artwork_sha256: str = "",
@@ -5189,6 +5241,7 @@ class Catalog:
         side = self.comp_thumbnail_side
         preferred = width == height == side
         if not recorded or recorded["outcome"] not in ("embedded-replaced", "embedded-existing"):
+            album_front = bool(width and height and self.comp_album_front(folder, artwork, digest))
             reset = bool(recorded and recorded["outcome"] == "embedded-unresolved"
                          and recorded["source_locator"] == "comp-cover-reset"
                          and digest and recorded["artwork_sha256"] == digest)
@@ -5196,7 +5249,9 @@ class Catalog:
                     "artwork_present": bool(width and height), "width": width, "height": height,
                     "thumbnail": _comp_row_thumbnail(artwork) if width and height else None,
                     "cover_match_sha256": "", "reapply_matching": reset,
-                    "save_existing_sha256": digest if width and height and not reset else "", "side": side}
+                    "album_cover_match": album_front,
+                    "save_existing_sha256": digest if width and height and not reset and not album_front else "",
+                    "side": side}
 
         # A repair verifies the newly written bytes before updating the saved
         # digest. Ordinary report reads must match the existing verified cover.
@@ -5208,10 +5263,12 @@ class Catalog:
                 "artwork_sha256": expected_artwork_sha256 or recorded["artwork_sha256"],
                 "status": states[condition], "width": width, "height": height, "side": self.comp_thumbnail_side,
             }, album_id)
-        repairable = bool(matches and width and height and not preferred)
+        album_front = bool(width and height and not (preferred and matches)
+                           and self.comp_album_front(folder, artwork, digest))
+        repairable = bool(matches and width and height and not preferred and not album_front)
         return {"status": states[condition], "completed": True,
                 "cover_match_sha256": digest if preferred and matches and digest in self.comp_cover_digests(folder) else "",
-                "reapply_matching": False,
+                "reapply_matching": False, "album_cover_match": album_front,
                 "repairable": repairable,
                 "width": width, "height": height, "side": side,
                 "artwork_present": bool(width and height), "save_existing_sha256": digest if repairable else "",

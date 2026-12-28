@@ -1007,7 +1007,8 @@ function applyCompTrackStatus(track, result) {
   delete track.checkStopped;
   if (revised === "check-error") track.checkError = result.checkError || "Thumbnail validation failed";
   if (revised === "green") { delete track.skipped; delete track.repairError; }
-  if (revised === "green" || (result.save_existing_sha256 && result.save_existing_sha256 !== track.save_existing_sha256)) {
+  if (revised === "green" || result.album_cover_match ||
+      (result.save_existing_sha256 && result.save_existing_sha256 !== track.save_existing_sha256)) {
     delete track.saveError;
     delete track.saveMusicBrainzRetry;
   }
@@ -1016,6 +1017,7 @@ function applyCompTrackStatus(track, result) {
   if (stable.includes(current) && !stable.includes(revised) && result.completed !== false) return;
   Object.assign(track, classification);
   if (revised === "green") {
+    track.album_cover_match = false;
     track.cover_match_sha256 = result.cover_match_sha256 || "";
     track.reapply_matching = false;
   }
@@ -1051,7 +1053,7 @@ function compClassificationKey(track, settings = activeMediaClassification()) {
   return rankedClassification(applicable, settings);
 }
 function compTrackNeedsArtwork(track) {
-  return displayedCompTrackStatus(track) === "blue" && track.artwork_present === false;
+  return compPendingCover(track) || (displayedCompTrackStatus(track) === "blue" && track.artwork_present === false);
 }
 function compReportTrackPending(track, status = displayedCompTrackStatus(track)) {
   return status === "blue" && (track.artwork_present != null || Boolean(track.image || track.save_existing_sha256));
@@ -1349,7 +1351,7 @@ function renderFallbackLibraryAlbums(list, albums) {
           node("span", "fallback-library-file", track.file),
           node("span", "fallback-library-select", selected ? "●" : "○"));
         row.addEventListener("click", () => runProcessingCommand("Loading COMP track · " + track.file,
-          () => selectFallbackTrack(track.key, false)));
+          () => selectFallbackTrack(track.key, true, false)));
         list.append(row);
       }
     }
@@ -2978,7 +2980,11 @@ async function saveCompArtwork(targets, artistId, retry = false) {
     const skipped = results.filter(result => !result.saved);
     for (const result of results) {
       const track = compReportGroups().find(group => group.id === result.album_id)?.tracks.find(t => t.key === result.track_key);
-      if (track && !result.saved) {
+      if (!result.saved && result.album_cover_match && track) {
+        assignVisibleCompTrackStatus(result.album_id, result.track_key, {
+          status: track.status, repairable: false, album_cover_match: true, save_existing_sha256: "",
+        });
+      } else if (track && !result.saved) {
         track.saveError = result.reason || "Could not verify the saved artwork";
         track.saveMusicBrainzRetry = result.musicbrainz_retry;
       }
@@ -3011,7 +3017,7 @@ async function resetCompCoverMatches(targets, artistId) {
   const name = artistId ? state.artist.name : state.album.name;
   const count = targets.length;
   if (!window.confirm(`Reset verification for ${count} saved cover match${count === 1 ? "" : "es"} in ${name}?\n\n` +
-      "The matching tracks in this search will move to Needs work, including matches in collapsed albums. " +
+      "The matching tracks in this search will move to Needs art, including matches in collapsed albums. " +
       "Music files and embedded images stay unchanged. Choose Reapply Matching there when ready.")) return;
   const selection = state.selectionRequest, report = state.compReportRequest;
   state.compBusy = true;
@@ -3022,7 +3028,7 @@ async function resetCompCoverMatches(targets, artistId) {
     for (const {album_id, track_key, sha256} of targets) {
       assignVisibleCompTrackStatus(album_id, track_key, {
         status: "blue", completed: false, repairable: false, save_existing_sha256: "", cover_match_sha256: "",
-        thumbnail: result.thumbnails[sha256], reapply_matching: true,
+        thumbnail: result.thumbnails[sha256], reapply_matching: true, album_cover_match: true,
       });
     }
     if (!artistId) artistCompReportCache = {artistId: "", groups: null, promise: null};
@@ -3032,7 +3038,7 @@ async function resetCompCoverMatches(targets, artistId) {
     $("fallbackReport").scrollTop = 0;
     if (artistId) syncSelectedArtistStatus();
     renderReview();
-    setStatus(`Reopened ${result.reopened} track${result.reopened === 1 ? "" : "s"} · Choose Reapply Matching in Needs work`);
+    setStatus(`Reopened ${result.reopened} track${result.reopened === 1 ? "" : "s"} · Choose Reapply Matching in Needs art`);
   } catch (error) { setStatus(error.message || "Unable to reset cover matches", "error"); }
   finally { state.compBusy = false; renderLibrary(); renderHero(); renderCandidates(); renderProcessingStatus(); }
 }
@@ -3054,6 +3060,12 @@ function compTrackVerified(track) {
 }
 function compCoverMatch(track) {
   return compTrackVerified(track) && !!track.cover_match_sha256;
+}
+// A pending copy of cover.* needs replacement. A saved copy belongs only
+// in Cover Match. An independent front awaits Save COMP, not discovery.
+function compPendingCover(track) {
+  return !track.checking && !track.checkStopped && !track.checkError &&
+    ["blue", "purple"].includes(track.status) && track.album_cover_match === true;
 }
 function compReportGroups() {
   if (state.editorMode === "artist" && state.compReportVisible) return state.compGroups;
@@ -3079,6 +3091,7 @@ function compRowLabel(track) {
   if (track.checking) return "Checking";
   if (track.checkStopped) return "Not checked";
   if (track.checkError || track.status === "check-error") return "Check failed";
+  if (compPendingCover(track)) return track.reapply_matching ? "Ready to rematch" : "Needs art";
   if (track.saveError) return "Needs review";
   if (track.skipped && !compTrackVerified(track)) return "Skipped";
   if (compTrackVerified(track)) return "Verified";
@@ -3096,7 +3109,7 @@ function compSaveTargets(groups) {
   for (const group of groups) for (const track of group.tracks) {
     const status = displayedCompTrackStatus(track);
     const repair = status === "purple" && track.repairable;
-    if (track.checking || track.checkStopped || track.checkError || track.skipped || track.reapply_matching ||
+    if (track.checking || track.checkStopped || track.checkError || track.skipped || track.reapply_matching || track.album_cover_match ||
         (status !== "blue" && !repair) || !track.save_existing_sha256) continue;
     const target = {album_id: group.id, track_key: track.key, sha256: track.save_existing_sha256};
     if (repair) target.repair = true;
@@ -3152,7 +3165,7 @@ function paintCompRow(entry) {
 }
 
 function compRowMatches(entry, view) {
-  return (view.filter === "coverMatch" ? entry.cover : view.filter !== "needsArt" || !entry.verified)
+  return (view.filter === "coverMatch" ? entry.cover : view.filter !== "needsArt" || entry.needsArt)
     && (!view.needle || entry.search.includes(view.needle));
 }
 
@@ -3234,15 +3247,16 @@ function patchCompChecks(changed) {
   let membershipChanged = false;
   for (const track of changed) {
     const entry = view.entries.get(track), section = entry.section;
-    const verified = compTrackVerified(track), cover = compCoverMatch(track);
+    const verified = compTrackVerified(track), cover = compCoverMatch(track), needsArt = compPendingCover(track);
     view.checking += Number(!!track.checking) - Number(entry.checking);
     view.covers += Number(cover) - Number(entry.cover);
+    view.needsArt += Number(needsArt) - Number(entry.needsArt);
     if (entry.verified !== verified) {
       view.verified += verified ? 1 : -1;
       section.verified += verified ? 1 : -1;
       paintCompAlbumProgress(section);
     }
-    Object.assign(entry, {verified, cover, checking: !!track.checking});
+    Object.assign(entry, {verified, cover, needsArt, checking: !!track.checking});
     if (track.reapply_matching) view.hasRematch = true;
     paintCompRow(entry);
     const match = compRowMatches(entry, view);
@@ -3277,7 +3291,7 @@ function patchCompChecks(changed) {
   if (membershipChanged) {
     const outside = $("trackSteps").hidden;
     compRowNavigation(view);
-    if (view.filter === "coverMatch" && outside !== $("trackSteps").hidden) displayProfiles.sync();
+    if (view.filter !== "allTracks" && outside !== $("trackSteps").hidden) displayProfiles.sync();
   }
   // The completion path renders the final commands from authoritative evidence.
   if (!view.checking) return;
@@ -3285,7 +3299,7 @@ function patchCompChecks(changed) {
   $("trackMeter").value = view.verified;
   $("trackProgress").textContent = `${view.verified} of ${total} verified`;
   $("reportScope").textContent = `${view.sections.length} ${view.sections.length === 1 ? "album" : "albums"} · ${view.checking} checking`;
-  $("needsArt").textContent = `Needs work\n(${total - view.verified})`;
+  $("needsArt").textContent = `Needs art\n(${view.needsArt})`;
   $("coverMatch").textContent = `Cover Match\n(${view.covers})`;
   if (membershipChanged || view.next?.verified)
     updateNextTrack(view, view.visible.find(entry => !entry.verified));
@@ -3330,7 +3344,7 @@ function renderCompRows(groups, busy, filterOnly) {
       groups.every((g, i) => compRowView.sections[i].group.tracks === g.tracks)) {
     return filterCompRows(compRowView, needle);
   }
-  const view = {scope, artist, busy, sections: [], entries: new Map(), verified: 0, covers: 0, checking: 0};
+  const view = {scope, artist, busy, sections: [], entries: new Map(), verified: 0, covers: 0, needsArt: 0, checking: 0};
   compRowView = view;
   let index = 0;
   report.hidden = false;
@@ -3362,12 +3376,13 @@ function renderCompRows(groups, busy, filterOnly) {
       const row = button("fallback-track");
       const current = selection?.album_id === group.id && selection.track_key === track.key;
       const entry = {row, group, track, section, current, order: view.entries.size, verified: compTrackVerified(track),
-        cover: compCoverMatch(track), checking: !!track.checking,
+        cover: compCoverMatch(track), needsArt: compPendingCover(track), checking: !!track.checking,
         search: [group.name, track.file, track.title, track.artist].join(" ").toLowerCase()};
       if (current) view.selected = entry;
       if (track.reapply_matching) view.hasRematch = true;
       if (entry.verified) { section.verified++; view.verified++; }
       if (entry.cover) view.covers++;
+      if (entry.needsArt) view.needsArt++;
       if (entry.checking) view.checking++;
       view.entries.set(track, entry);
       section.rows.push(entry);
@@ -3393,13 +3408,14 @@ function renderCompWorkspace(filterOnly = false) {
   const {tracks, verified, remaining, complete} = compReportProgress(groups);
   const busy = compReviewLocked();
   const writable = state.server?.mode === "write";
-  const pending = artist ? compBulkLaunchTargets(tracks) : fallbackCompLaunchTargets();
   const errors = tracks.filter(t => t.checkError || t.status === "check-error");
   const repairs = tracks.filter(t => t.status === "purple" && t.repairable);
   const checking = tracks.filter(t => t.checking).length;
   const resume = tracks.some(t => t.checkStopped);
   const {targets, retryTargets, retryInfo} = compSaveTargets(groups);
-  if (complete && state.compFilter === "needsArt") state.compFilter = "allTracks";
+  if (state.compFilter === "needsArt" && !checking && !resume && !tracks.some(compPendingCover))
+    state.compFilter = "allTracks";
+  const pending = artist ? compBulkLaunchTargets(tracks) : fallbackCompLaunchTargets();
   $("taskReport").classList.toggle("reviewing", busy);
   const {selected, visible, next} = renderCompRows(groups, busy, filterOnly);
   updateNextTrack(compRowView, next);
@@ -3407,7 +3423,7 @@ function renderCompWorkspace(filterOnly = false) {
   const resetTargets = coverTab ? visible.map(({group, track}) =>
     ({album_id: group.id, track_key: track.key, sha256: track.cover_match_sha256})) : [];
   // Explicit review can revisit green tracks without clearing their saved
-  // evidence. Needs work can resume a reset without including unrelated rows.
+  // evidence. Needs art can resume a reset without including unrelated rows.
   const rematch = coverTab ? visible.map(row => row.track) : state.compFilter === "needsArt"
     ? visible.map(row => row.track).filter(t => t.reapply_matching && t.status === "blue" && !t.completed &&
         !t.checking && !t.checkStopped && !t.checkError) : [];
@@ -3426,9 +3442,10 @@ function renderCompWorkspace(filterOnly = false) {
   if ($("trackProgress").textContent !== progress) $("trackProgress").textContent = progress;
   $("reportScope").textContent = `${groups.length} ${groups.length === 1 ? "album" : "albums"} · ` +
     (complete ? "Complete" : checking ? checking + " checking" : remaining + " remaining");
-  $("needsArt").disabled = !remaining;
+  $("needsArt").disabled = !compRowView.needsArt && !checking && !resume;
   $("allTracks").textContent = `All tracks\n(${tracks.length})`;
-  $("needsArt").textContent = `Needs work\n(${remaining})`;
+  $("needsArt").textContent = `Needs art\n(${compRowView.needsArt})`;
+  $("needsArt").title = "Unverified tracks still using the compilation cover. Tracks without an image are in All tracks.";
   $("coverMatch").textContent = `Cover Match\n(${tracks.filter(compCoverMatch).length})`;
   for (const id of ["allTracks", "needsArt", "coverMatch"])
     $(id).setAttribute("aria-pressed", String(state.compFilter === id));
@@ -3461,16 +3478,16 @@ function renderCompWorkspace(filterOnly = false) {
   $("reportSave").style.setProperty("--completed-artist", keyNameRule("ARTIST", ["artist_complete"]).hex);
   action("reportSave", `Save COMP (${targets.length})`, normalActions && targets.length,
     () => saveCompArtwork(targets, artistId));
-  $("reportSave").title = "Save COMP verifies existing covers across this report. Only covers outside your preferred size are resized and re-embedded.";
+  $("reportSave").title = "Save COMP verifies individual artwork across this report and resizes it only when needed. Compilation covers are skipped.";
   // The track search can replace view.visible without rebuilding this toolbar.
   // Read it at click time so a narrowed search cannot submit a stale selection.
-  action("reportLocal", "Local Matches", normalActions && !complete, () =>
+  action("reportLocal", "Local Matches", normalActions && compBulkLaunchTargets(tracks).some(t => !t.completed), () =>
     runAction(() => activateCandidateWork(signal => reviewLocalMatches(
       compRowView.visible.map(row => row.track), signal, true))));
-  $("reportLocal").title = "Find local covers for unfinished tracks in this view. Saved tracks are excluded.";
+  $("reportLocal").title = "Find replacements for compilation covers or missing artwork in this view.";
   action("reportLaunch", "Launch Review", normalActions && remaining && pending.length,
     () => runAction(activateCandidateWork));
-  $("reportLaunch").title = `Check local matches before reviewing ${pending.length} unfinished tracks`;
+  $("reportLaunch").title = `Check local matches before reviewing ${pending.length} tracks needing artwork`;
   const failure = t => t?.saveError || t?.checkError || t?.repairError;
   const issue = failure(selected?.track) ? selected.track : tracks.find(failure);
   const failed = issue ? compTrackTitle(issue) + " · " + failure(issue) : "";

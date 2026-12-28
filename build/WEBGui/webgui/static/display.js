@@ -713,7 +713,7 @@ const displayProfiles = (() => {
       const outside = $("trackSteps").hidden;
       $("fallbackReport").scrollTop = 0;
       searchCompRows();
-      if (state.compFilter === "coverMatch" && outside !== $("trackSteps").hidden) sync();
+      if (state.compFilter !== "allTracks" && outside !== $("trackSteps").hidden) sync();
     };
     $("showTracks").onclick = () => {
       const open = $("taskReport").classList.toggle("show-tracks");
@@ -973,6 +973,15 @@ const displayProfiles = (() => {
       setText(status, compReads.preview ? "Loading Art" : "Checking Art");
       return;
     }
+    if (task === "report") {
+      const running = state.jobs.find(job => job.kind === "comp" && job.state === "running");
+      const message = running?.progress?.message || "";
+      const phase = message.startsWith("Checking track credits") ? "Checking credits"
+        : message.startsWith("Verifying COMP artwork") ? "Verifying Art"
+        : message.startsWith("Preparing COMP artwork") ? "Preparing Art"
+        : message.startsWith("Embedding COMP artwork") || state.pendingCompWrite ? "Embedding" : "";
+      if (phase) { setText(status, phase); return; }
+    }
     const decision = activeArtworkDecision();
     const searching = state.artistArtSearch || findingAlbumArt() || compReviewSearching()
       || (decision?.search && currentAlbumSearch())
@@ -1048,9 +1057,9 @@ const displayProfiles = (() => {
     if (!mounted) return;
     const decision = activeArtworkDecision();
     const report = state.compReportVisible || state.editorMode === "fallback" && state.album;
-    // Keep an unrelated preview out of Cover Match without discarding edits.
+    // Keep unrelated previews out of the filtered tabs without discarding edits.
     // An active decision always keeps its editor, even if the search changes.
-    const outsideMatches = report && state.compFilter === "coverMatch" && $("trackSteps").hidden && !decision;
+    const outsideMatches = report && state.compFilter !== "allTracks" && $("trackSteps").hidden && !decision;
     const track = outsideMatches ? null : state.compReportVisible ? state.compTrack : state.fallbackTrack;
     const active = report ? "report" : artistArtworkActive() ? "art" :
       state.editorMode === "album" && state.album ? "album" : "artist";

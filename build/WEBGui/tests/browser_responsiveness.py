@@ -108,7 +108,8 @@ def exercise(browser):
       window.oldScroll=list.scrollTop;
       window.patch = (i,status,match=false) => {
         const item=state.fallbackTracks[i];
-        applyCompTrackStatus(item,{status,completed:status==="green",cover_match_sha256:match?"digest":""});
+        applyCompTrackStatus(item,{status,completed:status==="green",cover_match_sha256:match?"digest":"",
+          artwork_present:true,album_cover_match:status==="blue"});
         patchCompChecks([item]);
       };
       patch(1,"green",true);
@@ -121,7 +122,9 @@ def exercise(browser):
       && $("trackProgress").textContent==="2 of 994 verified"
       && $("coverMatch").textContent.includes("(1)")""")
     page.evaluate("""()=>{$("needsArt").click(); patch(99,"green",true)}""")
-    assert page.locator(".fallback-track:not([hidden])").count() == 991
+    # Only the one checked placeholder belongs here, not 990 unchecked tracks.
+    assert page.locator(".fallback-track:not([hidden])").count() == 1
+    assert page.locator("#needsArt").inner_text().endswith("(1)")
     page.evaluate("""()=>{$("coverMatch").click(); patch(54,"green",true)}""")
     assert page.locator(".fallback-track:not([hidden])").all_text_contents()[1].find("Song 54") >= 0
     page.evaluate("""()=>{ $("allTracks").click(); state.csrf="test";
@@ -188,7 +191,8 @@ def exercise(browser):
       window.savedFetch=fetch;window.savedReview=reviewJob;window.requests=[];
       const local=[6,7,8,500].map((i,j)=>{
         const size=[900,1200,1600,1200][j];
-        return Object.assign(state.fallbackTracks[i],{checking:false,width:size,height:size,
+        return Object.assign(state.fallbackTracks[i],{checking:false,width:size,height:size,artwork_present:true,
+          album_cover_match:i!==500,
           thumbnail:"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/%3E"});
       });
       const artwork={image:local[0].thumbnail,width:1800,height:1800,side:1200,originals:[]};
@@ -380,13 +384,60 @@ def exercise(browser):
     }""")
     assert page.evaluate("localRequests.length") == 2
 
-    # Ready, off-size, repairable and reset tracks can coexist in Needs work.
-    # Save COMP handles the first three together without prompting.
+    # An existing individual front is never a bulk discovery destination.
+    # Check the actual local scan and job payloads in both report modes.
+    page.evaluate("""async () => {
+      const check=(ok, msg)=>{if(!ok)throw Error(msg)};
+      const items=["Johnny Angel","The Loco-Motion","Hey Baby","The Wanderer","Missing","Saved"].map((title,i)=>({
+        title,key:"track"+i,file:i+".mp3",status:i===5?"green":"blue",completed:i===5,
+        side:1200,width:i===1||i===3?900:1200,height:i===1||i===3?900:1200,
+        artwork_present:i!==4,save_existing_sha256:i<2?"a".repeat(64):"",
+        album_cover_match:i===2||i===3,cover_match_sha256:i===5?"digest":""
+      }));
+      const sent=[];
+      const review=reviewJob;
+      reviewJob=async()=>{};
+      window.fetch=async (url,opts)=>{
+        const data=JSON.parse(opts.body);
+        sent.push(url==="/api/comp/local-matches"?data.tracks.map(t=>t.track_key)
+          :url==="/api/jobs"?data.payload.track_keys:data.groups[0].track_keys);
+        return Response.json(url==="/api/comp/local-matches"?[]:{id:"test"});
+      };
+      try {
+        for(const artist of [false,true]){
+          state.fallbackTracks=items;
+          state.compReportVisible=artist;
+          state.artist=artist?{id:"artist"}:null;
+          state.compGroups=artist?[{id:"comp",name:"Billboard",tracks:items}]:[];
+          state.editorMode=artist?"artist":"fallback";
+          renderCompWorkspace();
+          state.compFilter="needsArt";
+          renderCompWorkspace();
+          check(compRowView.visible.map(r=>r.track.key).join()==="track2,track3","Needs art scope");
+          check(compRowView.visible.every(r=>compRowLabel(r.track)==="Needs art"),"Placeholder label");
+          check($("reportSave").textContent==="Save COMP (2)" && compRowView.covers===1,"Separate counts");
+          if(artist)await launchArtistComp(); else await launchFallback();
+          check(sent.splice(0).map(keys=>keys.join()).join("|")==="track2,track3|track2,track3","Discovery scope");
+          state.compFilter="allTracks";
+          check(compBulkLaunchTargets(items).map(t=>t.key).join()==="track2,track3,track4","Missing art scope");
+          check(compSaveTargets(compReportGroups()).targets.map(t=>t.track_key).join()==="track0,track1","Save scope");
+        }
+      } finally {
+        window.fetch=savedFetch; reviewJob=review;
+        state.editorMode="fallback";state.artist=null;state.compReportVisible=false;state.compGroups=[];
+        state.fallbackTracks=allRows;
+        renderCompWorkspace();
+      }
+    }""")
+
+    # Mixed report. Only the compilation fronts belong in Needs art. The
+    # other three eligible tracks save across the report without discovery.
     page.evaluate("""() => {
       state.compFilter="needsArt";
       state.fallbackTracks=allRows.map((t,i)=>({
         key:t.key, title:t.title, file:t.file, status:i<558?"green":i===558?"purple":"blue",
         completed:i<559, repairable:i===558, reapply_matching:i>=562, skipped:i===561,
+        artwork_present:true, album_cover_match:i>=562,
         width:i===558?1800:i===559?1024:1200,height:i===558?1800:i===559?1024:1200,side:1200,
         save_existing_sha256:i>=558 && i<=560?"a".repeat(64):""
       }));
@@ -403,6 +454,9 @@ def exercise(browser):
     save = page.locator("#reportSave")
     rematch = page.locator("#reportReapply")
     assert rematch.is_visible() and rematch.inner_text() == "Reapply Matching (432)"
+    assert page.locator("#needsArt").inner_text().endswith("(432)")
+    assert page.locator(".fallback-track:not([hidden])").count() == 432
+    assert page.evaluate("fallbackCompLaunchTargets().map(t=>t.key)") == [f"k{i}" for i in range(562,994)]
     assert save.is_visible() and save.inner_text() == "Save COMP (3)"
     assert page.evaluate("compRowLabel(state.fallbackTracks[559])") == "Resize on save"
     assert local_button.is_visible() and page.locator("#reportLaunch").is_visible()
@@ -463,6 +517,9 @@ def exercise(browser):
       state.jobs=[{id:1,kind:"comp",state:"running"}];
       renderProcessingStatus();
       check(compRowView.selected.row.getAttribute("aria-disabled")==="true","Lock");
+      state.jobs[0].progress={message:"Checking track credits · Johnny Angel"};
+      displayProfiles.syncStop();
+      check($("searchStatus").textContent==="Checking credits","Credit check shown as art search");
       state.jobs=[{id:2,kind:"embed-album",state:"staged",payload:{album_id:"x",name:"Test",tracks:9}}];
       state.queueControls={};
       renderProcessingStatus();
@@ -489,7 +546,10 @@ def exercise(browser):
       renderCompWorkspace();
       patch(0,"green");
       patch(4,"green");
-      check(compRowView.visible.length===7 && compRowView.sections.every(s=>s.verified===1),"Artist counters");
+      check(!compRowView.visible.length && compRowView.sections.every(s=>s.verified===1),"Artist counters");
+      patch(5,"blue");
+      check(compRowView.visible.length===1 && compRowView.visible[0].track.key==="k5","Artist placeholder");
+      check(JSON.stringify(artistCompLaunchGroups())===JSON.stringify([{id:"b",keys:["k5"]}]),"Artist scope");
       window.fetch=originalFetch;
       state.compReportVisible=false;
       state.artist=null;
@@ -599,8 +659,8 @@ def exercise(browser):
                                timeout=5000)
         assert page.evaluate("()=>!state.compTrack && !state.fallbackTrack && !state.launchActive && !autoWork.length")
         assert local_button.is_visible() and page.locator("#reportLaunch").is_visible()
-        page.locator("#needsArt").click()
-        assert local_button.is_visible() and page.locator("#reportLaunch").is_visible()
+        assert page.locator("#needsArt").is_disabled()
+        assert page.locator("#needsArt").inner_text().endswith("(0)")
     local_button.click()
     page.wait_for_function("()=>autoWork.length && !state.launchActive", timeout=4000)
     assert page.evaluate("autoWork") == ["/api/comp/local-matches"]

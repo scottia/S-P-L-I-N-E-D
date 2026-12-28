@@ -1165,7 +1165,11 @@ async function enqueueComp(albumId, keys, artistId = "", signal = null) {
   await reviewJob(result.id, true);
 }
 function compBulkLaunchTargets(tracks) {
-  return tracks.filter(track => !track.checking && !track.checkStopped && !track.checkError && ["blue", "purple"].includes(track.status));
+  // Only a positive cover match can enter Needs art. Truly empty fronts
+  // remain discoverable from All tracks. Never search a save/resize target.
+  return tracks.filter(track => compPendingCover(track) ||
+    (state.compFilter !== "needsArt" && !track.checking && !track.checkStopped && !track.checkError &&
+      ["blue", "purple"].includes(track.status) && track.artwork_present === false && !track.save_existing_sha256));
 }
 function fallbackCompLaunchTargets(trackKey = "") {
   if (trackKey) {
@@ -3190,7 +3194,7 @@ async function performJobsPoll(background = false) {
             const finished = sameReport && inScope && !nextComp && displayProfiles.finishCompResults(submitted);
             if (sameReport) renderCompWorkspace();
             setStatus(finished ? "COMP Report complete · all tracks verified" :
-              unresolved ? `${unresolved} track(s) skipped or unresolved · check Needs work` :
+              unresolved ? `${unresolved} track(s) skipped or unresolved · check All tracks` :
               nextComp ? "Continuing with the next COMP album" : "Review finished · check remaining tracks",
               unresolved ? "error" : "ready");
           }
