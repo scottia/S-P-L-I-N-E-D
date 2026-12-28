@@ -71,7 +71,13 @@ def describe(service, artist_id, targets, cache):
             image = service.catalog.image(Path(source["cover_path"]).read_bytes())
         else:
             image = service.catalog.album_thumbnail_url(album)
+        # A verified COMP source credits the individual song. Group its card
+        # under the imported album owner, retaining each song's own reference.
+        owner, _, _ = directory.albums[album]
+        album_artist = directory.artists[owner]["name"]
         result.append(dict(ref=ref, album_ref=source["album_ref"], title=source["album_name"], artist=source["album_artist"],
+                           album_artist=album_artist,
+                           preview_track=dict(album_id=album, key=verified) if verified else None,
                            year=source.get("year"), verified_comp=bool(verified), image=image,
                            width=source["cover_width"], height=source["cover_height"],
                            side=service.catalog.comp_thumbnail_side,

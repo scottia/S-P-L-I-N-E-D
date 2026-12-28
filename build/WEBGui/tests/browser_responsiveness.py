@@ -133,13 +133,22 @@ def exercise(browser):
           thumbnail:"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/%3E"});
       });
       const artwork={image:local[0].thumbnail,width:1800,height:1800,side:1200,originals:[]};
+      window.previewReads=[];
       window.fetch=async (url,options)=>{
+        if (String(url).startsWith("/api/fallback/track?")) {
+          previewReads.push(url);
+          return Response.json({image:artwork.image+"#large"});
+        }
         if(options?.method!=="POST" || !["/api/jobs","/api/comp/local-matches"].includes(url))return savedFetch(url,options);
         requests.push({url,payload:JSON.parse(options.body)});
         if(url==="/api/comp/local-matches")return Response.json([
-          {...artwork,ref:"album",title:"Original album",artist:"Solo",keys:["k6","k500"],
+          {...artwork,ref:"saved",title:"Radio",artist:"Solo",album_artist:"Various Artists",
+            keys:["k6"],verified_comp:true,preview_track:{album_id:"radio",key:"source6"}},
+          {...artwork,ref:"album",title:"Original album",artist:"Solo",keys:["k6"],
             originals:[{key:"original",title:"Song 6",artist:"Solo",keys:["k6"]}]},
-          {...artwork,ref:"saved",title:"Verified track",artist:"Solo",keys:["k6"],verified_comp:true},
+          {...artwork,ref:"extra",title:"original  ALBUM",artist:"SOLO",keys:["k500"],width:900,height:900},
+          {...artwork,ref:"large",title:"Radio",artist:"Trio",album_artist:"Various Artists",
+            keys:["k8"],verified_comp:true,width:2100,height:2100},
           {...artwork,ref:"second",title:"Second",artist:"Duo",keys:["k7"],width:800,height:800},
           {...artwork,ref:"third",title:"Third",artist:"Trio",keys:["k8"]}
         ]);
@@ -158,50 +167,84 @@ def exercise(browser):
 
     assert checked() == [False, False, False, False]
     grades = dialog.locator(".local-match-badge")
-    assert grades.evaluate_all("badges=>badges.map(b=>b.dataset.grade)") == ["below", "below", "ready", "convert"]
+    assert grades.evaluate_all("badges=>badges.map(b=>b.dataset.grade)") == ["below", "ready", "convert", "below"]
+    assert grades.last.inner_text() == "2 tracks · 1200 × 1200"
+    assert dialog.locator(".local-match-family").all_text_contents() == [
+        "Artist album families · 3", "Various artists & verified COMP · 1"]
     assert grades.first.inner_text() == "2 tracks · 1200 × 1200"
     pairs = dialog.locator(".local-match-pair")
     assert pairs.nth(1).locator(".current").inner_text().endswith("1200 × 1200")
     assert pairs.nth(1).locator(".chosen").inner_text().endswith("800 × 800")
     assert pairs.nth(1).locator("img").count() == 2
+    albums = dialog.locator(".local-match-source input")
+    assert albums.count() == 4 and not page.evaluate("previewReads.length")
+    # Preview a source and a track without modifying checks or starting any jobs.
+    zoom = dialog.locator(".local-match-zoom[open]")
+    dialog.locator(".local-match-source button").first.click()
+    zoom.get_by_text("Close", exact=True).click()
+    assert not albums.first.is_checked()
+    pairs.first.locator(".current button").click()
+    zoom.locator("img[src$='#large']").wait_for(timeout=4000)
+    zoom.get_by_text("Close", exact=True).click()
+    assert page.evaluate("previewReads") == ["/api/fallback/track?id=x&key=k6"]
+    assert checked() == [False, False, False, False]
     apply = dialog.locator(".local-match-apply")
     matched = dialog.get_by_text("Select Matched", exact=True)
+    unmatch = dialog.get_by_text("Unmatch Select", exact=True)
+    select_all = dialog.get_by_text("Select All", exact=True)
     matched.click()
-    assert checked() == [False, True, True, False]
-    dialog.get_by_text("Select All", exact=True).click()
+    assert checked() == [False, True, False, False] and select_all.is_visible()
+    unmatch.click()
+    assert checked() == [False, False, False, False] and matched.is_visible()
+    select_all.click()
     assert checked() == [True, True, True, False] and apply.is_disabled()
-    matched.click()
-    assert checked() == [False, True, True, False] and apply.is_enabled()
-    selected.nth(1).uncheck()
-    selected.nth(2).uncheck()
-
-    # Preferred covers can overlap. The remaining conflict needs an explicit choice.
-    albums = dialog.locator(".local-match-source input")
-    albums.first.check()
-    albums.nth(1).check()
-    albums.nth(2).check()
-    prefer = dialog.get_by_text("Select Preferred", exact=True)
-    prefer.click()
-    assert checked() == [True, True, False, False] and apply.is_disabled()
-    cover = dialog.locator(".local-match-track select").first
-    assert cover.input_value() == ""
-    search = dialog.locator("input[type=search]")
+    covers = dialog.locator(".local-match-track select")
+    search = dialog.locator(".local-match-heading input")
     search.fill("Song 7")
-    assert cover.is_hidden() and dialog.locator(".local-match-source:visible").count() == 1
+    assert covers.first.is_hidden() and dialog.locator(".local-match-source:visible").count() == 1
     dialog.locator(".local-match-resolve").click()
-    assert cover.evaluate("el=>el===document.activeElement") and search.input_value() == ""
-    cover.select_option("saved")
+    assert covers.first.evaluate("el=>el===document.activeElement") and search.input_value() == ""
+    select_all.click()
+    dialog.get_by_text("Clear selection", exact=True).click()
+    assert checked() == [False, False, False, False]
+
+    # Combined cards retain the correct reference per song, never the lead
+    # cover for all songs. Higher resolution wins before artist-family ties.
+    prefer = dialog.get_by_text("Select Preferred", exact=True)
+    clear = dialog.get_by_text("Unselect Preferred", exact=True)
     prefer.click()
-    assert cover.input_value() == "saved" and apply.is_enabled()
+    assert checked() == [True, True, True, False] and apply.is_enabled()
+    assert unmatch.is_visible() and select_all.is_visible()
+    assert covers.evaluate_all("items=>items.map(e=>e.value)") == ["album", "second", "large", "extra"]
+    assert albums.evaluate_all("items=>items.every(e=>e.checked)")
+    clear.click()
+    assert checked() == [False, False, False, False] and prefer.is_enabled()
+    assert covers.first.input_value() == ""
+    albums.last.check()
+    assert covers.first.input_value() == "saved" and covers.nth(2).input_value() == "large"
+    pairs.first.locator(".chosen button").click()
+    zoom.locator("img[src$='#large']").wait_for(timeout=4000)
+    zoom.get_by_text("Close", exact=True).click()
+    assert page.evaluate("previewReads.at(-1)") == "/api/fallback/track?id=radio&key=source6"
+    albums.first.check()
+    assert covers.first.input_value() == "album"
+    albums.first.uncheck()
+    assert covers.first.input_value() == "saved"
+    albums.last.uncheck()
+    assert checked() == [False, False, False, False]
+
     page.set_viewport_size({"width": 390, "height": 844})
     assert dialog.evaluate("d=>d.scrollWidth<=d.clientWidth")
     dialog.locator(".local-match-switch button").first.click()
-    albums.nth(1).uncheck()
-    albums.nth(2).uncheck()
+    album_search = dialog.locator(".local-match-tools input")
+    album_search.fill("dUO")
+    assert dialog.locator(".local-match-source:visible").count() == 1
+    album_search.fill("ORIGINAL album")
+    assert dialog.locator(".local-match-source:visible").count() == 1
     prefer.click()
-    assert cover.is_visible() and cover.input_value() == "album"
+    assert covers.first.is_visible() and covers.first.input_value() == "album"
+    assert dialog.locator(".local-match-track:visible").count() == 4
     assert pairs.first.locator(".chosen").inner_text().endswith("1800 × 1800")
-    selected.nth(1).uncheck()
     assert checked() == [True, False, False, False] and apply.is_enabled()
     page.set_viewport_size({"width": 1280, "height": 960})
     dialog.locator("summary").click()

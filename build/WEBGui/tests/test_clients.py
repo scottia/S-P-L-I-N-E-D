@@ -1696,6 +1696,8 @@ class Postgres(unittest.TestCase):
             self.assertEqual(len(offers), 2)
             second = next(item for item in offers if item["title"] == "Second record")
             self.assertEqual(second["keys"], sorted(keys[1:]))
+            self.assertTrue(second["album_artist"])
+            self.assertIsNone(second["preview_track"])
             self.assertEqual((second["width"], second["height"]), (180, 180))
             self.assertEqual(second["side"], service.runtime.cfg["output"]["embedded_thumbnail_size"])
             self.assertEqual({item["key"] for item in second["originals"]}, {"Second1", "Second2"})
@@ -1724,7 +1726,9 @@ class Postgres(unittest.TestCase):
             for file in (first, alternate, sibling, other, cover):
                 self.assertEqual(file.read_bytes(), initial[file])
             refreshed = service.comp_local_matches("", [dict(album_id="nd:house:1:Compilations", track_key=keys[0])])
-            self.assertTrue(any(o["verified_comp"] and not o["originals"] for o in refreshed))
+            saved = next(o for o in refreshed if o["verified_comp"] and not o["originals"])
+            self.assertEqual(saved["preview_track"], dict(album_id=album, key="Copy"))
+            self.assertTrue(saved["album_artist"])
             with self.assertRaisesRegex(ValueError, "report changed"):
                 service.run_comp(job, adapter)
             choice.update(track_keys=["Another"], original_keys=[])

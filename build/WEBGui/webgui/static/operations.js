@@ -1205,17 +1205,83 @@ function localMatchGrade(entries, side) {
     Math.min(track.width, track.height) < side) ? "below" : "convert";
 }
 
-function localMatchArt(url) {
-  const placeholder = node("span", "local-match-art", "♪");
-  placeholder.setAttribute("aria-hidden", "true");
-  if (url) {
-    const picture = image(url);
-    picture.decoding = "async";
-    picture.fetchPriority = "low";
-    picture.onerror = () => picture.remove();
-    placeholder.append(picture);
+function localMatchText(value) {
+  return (value || "").normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function localMatchCompilation(source) {
+  return source.verified_comp || /^(various artists|v\/?a)$/.test(localMatchText(source.album_artist || source.artist));
+}
+
+// Keep display grouping separate from eligibility. Only the original per-song
+// source references may be passed back to the server for Apply Results.
+function localMatchRank(a, b) {
+  const pixels = s => (s.width || 0) * (s.height || 0);
+  return pixels(b) - pixels(a) || Number(localMatchCompilation(a)) - Number(localMatchCompilation(b))
+    || a.title.localeCompare(b.title) || a.ref.localeCompare(b.ref);
+}
+
+function localMatchCards(offers, byKey) {
+  const grouped = new Map();
+  for (const source of offers) {
+    const artist = source.album_artist || source.artist;
+    const compilation = localMatchCompilation(source);
+    const id = JSON.stringify([compilation, localMatchText(artist), localMatchText(source.title)]);
+    if (!grouped.has(id)) grouped.set(id, {artist, compilation, sources:[], targets:new Set()});
+    const card = grouped.get(id);
+    card.sources.push(source);
+    for (const key of source.keys) if (byKey.has(key)) card.targets.add(byKey.get(key));
   }
-  return placeholder;
+  return [...grouped.values()].map(card => ({
+    ...card, targets:[...card.targets], source:card.sources.sort(localMatchRank)[0],
+    search:localMatchText([card.artist, ...card.sources.flatMap(s => [s.artist, s.title])].join(" "))
+  }));
+}
+
+function localMatchArt(url, label, enlarge) {
+  const slot = node(url ? "button" : "span", "local-match-art", "♪");
+  if (!url) {
+    slot.setAttribute("aria-hidden", "true");
+    return slot;
+  }
+  const picture = image(url);
+  picture.decoding = "async";
+  picture.fetchPriority = "low";
+  picture.onerror = () => picture.remove();
+  slot.type = "button";
+  slot.setAttribute("aria-label", "Enlarge " + label);
+  slot.onclick = enlarge;
+  slot.append(picture);
+  return slot;
+}
+
+// Album covers already have a full image URL. Embedded COMP thumbnails need
+// one on-demand preview read, isolated from the active report and artwork job.
+function enlargeLocalMatch(parent, url, label, track) {
+  const zoom = node("dialog", "local-match-zoom");
+  zoom.setAttribute("aria-label", label);
+  const close = node("button", "", "Close"), picture = image(url, "", label, true);
+  const bar = node("div");
+  bar.append(node("strong", "", label), close);
+  zoom.append(bar, picture);
+  parent.append(zoom);
+  const controller = new AbortController();
+  close.onclick = () => zoom.close();
+  zoom.onclick = event => { if (event.target === zoom || event.target === picture) zoom.close(); };
+  zoom.addEventListener("close", () => {
+    controller.abort();
+    zoom.remove();
+  }, {once:true});
+  zoom.showModal();
+  if (!track) return;
+  const params = new URLSearchParams({id:track.album_id, key:track.key});
+  api("/api/fallback/track?" + params, {signal:controller.signal, priority:"high"})
+    .then(result => {
+      if (!zoom.open || !result.image) return;
+      picture.onerror = () => { picture.onerror = null; picture.src = imageSource(url); };
+      picture.src = imageSource(result.image);
+    })
+    .catch(() => { if (zoom.open) bar.firstChild.textContent = label + " · Thumbnail only"; });
 }
 
 function localMatchDialog(entries, offers, signal, localOnly = false) {
@@ -1223,14 +1289,15 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   for (const source of offers) for (const key of source.keys) byKey.get(key)?.options.push(source);
   const matches = [...byKey.values()].filter(e => e.options.length);
   if (!matches.length) return Promise.resolve(null);
+  const cards = localMatchCards(offers, byKey);
   const side = offers[0].side || matches[0].track.side;
   const target = localMatchSize(side, side);
   const dialog = node("dialog", "local-match-dialog");
   dialog.setAttribute("aria-label", "Local artwork matches");
   const heading = node("div", "local-match-heading");
   const headline = node("div");
-  headline.append(node("h2", "", "Local artwork matches"), node("small", "",
-    matches.length + " of " + entries.length + " tracks matched · " + offers.length + " cover sources"));
+  const albumCount = node("small");
+  headline.append(node("h2", "", "Local artwork matches"), albumCount);
   const filter = node("input");
   filter.type = "search"; filter.placeholder = "Find a track, artist or album";
   filter.setAttribute("aria-label", filter.placeholder);
@@ -1253,11 +1320,15 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   const sources = node("div", "local-match-scroll"), list = node("div", "local-match-scroll");
   const prefer = node("button", "", "Select Preferred");
   const matched = node("button", "", "Select Matched"), toggle = node("button", "", "Select All");
-  prefer.title = "Use the checked albums for matching tracks. Choose between competing covers individually.";
-  matched.title = "Select only visible tracks with a chosen cover. Verified tracks stay manual.";
+  const albumFilter = node("input");
+  albumFilter.type = "search";
+  albumFilter.placeholder = "Find artist or album";
+  albumFilter.setAttribute("aria-label", "Filter preferred albums by artist or album");
+  prefer.title = "Toggle all visible albums. Higher resolution wins, then the artist album.";
+  matched.title = "Toggle visible tracks with a chosen cover. Verified tracks stay manual.";
   const albumTools = node("div", "local-match-tools"), tools = node("div", "local-match-tools");
-  const albumCount = node("strong"), trackCount = node("strong");
-  albumTools.append(albumCount, prefer);
+  const trackCount = node("strong");
+  albumTools.append(albumFilter, prefer);
   tools.append(trackCount, matched, toggle);
   const legend = node("div", "local-match-legend");
   const grades = {ready:"At size", below:"Below size", convert:"Will convert"};
@@ -1302,14 +1373,20 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
     originalAll.textContent = count === eligible.size ? "Clear original selections" : "Select all originals";
     apply.textContent = "Apply Results (" + (selected.length + count) + ")";
   };
+  let selectAllActive = false, matchedActive = false;
   function updateVisible() {
     const shown = matches.filter(e => !e.row.hidden);
     const visible = shown.filter(e => !e.verified);
     empty.hidden = !!shown.length;
     trackCount.textContent = "COMP tracks · " + shown.length;
-    matched.disabled = !visible.some(e => e.source);
+    const resolved = visible.filter(e => e.source);
+    matchedActive = resolved.length > 0 && (matchedActive
+      ? resolved.some(e => e.check.checked) : resolved.every(e => e.check.checked));
+    matched.disabled = !resolved.length;
+    matched.textContent = matchedActive ? "Unmatch Select" : "Select Matched";
     toggle.disabled = !visible.length;
-    toggle.textContent = visible.length && visible.every(e => e.check.checked) ? "Clear selection" : "Select All";
+    selectAllActive = selectAllActive && visible.length > 0 && visible.every(e => e.check.checked);
+    toggle.textContent = selectAllActive ? "Clear selection" : "Select All";
   }
   function update() {
     updateVisible();
@@ -1350,56 +1427,109 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
     if (!all) for (const key of eligible.keys()) selectedOriginals.add(key);
     renderOriginals(); refreshCount();
   };
-  function compareArt(slot, url, size, description) {
-    slot.replaceChildren(localMatchArt(url), node("span", "", size));
+  function compareArt(slot, url, size, description, previewTrack) {
     slot.title = description + " · " + size;
+    slot.replaceChildren(localMatchArt(url, description,
+      () => enlargeLocalMatch(dialog, url, slot.title, previewTrack)), node("span", "", size));
     slot.setAttribute("aria-label", slot.title);
   }
   function choose(e, source, selectTrack = true) {
-    e.source = source;
-    e.select.value = source?.ref || "";
-    e.select.title = e.select.selectedOptions[0].textContent;
-    compareArt(e.chosen, source?.image, localMatchSize(source?.width, source?.height),
-      source ? "Chosen · " + source.title : "Choose cover");
+    if (e.source !== source || !e.chosen.firstChild) {
+      e.source = source;
+      e.select.value = source?.ref || "";
+      e.select.title = e.select.selectedOptions[0].textContent;
+      compareArt(e.chosen, source?.image, localMatchSize(source?.width, source?.height),
+        source ? "Chosen · " + source.title : "Choose cover", source?.preview_track);
+    }
     if (selectTrack && !e.verified) e.check.checked = true;
   }
-  const cards = [];
+  const families = [
+    {compilation:false, label:"Artist album families"},
+    {compilation:true, label:"Various artists & verified COMP"}
+  ];
+  const noAlbums = node("p", "local-match-empty", "No matching albums.");
+  sources.append(noAlbums);
+  const cardBySource = new Map();
   function updatePreferences() {
-    const count = cards.filter(card => card.check.checked && !card.row.hidden).length;
-    albumCount.textContent = "Preferred albums" + (count ? " · " + count : "");
-    prefer.disabled = !count;
+    const visible = cards.filter(c => !c.row.hidden);
+    const count = cards.filter(c => c.check.checked).length;
+    albumCount.textContent = matches.length + " of " + entries.length + " tracks matched · " +
+      cards.length + " albums · " + count + " preferred";
+    noAlbums.hidden = !!visible.length;
+    prefer.disabled = !visible.length;
+    prefer.textContent = visible.length && visible.every(c => c.check.checked) ? "Unselect Preferred" : "Select Preferred";
+    for (const family of families) {
+      const group = visible.filter(c => c.compilation === family.compilation);
+      family.header.hidden = !group.length;
+      family.header.textContent = family.label + " · " + group.length;
+    }
   }
-  function showAlbum(card, rows) {
-    card.row.hidden = !rows.length;
-    if (!rows.length) return;
+  function showAlbum(card) {
+    const rows = card.targets.filter(e => !e.row.hidden);
+    card.row.hidden = !rows.length || !card.search.includes(localMatchText(albumFilter.value));
+    if (card.row.hidden) return;
     const grade = localMatchGrade(rows, side);
     card.badge.dataset.grade = grade;
     card.badge.textContent = rows.length + (rows.length === 1 ? " track" : " tracks") + " · " + target;
     card.badge.title = (grades[grade] || "Unknown size") + " · " + rows.map(e => compTrackTitle(e.track)).join(", ");
   }
-  for (const source of offers) {
-    const targets = source.keys.map(key => byKey.get(key)).filter(Boolean);
-    const row = node("label", "local-match-source"), check = node("input");
-    check.type = "checkbox";
-    check.setAttribute("aria-label", "Prefer " + source.title + " · " + source.artist);
-    check.onchange = updatePreferences;
-    const info = node("span", "local-match-copy");
-    const detail = [source.artist, source.year, source.verified_comp ? "Verified COMP" : "Artist album"].filter(Boolean).join(" · ");
-    const badge = node("span", "local-match-badge");
-    info.append(node("strong", "", source.title), node("small", "", detail), badge);
-    info.title = source.title + " · " + detail;
-    row.append(check, localMatchArt(source.image), info);
-    sources.append(row);
-    const card = {row, check, source, targets, badge};
-    showAlbum(card, targets);
-    cards.push(card);
+  function applyPreferences(changed, selecting, bulk = false) {
+    // Only revisit songs affected by this gesture. A manual dropdown choice
+    // elsewhere in a large report must survive subsequent album selections.
+    const affected = new Set(changed.flatMap(card => card.targets));
+    matchedActive = false;
+    selectAllActive = false;
+    for (const e of affected) {
+      if (e.row.hidden || (!selecting && !e.beforePreference)) continue;
+      const best = e.options.find(source => cardBySource.get(source).check.checked);
+      if (best) {
+        if (!e.beforePreference) e.beforePreference = {source:e.source, checked:e.check.checked};
+        choose(e, best);
+        if (bulk && selecting && !e.verified) matchedActive = true;
+      } else if (e.beforePreference) {
+        choose(e, e.beforePreference.source, false);
+        e.check.checked = e.beforePreference.checked;
+        e.beforePreference = null;
+      }
+    }
+    updatePreferences();
+    update();
+  }
+  for (const family of families) {
+    family.header = node("h3", "local-match-family");
+    sources.append(family.header);
+    for (const card of cards) {
+      if (card.compilation !== family.compilation) continue;
+      const {source, artist} = card;
+      for (const item of card.sources) cardBySource.set(item, card);
+      const row = card.row = node("div", "local-match-source"), check = card.check = node("input");
+      check.type = "checkbox";
+      check.id = "local-pref-" + cardBySource.size;
+      check.setAttribute("aria-label", "Prefer " + source.title + " · " + artist);
+      check.onchange = () => applyPreferences([card], check.checked);
+      const info = node("label", "local-match-copy");
+      info.htmlFor = check.id;
+      const years = new Set(card.sources.map(s => s.year).filter(Boolean));
+      const detail = [artist, years.size === 1 ? [...years][0] : "", source.verified_comp ? "Verified COMP" : ""].filter(Boolean).join(" · ");
+      card.badge = node("span", "local-match-badge");
+      info.append(node("strong", "", source.title), node("small", "", detail), card.badge);
+      info.title = source.title + " · " + detail;
+      const caption = source.title + " · " + localMatchSize(source.width, source.height);
+      row.append(check, localMatchArt(source.image, caption,
+        () => enlargeLocalMatch(dialog, source.image, caption, source.preview_track)), info);
+      sources.append(row);
+    }
   }
   for (const e of matches) {
     const {track, group, options, verified} = e;
     const row = e.row = node("div", "local-match-track");
     const label = node("label", "local-match-select"), check = e.check = node("input");
     const copy = node("div", "local-match-copy");
-    check.type = "checkbox"; check.onchange = update;
+    check.type = "checkbox";
+    check.onchange = () => {
+      if (e.beforePreference) e.beforePreference.checked = check.checked;
+      update();
+    };
     check.setAttribute("aria-label", "Select " + compTrackTitle(track) + (verified ? " · Verified" : ""));
     label.append(check);
     const detail = [verified ? "Verified" : "", track.artist, group.name].filter(Boolean).join(" · ");
@@ -1408,61 +1538,79 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
     const pair = node("div", "local-match-pair");
     const current = node("div", "current");
     e.chosen = node("div", "chosen");
-    compareArt(current, track.thumbnail || track.image, localMatchSize(track.width, track.height), "Current");
+    compareArt(current, track.thumbnail || track.image, localMatchSize(track.width, track.height),
+      "Current · " + compTrackTitle(track), {album_id:group.id, key:track.key});
     pair.append(current, node("span", "", "/"), e.chosen);
     const select = e.select = node("select");
     select.setAttribute("aria-label", "Cover for " + compTrackTitle(track));
     select.add(new Option("Choose cover…", ""));
-    for (const source of options)
-      select.add(new Option([source.title, source.year, source.verified_comp ? "Verified COMP" : source.artist].filter(Boolean).join(" · "), source.ref));
+    options.sort(localMatchRank);
+    for (const {label, compilation} of families) {
+      const group = node("optgroup");
+      group.label = label;
+      for (const source of options) if (localMatchCompilation(source) === compilation) {
+        const detail = [source.title, source.year, source.verified_comp ? "Verified COMP" : source.artist,
+          localMatchSize(source.width, source.height)];
+        group.append(new Option(detail.filter(Boolean).join(" · "), source.ref));
+      }
+      if (group.childElementCount) select.append(group);
+    }
     const preferred = options.find(s => s.album_ref && s.album_ref === state.compPreferredAlbum?.albumRef && state.compPreferredAlbum.scope === visibleCompPreferenceScope());
     choose(e, preferred || (options.length === 1 ? options[0] : null), false);
     select.onchange = () => {
-      e.explicit = options.find(s => s.ref === select.value);
-      choose(e, e.explicit);
+      e.beforePreference = null;
+      choose(e, options.find(s => s.ref === select.value));
       update();
     };
     copy.append(select);
     row.append(copy, pair, label); list.append(row);
-    e.search = [compTrackTitle(track), track.artist, group.name, ...options.flatMap(s => [s.title, s.artist])].join(" ").toLowerCase();
+    e.search = localMatchText([compTrackTitle(track), track.artist, group.name, ...options.flatMap(s => [s.title, s.artist, s.album_artist])].join(" "));
   }
+  function filterAlbums() {
+    for (const card of cards) showAlbum(card);
+    sources.scrollTop = 0;
+    updatePreferences();
+  }
+  albumFilter.oninput = filterAlbums;
   filter.oninput = () => {
-    const q = filter.value.trim().toLowerCase();
-    const changed = new Set();
+    const q = localMatchText(filter.value);
     for (const e of matches) {
       const hidden = !e.search.includes(q);
-      if (e.row.hidden === hidden) continue;
-      e.row.hidden = hidden;
-      for (const source of e.options) changed.add(source);
+      if (e.row.hidden !== hidden) e.row.hidden = hidden;
     }
-    for (const card of cards) if (changed.has(card.source)) showAlbum(card, card.targets.filter(e => !e.row.hidden));
-    sources.scrollTop = list.scrollTop = 0;
-    updatePreferences();
+    list.scrollTop = 0;
+    matchedActive = false;
+    selectAllActive = false;
+    filterAlbums();
     updateVisible();
   };
   prefer.onclick = () => {
-    const preferred = new Set(cards.filter(c => c.check.checked && !c.row.hidden).map(c => c.source));
-    for (const e of matches) {
-      if (e.row.hidden || (e.verified && !e.check.checked)) continue;
-      const options = e.options.filter(s => preferred.has(s));
-      if (!options.length) continue;
-      // Never choose between overlapping preferred albums by list order.
-      choose(e, options.length === 1 ? options[0] : options.find(s => s === e.explicit));
-    }
-    showPane("tracks");
-    update();
+    const visible = cards.filter(c => !c.row.hidden);
+    const on = visible.some(c => !c.check.checked);
+    for (const card of visible) card.check.checked = on;
+    applyPreferences(visible, on, true);
+    if (on) showPane("tracks");
   };
   matched.onclick = () => {
-    for (const e of matches) if (!e.row.hidden && !e.verified) e.check.checked = !!e.source;
+    for (const e of matches) {
+      if (e.row.hidden || e.verified || (matchedActive && !e.source)) continue;
+      e.check.checked = !matchedActive && !!e.source;
+      if (e.beforePreference) e.beforePreference.checked = false;
+    }
+    matchedActive = !matchedActive;
+    selectAllActive = false;
     update();
   };
   toggle.onclick = () => {
-    const visible = matches.filter(e => !e.row.hidden && !e.verified);
-    const on = visible.some(e => !e.check.checked);
-    for (const e of visible) e.check.checked = on;
+    selectAllActive = !selectAllActive;
+    matchedActive = false;
+    for (const e of matches) if (!e.row.hidden && !e.verified) {
+      e.check.checked = selectAllActive;
+      if (e.beforePreference) e.beforePreference.checked = selectAllActive;
+    }
     update();
   };
-  updatePreferences();
+  filterAlbums();
   update();
   return new Promise(resolve => {
     let answer = null;
@@ -1493,6 +1641,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
     };
     dialog.addEventListener("close", () => {
       signal?.removeEventListener("abort", abort);
+      dialog.querySelector(".local-match-zoom[open]")?.close();
       dialog.remove(); resolve(answer);
     }, {once:true});
     (document.fullscreenElement || document.body).append(dialog);
