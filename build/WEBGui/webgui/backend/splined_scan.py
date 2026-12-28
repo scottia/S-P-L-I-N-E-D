@@ -1592,7 +1592,6 @@ def run_manual_compilation_album(
     embed_matching_tracks: Any | None = None,
     local_artwork_lookup: Any | None = None,
     verify_comp_identity: Any | None = None,
-    verify_uploaded_identity: Any | None = None,
     musicbrainz_results_first: bool = False,
     selected_artist_name: str = "",
     selected_artist_id: str = "",
@@ -2109,11 +2108,6 @@ def run_manual_compilation_album(
                         if original_ids and (selected_local_row.get("kind") == "artist-album-cover"
                                              or selected_local_row.get("comp_match") == "navidrome"):
                             authority_completion_validated = True
-                        # Reuse the finished image independently of the destination
-                        # Recording ID. Check the destination just as Save COMP does.
-                        if (original_ids and selected_local_row.get("comp_match") and verify_comp_identity
-                                and not authority_completion_validated):
-                            authority_completion_validated = verify_comp_identity(recording_ids[0], set(artist_ids))
                         direct_existing_embed = decision == "existing-embed"
                         selected_artwork_request = changes.get("webgui_artwork")
                         authority["release_id"] = str(
@@ -2138,7 +2132,7 @@ def run_manual_compilation_album(
                             discovered_item
                         )
                     )
-                    artist_ids = sorted(
+                    candidate_artist_ids = sorted(
                         core.compilation_mbids(
                             discovered_item.artist_mbids_key
                         )
@@ -2155,8 +2149,8 @@ def run_manual_compilation_album(
                         authority.update(
                             artist_id=(
                                 focused_artist_id
-                                if focused_artist_id in artist_ids
-                                else artist_ids[0] if artist_ids else ""
+                                if focused_artist_id in candidate_artist_ids
+                                else candidate_artist_ids[0] if candidate_artist_ids else ""
                             ),
                             recording_id=discovered_item.recording_mbid,
                         )
@@ -2171,7 +2165,7 @@ def run_manual_compilation_album(
                     if (
                         authority_edit_pending
                         and selected_artist_authority
-                        and selected_artist_authority in artist_ids
+                        and selected_artist_authority in candidate_artist_ids
                         and len(candidate_recording_ids) == 1
                         and len(candidate_release_ids) == 1
                         and persist_track_authority is not None
@@ -2617,16 +2611,15 @@ def run_manual_compilation_album(
                     selected, cfg
                 )
             if mode == "write":
-                # A manual upload can follow failed discovery. Check the file's
-                # original credits independently of the chosen picture, just
-                # as Save COMP would. Never validate an unconfirmed ID edit.
-                if (selected.ref.id == "uploaded-cover" and selected.source == "local-files"
-                        and verify_uploaded_identity and not authority_completion_validated
+                # A local cover, upload or release link supplies artwork, not
+                # recording credits. Verify the destination's original tags once
+                # before writing. Never validate an unconfirmed ID edit.
+                if (verify_comp_identity and not authority_completion_validated
                         and not authority_edit_pending and len(recording_ids) == 1
                         and authority["recording_id"] == recording_ids[0]
                         and authority["artist_id"] in artist_ids):
                     before = track.path.stat()
-                    authority_completion_validated = verify_uploaded_identity(track)
+                    authority_completion_validated = verify_comp_identity(track)
                     after = track.path.stat()
                     if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
                         raise ValueError("Track changed during verification. Reopen the report and check it again")

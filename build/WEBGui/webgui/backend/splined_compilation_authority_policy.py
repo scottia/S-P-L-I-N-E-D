@@ -686,6 +686,16 @@ def _request_musicbrainz_entity(
         return None, "MusicBrainz returned invalid JSON"
     if not isinstance(payload, dict):
         return None, f"MusicBrainz returned invalid {entity} data"
+    requested = provider_requests.recording_url_id(url)
+    if requested:
+        # Bind the JSON to the actual endpoint. A different ID in a 200
+        # response alone is never proof that MusicBrainz merged a recording.
+        history = getattr(response, "history", None)
+        endpoint = requested
+        if isinstance(history, list) and history:
+            endpoint = provider_requests.recording_url_id(response.url)
+        if not endpoint or str(payload.get("id") or "").casefold() != endpoint:
+            return None, "MusicBrainz returned a different Recording ID"
     return payload, ""
 
 
@@ -697,11 +707,13 @@ def lookup_recording_artist_ids(
     recording_mbid: str,
 ) -> set[str]:
     """Read direct recording credits for an already selected embedded cover."""
+    if not _MBID_PATTERN.fullmatch(recording_mbid):
+        return set()
     recording, _ = _request_musicbrainz_entity(
         http, f"{core.MB_BASE}/recording/{recording_mbid}",
         {"fmt": "json", "inc": "artist-credits"}, headers, options, "Recording",
     )
-    if not recording or str(recording.get("id") or "").casefold() != recording_mbid:
+    if not recording:
         return set()
     return _credit_mbids(recording.get("artist-credit"))
 
@@ -1496,6 +1508,7 @@ def resolve_advanced_interactive_matches(
     def search(clause: str) -> tuple[list[DiscoveryCandidate], str]:
         candidates = []
         error = ""
+        resolved_id = recording_id
         if recording_id and not fields["artist"]:
             recording, error = _request_musicbrainz_entity(
                 http, f"{core.MB_BASE}/recording/{recording_id}",
@@ -1503,6 +1516,7 @@ def resolve_advanced_interactive_matches(
                 headers, options, "Recording",
             )
             if recording and (not artist_id or artist_id in _credit_mbids(recording.get("artist-credit"))):
+                resolved_id = recording["id"].casefold()
                 candidates = _project_discovery_candidates(recording, score=100)
         if not candidates or fields["album"]:
             indexed, lookup_error = _search_recording_candidates(
@@ -1515,7 +1529,7 @@ def resolve_advanced_interactive_matches(
         album = fields["album"].casefold()
         return [
             item for item in candidates
-            if (not recording_id or item.recording_mbid == recording_id)
+            if (not resolved_id or item.recording_mbid == resolved_id)
             and (not album or album in item.release_title.casefold()
                  or album in item.release_group_title.casefold())
         ], error
@@ -1962,7 +1976,7 @@ def resolve_release_by_id(
             "musicbrainz",
             "Release is not Official",
         )
-    matched_recording: dict[str, Any] | None = None
+    release_recordings = {}
     for medium in payload.get("media", []):
         if not isinstance(medium, dict):
             continue
@@ -1970,14 +1984,20 @@ def resolve_release_by_id(
             if not isinstance(item, dict):
                 continue
             recording = item.get("recording")
-            if (
-                isinstance(recording, dict)
-                and recording_id in _mbids(recording.get("id"))
-            ):
-                matched_recording = recording
-                break
-        if matched_recording is not None:
-            break
+            if isinstance(recording, dict):
+                release_recordings[str(recording.get("id") or "").casefold()] = recording
+    matched_recording = release_recordings.get(recording_id)
+    if matched_recording is None and release_recordings:
+        # Only a confirmed move of the tagged recording can prove that its
+        # successor on this release is the same recording. Check both credits.
+        canonical, error = _request_musicbrainz_entity(
+            http, f"{core.MB_BASE}/recording/{recording_id}",
+            {"fmt": "json", "inc": "artist-credits"}, headers, options, "Recording",
+        )
+        if error:
+            return ReleaseResolution((), "musicbrainz", error)
+        if canonical and artists.issubset(_credit_mbids(canonical.get("artist-credit"))):
+            matched_recording = release_recordings.get(canonical["id"].casefold())
     if matched_recording is None:
         return ReleaseResolution(
             (),

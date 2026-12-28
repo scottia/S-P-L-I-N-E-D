@@ -5196,7 +5196,7 @@ class Catalog:
                     "artwork_present": bool(width and height), "width": width, "height": height,
                     "thumbnail": _comp_row_thumbnail(artwork) if width and height else None,
                     "cover_match_sha256": "", "reapply_matching": reset,
-                    "save_existing_sha256": digest if preferred and not reset else "", "side": side}
+                    "save_existing_sha256": digest if width and height and not reset else "", "side": side}
 
         # A repair verifies the newly written bytes before updating the saved
         # digest. Ordinary report reads must match the existing verified cover.
@@ -5208,13 +5208,33 @@ class Catalog:
                 "artwork_sha256": expected_artwork_sha256 or recorded["artwork_sha256"],
                 "status": states[condition], "width": width, "height": height, "side": self.comp_thumbnail_side,
             }, album_id)
+        repairable = bool(matches and width and height and not preferred)
         return {"status": states[condition], "completed": True,
                 "cover_match_sha256": digest if preferred and matches and digest in self.comp_cover_digests(folder) else "",
                 "reapply_matching": False,
-                "repairable": bool(matches and width and height and not preferred),
+                "repairable": repairable,
                 "width": width, "height": height, "side": side,
-                "artwork_present": bool(width and height), "save_existing_sha256": "",
+                "artwork_present": bool(width and height), "save_existing_sha256": digest if repairable else "",
                 "thumbnail": self.fallback_thumbnail_url(album_id, track_key) if width and height else None}
+
+    @staticmethod
+    def prepare_comp_resize(opened, side):
+        """Use the same square and encoding policy for Save COMP and Repair."""
+        image_format = "png" if opened.format == "PNG" else "jpeg"
+        thumbnail = imaging.prepare_embedded_thumbnail(opened, side)
+        output = BytesIO()
+        options = {"quality": 92} if image_format == "jpeg" else {}
+        thumbnail.save(output, format=image_format.upper(), optimize=True, **options)
+        return output.getvalue(), image_format
+
+    def backup_comp_artwork(self, path, artwork):
+        state_directory = self.cache or (self.database.parent if isinstance(self.database, Path) else self.artist_art.parent)
+        backup_dir = self.storage.path("comp_repair") if self.storage else state_directory / "comp-repair-backups"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        backup_id = sha256(str(path).casefold().encode("utf-8")).hexdigest()[:20]
+        backup = backup_dir / f"{backup_id}.original-image"
+        if not backup.exists():
+            backup.write_bytes(artwork)
 
     def repair_comp_track(
         self,
@@ -5259,20 +5279,8 @@ class Catalog:
         if not artwork:
             raise ValueError("The completed COMP track has no readable embedded art")
         with Image.open(BytesIO(artwork)) as opened:
-            image_format = "png" if opened.format == "PNG" else "jpeg"
-            thumbnail = imaging.prepare_embedded_thumbnail(
-                opened, self.comp_thumbnail_side
-            )
-            output = BytesIO()
-            thumbnail.save(output, format=image_format.upper(), **({"quality": 92, "optimize": True} if image_format == "jpeg" else {"optimize": True}))
-        state_directory = self.cache or (self.database.parent if isinstance(self.database, Path) else self.artist_art.parent)
-        backup_dir = self.storage.path("comp_repair") if self.storage else state_directory / "comp-repair-backups"
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        backup_id = sha256(str(path).casefold().encode("utf-8")).hexdigest()[:20]
-        backup = backup_dir / f"{backup_id}.original-image"
-        if not backup.exists():
-            backup.write_bytes(artwork)
-        body = output.getvalue()
+            body, image_format = self.prepare_comp_resize(opened, self.comp_thumbnail_side)
+        self.backup_comp_artwork(path, artwork)
         digest = sha256(body).hexdigest()
         replace_embedded_artwork(path, body, image_format,
                                  {"width": self.comp_thumbnail_side, "height": self.comp_thumbnail_side})

@@ -370,8 +370,9 @@ SETTINGS_UI = {'contract_version': 1,
                            'type': 'boolean',
                            'default': False,
                            'runtimes': ['webgui'],
-                           'help': 'On accepts existing COMP artwork without verifying Recording or Artist IDs. '
-                                   'Off checks the local library first, then MusicBrainz.'},
+                           'help': 'On skips credit lookups. Off checks the local library first, then MusicBrainz. '
+                                   'Save COMP resizes existing covers to the preferred thumbnail size when needed. '
+                                   'Unconfirmed credits cannot verify other tracks.'},
                           {'path': 'webgui_ui.animate_webp_preview',
                            'label': 'Play Animated cover.webp Preview',
                            'type': 'boolean',

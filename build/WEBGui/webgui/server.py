@@ -1421,6 +1421,7 @@ def create_app(storage=None, *, token=None, start_worker=True):
     def save_existing_comp_artwork(payload: dict):
         return context.require().save_existing_comp_artwork(
             *comp_artwork_selection(payload), retry=payload.get("musicbrainz_retry") is True,
+            accept_existing=payload.get("accept_existing") is True,
         )
 
     @app.post("/api/fallback/reset-cover-matches")

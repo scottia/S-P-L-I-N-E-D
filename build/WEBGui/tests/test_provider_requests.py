@@ -422,6 +422,57 @@ class ProviderRequests(TestCase):
         self.assertIn("zero", self.lookup("b")[1])
         self.assertEqual(self.http.get.call_count, 4)
 
+    def test_recording_redirect_keeps_one_timer_and_checks_the_destination(self):
+        old, current, artist = [f"{c*8}-aaaa-4aaa-aaaa-aaaaaaaaaaaa" for c in "abc"]
+        start, end = [f"{core.MB_BASE}/recording/{key}" for key in (old, current)]
+        credit = [{"artist": {"id": artist, "name": "Artist"}}]
+        def credits():
+            return compilation.lookup_recording_artist_ids(core, self.http, {}, self.options, old)
+
+        def destination(key):
+            result = reply(200, {"id": key, "artist-credit": credit})
+            result.url = end + "?fmt=json&inc=artist-credits"
+            return result
+
+        moved = reply(301, Location=end + "?fmt=json&inc=artist-credits")
+        self.http.get.side_effect = [moved, destination(current)]
+        self.assertEqual(credits(), {artist})
+        first, second = self.http.get.call_args_list
+        self.assertEqual((first.args[0], second.args[0]), (start, end))
+        self.assertFalse(first.kwargs["allow_redirects"])
+        self.assertEqual(first.kwargs, second.kwargs)
+        self.assertAlmostEqual(self.now - 100, self.options.min_delay)
+        for sequence in ([destination(current)], [moved, destination(old)],
+                         [reply(301, Location=start)], [reply(302, Location=end)],
+                         [reply(301, Location=end.replace("musicbrainz.org", "example.com"))],
+                         [reply(301, Location=end.replace("/recording/", "/release/"))]):
+            self.http.get.side_effect = sequence
+            self.assertFalse(credits())
+
+    def test_release_requires_redirected_recording_and_matching_credits(self):
+        from types import SimpleNamespace
+        old, current, artist, release = [f"{c*8}-aaaa-4aaa-aaaa-aaaaaaaaaaaa" for c in "abcd"]
+        track = SimpleNamespace(recording_mbid=old, artist_mbid=artist, title="Song", artist="Artist")
+        end = f"{core.MB_BASE}/recording/{current}"
+        credit = [{"artist": {"id": artist, "name": "Artist"}}]
+        edition = {"id": release, "status": "Official", "title": "Album",
+                   "release-group": {"primary-type": "Album"}, "media": [{"tracks": [
+                       {"recording": {"id": current, "artist-credit": credit}}]}]}
+        self.enterContext(patch.object(core, "mb_headers", return_value=({}, None)))
+        for credits in (credit, [{"artist": {"id": release}}]):
+            recording = reply(200, {"id": current, "artist-credit": credits, "releases": [edition]})
+            recording.url = end
+            self.http.get.side_effect = [reply(200, edition), reply(301, Location=end), recording]
+            result = compilation.resolve_release_by_id(core, self.http, None, {}, track, release, self.options)
+            self.assertEqual(bool(result.candidates), credits == credit)
+        recording = reply(200, {"id": current, "artist-credit": credit, "releases": [edition]})
+        recording.url = end
+        self.http.get.side_effect = [reply(301, Location=end), recording]
+        result = compilation.resolve_advanced_interactive_matches(
+            core, self.http, None, {}, track, self.options, {"recording_id": old, "artist_id": artist})
+        self.assertEqual([c.recording_mbid for c in result.candidates], [current])
+        self.assertEqual(track.recording_mbid, old)
+
     def test_failed_lookup_never_supplies_artist_authority(self):
         key = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
         artist = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"

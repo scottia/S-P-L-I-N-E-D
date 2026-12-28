@@ -321,6 +321,53 @@ def exercise(browser):
     }""")
     assert page.evaluate("localRequests.length") == 2
 
+    # Ready, off-size, repairable and reset tracks can coexist in Needs work.
+    # Save COMP handles the first three together without prompting.
+    page.evaluate("""() => {
+      state.compFilter="needsArt";
+      state.fallbackTracks=allRows.map((t,i)=>({
+        key:t.key, title:t.title, file:t.file, status:i<558?"green":i===558?"purple":"blue",
+        completed:i<559, repairable:i===558, reapply_matching:i>=562, skipped:i===561,
+        width:i===558?1800:i===559?1024:1200,height:i===558?1800:i===559?1024:1200,side:1200,
+        save_existing_sha256:i>=558 && i<=560?"a".repeat(64):""
+      }));
+      window.savedPreview=state.fallbackTrack={...state.fallbackTracks[559]};
+      window.saves=[];
+      window.fetch=async (url,options)=>{
+        if(url!=="/api/fallback/save-existing-artwork") return savedFetch(url,options);
+        saves.push(JSON.parse(options.body));
+        return Response.json(saves[0].tracks.map(t=>({...t,saved:true,resized:t.track_key!=="k560",
+          width:1200,height:1200,bytes:1000,artwork_sha256:"b".repeat(64)})));
+      };
+      renderCompWorkspace();displayProfiles.sync();
+    }""")
+    save = page.locator("#reportSave")
+    rematch = page.locator("#reportReapply")
+    assert rematch.is_visible() and rematch.inner_text() == "Reapply Matching (432)"
+    assert save.is_visible() and save.inner_text() == "Save COMP (3)"
+    assert page.evaluate("compRowLabel(state.fallbackTracks[559])") == "Resize on save"
+    assert local_button.is_visible() and page.locator("#reportLaunch").is_visible()
+    save.click(timeout=3000)
+    page.wait_for_function("()=>saves.length===1 && !state.compBusy")
+    assert page.evaluate("saves[0]") == {
+        "artist_id": "", "musicbrainz_retry": False, "accept_existing": True,
+        "tracks": [{"album_id": "x", "track_key": "k558", "sha256": "a" * 64, "repair": True},
+                   {"album_id": "x", "track_key": "k559", "sha256": "a" * 64},
+                   {"album_id": "x", "track_key": "k560", "sha256": "a" * 64}],
+    }
+    assert page.evaluate("state.fallbackTracks.slice(558,561).map(t=>t.width)") == [1200,1200,1200]
+    assert page.evaluate("savedPreview.height===1200 && !state.fallbackTrack")
+    assert page.locator("#trackProgress").inner_text() == "561 of 994 verified"
+    assert save.is_hidden() and rematch.is_visible() and rematch.inner_text() == "Reapply Matching (432)"
+    assert page.evaluate("compRowLabel(state.fallbackTracks[561])") == "Skipped"
+    page.evaluate("""() => {
+      window.fetch=savedFetch;
+      state.fallbackTrack=null;
+      state.fallbackTracks=allRows;
+      state.compFilter="allTracks";
+      renderCompWorkspace();
+    }""")
+
     page.evaluate("""async () => {
       const check=(ok, msg)=>{if(!ok)throw Error(msg)};
       const tracks=state.fallbackTracks.slice(0,9);
@@ -460,6 +507,44 @@ def exercise(browser):
     page.evaluate("()=>finishRead(2)")
     page.wait_for_function('()=>!$("saveAlbum").hidden',timeout=3000)
     assert page.evaluate('()=>$("reviewExtra").textContent.includes("1200")')
+
+    # Leave both kinds of report untouched while the initial checks finish.
+    # A pending track with no local match must never auto-start a review.
+    page.evaluate("""async () => {
+      state.libraryMode="fallback";
+      window.autoWork=[];
+      window.pendingTrack={key:"pending",title:"Pending",file:"pending.mp3",status:"blue"};
+      window.fetch=async (url,options)=>{
+        if(url.startsWith("/api/album?"))return Response.json({
+          id:"manual",name:"Album",fallback:true,tracks:1,candidates:[]});
+        if(url.startsWith("/api/fallback/tracks?"))return Response.json([pendingTrack]);
+        if(url.includes("track-status"))return Response.json({status:"blue",completed:false,artwork_present:false});
+        if(url==="/api/comp/local-matches" || url.startsWith("/api/jobs") && options?.method==="POST"){
+          autoWork.push(url);
+          return Response.json([]);
+        }
+        return oldFetch(url,options);
+      };
+      await chooseAlbum("manual");
+    }""")
+    for artist in (False, True):
+        if artist:
+            page.evaluate("""async () => {
+              state.libraryMode="artists";
+              state.artist={id:"solo",name:"Artist",albums:[]};
+              state.editorMode="artist";
+              primeArtistCompReport("solo",[{id:"manual",name:"Album",tracks:[pendingTrack]}]);
+              await openArtistCompReport();
+            }""")
+        page.wait_for_function("""()=>!compReads.checks && compRowView.visible[0]?.track.artwork_present===false""",
+                               timeout=5000)
+        assert page.evaluate("()=>!state.compTrack && !state.fallbackTrack && !state.launchActive && !autoWork.length")
+        assert local_button.is_visible() and page.locator("#reportLaunch").is_visible()
+        page.locator("#needsArt").click()
+        assert local_button.is_visible() and page.locator("#reportLaunch").is_visible()
+    local_button.click()
+    page.wait_for_function("()=>autoWork.length && !state.launchActive", timeout=4000)
+    assert page.evaluate("autoWork") == ["/api/comp/local-matches"]
     assert not errors, errors
 
 

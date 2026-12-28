@@ -734,6 +734,98 @@ class Postgres(unittest.TestCase):
             self.assertEqual(http.get.call_count, 2)
             self.assertEqual(core.read_track(path).artist_mbid, original_ids)
 
+    def test_manual_save_accepts_existing_art_without_certifying_conflicting_credits(self):
+        from webgui.services import compilation, core
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store, _ = connected_categories(self, root)
+        disposable_postgres(self, store)
+        client = self.enterContext(TestClient(create_app(store, token=TOKEN, start_worker=False)))
+        enroll(client)
+        client.headers["X-Splined"] = "review"
+        self.assertEqual(client.post("/refresh").json(), {"tracks": 4})
+        service = client.app.state.context.require()
+        group = client.get("/api/artist/comp-report?id=A").json()[0]
+        key = group["tracks"][0]["key"]
+        path = root / "music/Collections/Charts/track.mp3"
+        image = BytesIO()
+        Image.new("RGB", (service.catalog.comp_thumbnail_side,) * 2, "gold").save(image, format="JPEG")
+        tags = ID3(path)
+        tags.setall("APIC", [APIC(mime="image/jpeg", type=3, data=image.getvalue())])
+        tags.save(path)
+        original = path.read_bytes()
+        with service.catalog.connect() as db:
+            db.execute("UPDATE albums SET musicbrainz_albumid=''")
+        target = dict(album_id=group["id"], track_key=key, sha256=hashlib.sha256(image.getvalue()).hexdigest())
+        def save(accept, item=target):
+            response = client.post("/api/fallback/save-existing-artwork", json={
+                "artist_id": "A", "tracks": [item], "accept_existing": accept,
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()[0]
+        other = "cccccccc-cccc-4ccc-accc-cccccccccccc"
+        with patch.object(service, "_navidrome_comp_match", return_value=False), \
+             patch.object(core, "mb_headers", return_value=({}, None)), \
+             patch.object(core, "compilation_credential_options", return_value=Mock()), \
+             patch.object(compilation, "lookup_recording_artist_ids", return_value={other}) as lookup:
+            self.assertFalse(save(True, dict(target, sha256="0"*64))["saved"])
+            lookup.assert_not_called()
+            self.assertFalse(save(False)["saved"])
+            result = save(True)
+            self.assertTrue(result["saved"] and result["operator_accepted"])
+            self.assertFalse(service._comp_identity_verifier()(RECORDING, {ARTIST}))
+        self.assertEqual(service.catalog.comp_track_status(group["id"], key)["status"], "green")
+        with service.catalog.connect() as db:
+            event = db.execute("SELECT * FROM compilation_track_artwork WHERE track_path=?", (str(path),)).fetchone()
+            self.assertEqual(event["source_kind"], "operator-accepted-existing-artwork")
+            self.assertFalse(event["recording_mbid"] or event["artist_mbid"])
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_manual_comp_link_verifies_redirected_destination_without_retagging(self):
+        from webgui import provider_requests as providers
+        from webgui.services import compilation, core
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store, _ = connected_categories(self, root)
+        disposable_postgres(self, store)
+        client = self.enterContext(TestClient(create_app(store, token=TOKEN, start_worker=False)))
+        enroll(client)
+        client.headers["X-Splined"] = "review"
+        self.assertEqual(client.post("/refresh").json(), {"tracks": 4})
+        service = client.app.state.context.require()
+        service.runtime.cfg["mode"] = "write"
+        group = client.get("/api/artist/comp-report?id=A").json()[0]
+        key = group["tracks"][0]["key"]
+        path = root / "music/Collections/Charts/track.mp3"
+        with service.catalog.connect() as db:
+            db.execute("UPDATE albums SET musicbrainz_albumid=''")
+        image = BytesIO()
+        Image.new("RGB", (service.catalog.comp_thumbnail_side,) * 2, "orange").save(image, format="JPEG")
+        release = "cccccccc-cccc-4ccc-accc-cccccccccccc"
+        canonical = "dddddddd-dddd-4ddd-addd-dddddddddddd"
+        url = f"{core.MB_BASE}/recording/{canonical}"
+        http = Mock()
+        edition = Mock(status_code=200)
+        edition.json.return_value = {"id": release, "title": "Cover source"}
+        destination = Mock(status_code=200, url=url)
+        destination.json.return_value = {"id": canonical, "artist-credit": [{"artist": {"id": ARTIST}}]}
+        http.get.side_effect = [edition, Mock(status_code=301, headers={"Location": url}), destination]
+        choices = [json.dumps(dict(action="manual-advanced-search", link=f"https://musicbrainz.org/release/{release}")),
+                   json.dumps(dict(action="webgui-embed-release", number=1,
+                                   artwork={"image": service.catalog.image(image.getvalue())}))]
+        with patch.object(service, "_navidrome_comp_match", return_value=False), \
+             patch.object(service, "_comp_local_artwork_rows", return_value=[]), \
+             patch.object(core, "compilation_resolve_interactive_identity",
+                          return_value=compilation.DiscoveryResolution((), "unresolved")), \
+             patch.object(core, "read_input", side_effect=choices), patch.object(core, "Http", return_value=http), \
+             patch.object(core, "mb_headers", return_value=({}, None)), \
+             patch.object(core, "compilation_credential_options", return_value=providers.MusicBrainzOptions(1, .05, 8)), \
+             patch.object(providers, "musicbrainz", providers.MusicBrainzRequests()):
+            result = service.run_comp(dict(artist_id="A", album_id=group["id"], track_keys=[key]), Mock())
+        self.assertEqual((result["installed"], result["unresolved"]), (1, 0))
+        self.assertEqual(http.get.call_count, 3)
+        self.assertEqual(core.read_track(path).recording_mbid, RECORDING)
+        self.assertEqual(core.read_track(path).artist_mbid, ARTIST)
+        self.assertEqual(service.catalog.comp_track_status(group["id"], key)["status"], "green")
+
     def test_save_comp_retries_only_transient_musicbrainz_failures(self):
         from webgui import provider_requests as providers
         from webgui.services import core
@@ -825,10 +917,10 @@ class Postgres(unittest.TestCase):
             self.assertEqual(missing["status"], "blue")
             self.assertIsNone(missing["thumbnail"])
             side = catalog.comp_thumbnail_side
-            artwork(side // 2, "red")
+            small = artwork(side // 2, "red")
             undersized = status()
             self.assertTrue(undersized["thumbnail"])
-            self.assertFalse(undersized["save_existing_sha256"])
+            self.assertEqual(undersized["save_existing_sha256"], small)
             digest = artwork(side, "blue")
             original = path.read_bytes()
             pending = status()
@@ -889,6 +981,116 @@ class Postgres(unittest.TestCase):
             with catalog.connect() as db:
                 db.execute("UPDATE compilation_track_artwork SET outcome='embedded-unresolved' WHERE track_path=?", (str(path),))
             self.assertEqual(status()["status"], "blue")
+
+    def test_save_comp_resizes_only_off_size_embedded_fronts(self):
+        from webgui.services import compilation, embedded_track_artwork_bytes
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store, rows = connected_categories(self, root)
+        disposable_postgres(self, store)
+        original = root / "music/Collections/Charts/track.mp3"
+        template = rows[1]
+        paths = [original]
+        for i in range(1, 4):
+            path = original.with_name(f"track-{i}.mp3")
+            path.write_bytes(original.read_bytes())
+            rows.append(dict(template, id=f"copy-{i}", path=path.relative_to(root / "music").as_posix()))
+            paths.append(path)
+        keys = [template["id"], "copy-1", "copy-2", "copy-3"]
+        pictures = []
+        for path, side, fmt in zip(paths, [1024, 1200, 1800, 800], ["JPEG", "PNG", "PNG", "JPEG"]):
+            image = BytesIO()
+            Image.new("RGB", (side, side), "gold").save(image, fmt)
+            pictures.append(image.getvalue())
+            tags = ID3(path)
+            tags.add(APIC(mime="image/" + fmt.lower(), type=3, data=pictures[-1]))
+            tags.add(APIC(mime="image/jpeg", type=4, desc="Back", data=pictures[0]))
+            tags.save(path)
+        originals = [path.read_bytes() for path in paths]
+        client = self.enterContext(TestClient(create_app(store, token=TOKEN, start_worker=False)))
+        enroll(client)
+        client.headers["X-Splined"] = "review"
+        self.assertEqual(client.post("/refresh").json(), {"tracks": 7})
+        service = client.app.state.context.require()
+        catalog = service.catalog
+        service.runtime.cfg["output"]["skip_save_comp_identity_verification"] = True
+        album = client.get("/api/artist/comp-report?id=A").json()[0]["id"]
+
+        def status(i):
+            return catalog.comp_track_status(album, keys[i])
+
+        def target(i):
+            current = status(i)
+            return dict(album_id=album, track_key=keys[i], sha256=current["save_existing_sha256"],
+                        repair=current["repairable"])
+
+        def save(items, **kwargs):
+            response = client.post("/api/fallback/save-existing-artwork", json={
+                "tracks": items, "accept_existing": True, **kwargs,
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        service.runtime.cfg["output"]["embedded_thumbnail_size"] = 1200
+        service.reload_settings()
+        items = [target(i) for i in range(4)]
+        self.assertTrue(all(item["sha256"] for item in items))
+        service.runtime.cfg["mode"] = "read"
+        self.assertFalse(save(items[:1])[0]["saved"])
+        service.runtime.cfg["mode"] = "write"
+        self.assertFalse(save(items[:1], musicbrainz_retry=True)[0]["saved"])
+        self.assertEqual(original.read_bytes(), originals[0])
+        stale = dict(items[3], sha256="0"*64)
+        with patch.object(compilation, "replace_embedded_artwork", wraps=compilation.replace_embedded_artwork) as write:
+            results = save([*items[:3], stale], artist_id="A")
+            self.assertEqual([r["saved"] for r in results], [True, True, True, False])
+            self.assertEqual([call.args[0] for call in write.call_args_list], [paths[0], paths[2]])
+        self.assertEqual(paths[1].read_bytes(), originals[1])
+        self.assertEqual(paths[3].read_bytes(), originals[3])
+        for i in range(3):
+            body = embedded_track_artwork_bytes(paths[i])
+            with Image.open(BytesIO(body)) as image:
+                self.assertEqual(image.size, (1200, 1200))
+            if i != 1:
+                self.assertTrue(results[i]["resized"])
+                self.assertEqual(results[i]["artwork_sha256"], hashlib.sha256(body).hexdigest())
+            self.assertEqual(ID3(paths[i])["APIC:Back"].data, pictures[0])
+            self.assertEqual(ID3(paths[i])["UFID:http://musicbrainz.org"].data, RECORDING.encode())
+            self.assertEqual(status(i)["status"], "green")
+            self.assertFalse(status(i)["save_existing_sha256"])
+        with catalog.connect() as db:
+            for i in (0, 2):
+                row = db.execute("SELECT file_size,file_mtime_ns FROM tracks WHERE track_key=?", (keys[i],)).fetchone()
+                self.assertEqual((row["file_size"], row["file_mtime_ns"]),
+                                 (paths[i].stat().st_size, paths[i].stat().st_mtime_ns))
+        # A settings change makes an already verified picture repairable. Its
+        # original provenance survives the resize and stale requests cannot replay it.
+        service.runtime.cfg["output"]["embedded_thumbnail_size"] = 900
+        service.reload_settings()
+        repair = target(0)
+        self.assertTrue(repair["repair"])
+        self.assertFalse(save([dict(repair, repair=False)])[0]["saved"])
+        self.assertEqual(status(0)["width"], 1200)
+        self.assertTrue(save([repair])[0]["saved"])
+        self.assertEqual((status(0)["status"], status(0)["width"]), ("green", 900))
+        self.assertFalse(save([repair])[0]["saved"])
+        with catalog.connect() as db:
+            self.assertEqual(db.execute("SELECT source_kind FROM compilation_track_artwork WHERE track_path=?",
+                                       (str(original),)).fetchone()[0], "operator-accepted-existing-artwork")
+        # A writer that silently failed must never produce a green row.
+        with patch.object(compilation, "replace_embedded_artwork"):
+            failed = save(items[3:])[0]
+            self.assertFalse(failed["saved"])
+            self.assertIn("readback", failed["reason"])
+        self.assertEqual(paths[3].read_bytes(), originals[3])
+        self.assertEqual(status(3)["status"], "blue")
+        # Changing the target size must not allow a stale Save to undo a Cover Match reset.
+        with catalog.connect() as db:
+            db.execute("UPDATE compilation_track_artwork SET outcome='embedded-unresolved',"
+                       "source_locator='comp-cover-reset' WHERE track_path=?", (str(paths[1]),))
+        self.assertTrue(status(1)["reapply_matching"])
+        self.assertFalse(status(1)["save_existing_sha256"])
+        self.assertFalse(save(items[1:2])[0]["saved"])
+        self.assertEqual(paths[1].read_bytes(), originals[1])
 
     def test_comp_cover_match_reopens_only_verified_identical_covers(self):
         from webgui.services import core, compilation

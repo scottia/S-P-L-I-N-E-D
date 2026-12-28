@@ -2719,7 +2719,7 @@ function offerUploadedCompRetry(albumId, result) {
   if (!track || !result.artwork_sha256 || track.save_existing_sha256 !== result.artwork_sha256
       || displayedCompTrackStatus(track) !== "blue" || track.completed) return;
   track.saveMusicBrainzRetry = result.musicbrainz_retry;
-  track.saveError = `Artwork embedded · ${result.musicbrainz_retry.message} · Retry verification without uploading again`;
+  track.saveError = `Artwork embedded · ${result.musicbrainz_retry.message} · Retry verification or accept with Save COMP`;
   renderCompWorkspace();
 }
 

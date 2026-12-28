@@ -5,12 +5,25 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 import math
+import re
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from threading import Lock
 import time
+from urllib.parse import urljoin
 
 import requests
+
+
+_RECORDING_URL = re.compile(
+    r"https://musicbrainz\.org/ws/2/recording/([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})"
+)
+
+
+def recording_url_id(url):
+    """Only a direct MusicBrainz recording endpoint can establish an alias."""
+    match = _RECORDING_URL.fullmatch(url.partition("?")[0]) if isinstance(url, str) else None
+    return match[1].lower() if match else ""
 
 
 class ProviderRejected(requests.HTTPError):
@@ -213,14 +226,34 @@ class MusicBrainzRequests:
         used = lookup.failed_attempts if lookup.share_failures else 0
         if lookup.share_failures and lookup.failure:
             raise ProviderDeferred(lookup.failure, transient=True)
+        # requests follows redirects inside get(), outside our pacing lock's
+        # start accounting. Follow permanent recording moves ourselves, using
+        # the same timeout, query, failure budget and timer for every hop.
+        recording = recording_url_id(url)
+        redirects = []
+        seen = {recording}
+        request_options = {"allow_redirects": False} if recording else {}
         for attempt in range(used + 1, attempts + 1):
             check_cancelled()
             with self.lock:
                 try:
-                    response = self._send(
-                        key, lookup, options, check_cancelled, timing,
-                        lambda: http.get(url, params=params, headers=headers, timeout=options.recording_timeout),
-                    )
+                    while True:
+                        response = self._send(
+                            key, lookup, options, check_cancelled, timing,
+                            lambda: http.get(url, params=params, headers=headers,
+                                             timeout=options.recording_timeout, **request_options),
+                        )
+                        if not recording or response.status_code not in (301, 308):
+                            break
+                        destination = urljoin(url, response.headers.get("Location", "")).partition("?")[0]
+                        target = recording_url_id(destination)
+                        if not target or target in seen or len(redirects) >= requests.models.DEFAULT_REDIRECT_LIMIT:
+                            raise ProviderDeferred("Invalid MusicBrainz recording redirect")
+                        seen.add(target)
+                        redirects.append(response)
+                        url = destination
+                    if redirects:
+                        response.history = redirects
                 except (requests.Timeout, requests.ConnectionError) as exc:
                     if isinstance(exc, requests.exceptions.SSLError):
                         raise
