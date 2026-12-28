@@ -969,8 +969,14 @@ class Postgres(unittest.TestCase):
             self.assertEqual(preview["status"], "green")
             self.assertEqual(path.read_bytes(), original)
             self.assertEqual(client.get("/api/artist/comp-report?id=A").json()[0]["tracks"][0]["status"], "green")
+            def fallback_evidence():
+                albums = client.get("/api/albums?view=fallback").json()
+                return next(a for a in albums if a["id"] == group["id"])["last_known_comp"]
+
+            self.assertEqual(fallback_evidence(), {"complete": True, "mismatched": False})
             changed = artwork(side, "red")
             self.assertEqual(status()["status"], "purple")
+            self.assertEqual(fallback_evidence(), {"complete": False, "mismatched": True})
             self.assertFalse(status()["repairable"])
             self.assertEqual(catalog.comp_track_status(group["id"], key, expected_artwork_sha256=changed)["status"], "green")
             small = artwork(side // 2, "green")

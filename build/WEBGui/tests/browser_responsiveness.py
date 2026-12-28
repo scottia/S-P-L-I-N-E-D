@@ -18,7 +18,66 @@ def serve(route):
     return route.fulfill(json={"authenticated": False})
 
 
+def check_comp_album_colors(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 960})
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("() => typeof renderCompWorkspace === 'function' && !!state.server")
+    page.evaluate("""() => {
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.libraryLoading=false;
+      state.libraryMode=state.editorMode="fallback";
+      state.server={authenticated:true, mode:"write",
+        comp_report_policy:{classification:{track_rows:{green:{},blue:{},purple:{}}}},
+        media_classification:{types:{artist_complete:"ARTIST",album_name_mismatched:"ALBUM"},
+          enabled:{artist_complete:true},ranks:{artist_complete:2,album_name_mismatched:4},
+          colors:{artist_complete:["#32DDA0"],album_name_mismatched:["#9834FF"]},disabled:{}}};
+      const album={id:"1960",name:"Billboard Hot 100 Singles of 1960",artist_name:"Various Artists",
+        tracks:100,library_group:"fallback",last_known_comp:{complete:true,mismatched:false}};
+      state.albumsIndex=[album,{...album,id:"misc",library_group:"misc-curated"},
+        {...album,id:"pending",last_known_comp:null},{...album,id:"issue",last_known_comp:{mismatched:true}}];
+      renderLibraryContents();
+    }""")
+    def color(selector):
+        return page.locator(selector).evaluate("e=>getComputedStyle(e).color")
+    row = '#artistList .album-row[data-album-id="1960"] strong'
+    green = "rgb(50, 221, 160)"
+    assert color(row) == green, color(row)
+    assert color('#artistList .album-row[data-album-id="misc"] strong') == green
+    assert color('#artistList .album-row[data-album-id="issue"] strong') == "rgb(152, 52, 255)"
+    assert color('#artistList .album-row[data-album-id="pending"] strong') != green
+    assert page.evaluate('mediaFilterProjection().counts.get("artist_complete")') == 2
+    page.evaluate("""() => {
+      state.album=state.albumsIndex[0];
+      state.fallbackTracks=Array.from({length:100},(_,i)=>({key:"k"+i,file:i+".mp3",
+        status:i===99?"blue":"green",completed:i!==99}));
+      renderLibraryContents(); renderCompWorkspace(); displayProfiles.sync();
+    }""")
+    heading = "#fallbackReport .fallback-report-album strong"
+    assert color(row) != green and color(heading) != green
+    page.evaluate("""() => {
+      const last=state.fallbackTracks[99];
+      applyCompTrackStatus(last,{status:"green",completed:true});
+      patchCompChecks([last]);
+    }""")
+    assert color(heading) == green
+    page.evaluate("()=>{renderCompWorkspace();renderLibraryContents();}")
+    assert color(row) == color("#reportName") == green
+    page.evaluate("""() => {
+      state.fallbackAlbumNameEvidence.set("1960",{tracks:state.fallbackTracks,trackCount:100});
+      state.album=null;state.fallbackTracks=[];state.albumsIndex[0].last_known_comp=null;
+      state.server.media_classification.colors.artist_complete=["#1B9DE5"];
+      renderLibraryContents();
+    }""")
+    assert color(row) == "rgb(27, 157, 229)"
+    page.evaluate("()=>{state.server.media_classification.disabled.key_name=true;renderLibraryContents()}")
+    assert color(row) != "rgb(27, 157, 229)"
+    page.close()
+
+
 def exercise(browser):
+    check_comp_album_colors(browser)
     page = browser.new_page(viewport={"width": 1280, "height": 960})
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))

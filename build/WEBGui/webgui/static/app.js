@@ -1698,10 +1698,16 @@ function renderCandidateTypeChips() {
   $("candidateIncludeSource").disabled = !sourceChosen || state.candidateFilterLocked;
   $("candidateDisregardSource").disabled = !sourceChosen || state.candidateFilterLocked;
 }
+function completedCompAlbumName(settings = activeMediaClassification()) {
+  // The shared "ALL Artist Albums & COMP Complete" indicator defaults to
+  // ARTIST. Only a verified COMP album may reuse it outside its assigned type.
+  return keyNameRule(["ARTIST", "ALBUM", "COMP"], ["artist_complete"], settings);
+}
+
 function fallbackAlbumNameEvidence(album, tracks, expected = Number(album.tracks)) {
   const statuses = tracks.map(normalizedCompTrackStatus);
   const complete = expected > 0 && statuses.length === expected
-    && statuses.every(status => status === "green");
+    && tracks.every(compTrackVerified);
   return {
     complete,
     pending: tracks.some(compTrackNeedsArtwork),
@@ -1723,10 +1729,10 @@ function albumFileListName(album, artist = null, settings = activeMediaClassific
       : !scoped && cached?.trackCount === Number(album.tracks)
         ? (cached.tracks ? fallbackAlbumNameEvidence(album, cached.tracks) : cached)
         : album.last_known_comp || null;
+    if (evidence?.complete) return completedCompAlbumName(settings);
     if (evidence?.pending) conditions.push("comp_pending_artwork", "missing_art");
     if (evidence?.mismatched) conditions.push("embedding_issues");
-    if (evidence?.complete) conditions.push("tracks_complete");
-    if (!evidence?.complete && (evidence?.error || ["error", "timeout"].includes(status))) conditions.push("incomplete_tracks");
+    if (evidence?.error || ["error", "timeout"].includes(status)) conditions.push("incomplete_tracks");
   } else {
     const indexedCover = album.static_cover_found;
     const coverSource = String(album.cover_path || album.cover || "");
@@ -1921,7 +1927,8 @@ function albumCardState(album, artist, settings = activeMediaClassification()) {
   if (incompleteEvidence) conditions.push("incomplete_tracks");
   if (fullyComplete) conditions.push("tracks_complete");
   if ((processed || validating) && !fullyComplete) conditions.push("processed");
-  const nameRule = classifyMediaState("album", conditions, settings);
+  const nameRule = fallback && fullyComplete ? completedCompAlbumName(settings)
+    : classifyMediaState("album", conditions, settings);
   // The overview has indexed completion evidence before any report thumbnail checks.
   const pendingCompCompletion = compTracks.some(track => compReportTrackPending(track)
     || (track.completed === false && normalizedCompTrackStatus(track) === "blue"));
@@ -3208,6 +3215,15 @@ function searchCompRows() {
   updateNextTrack(view, next);
 }
 
+function paintCompAlbumProgress(section) {
+  const total = section.rows.length;
+  const color = total && section.verified === total ? completedCompAlbumName().hex : "";
+  const counts = section.album.lastElementChild;
+  counts.textContent = `${section.verified}/${total}`;
+  counts.style.color = color;
+  section.album.querySelector("strong").style.color = color;
+}
+
 // Status probes mutate the existing track objects. Keep the ordered buttons,
 // focus and scroll position until a structural change or the final refresh.
 function patchCompChecks(changed) {
@@ -3224,7 +3240,7 @@ function patchCompChecks(changed) {
     if (entry.verified !== verified) {
       view.verified += verified ? 1 : -1;
       section.verified += verified ? 1 : -1;
-      section.album.lastElementChild.textContent = `${section.verified}/${section.rows.length}`;
+      paintCompAlbumProgress(section);
     }
     Object.assign(entry, {verified, cover, checking: !!track.checking});
     if (track.reapply_matching) view.hasRematch = true;
@@ -3360,7 +3376,8 @@ function renderCompRows(groups, busy, filterOnly) {
       paintCompRow(entry);
     }
     album.replaceChildren(node("span", "fallback-report-toggle"), node("strong", "", group.name),
-      node("span", "fallback-report-album-counts", `${section.verified}/${section.rows.length}`));
+      node("span", "fallback-report-album-counts"));
+    paintCompAlbumProgress(section);
   }
   while (report.children.length > index) {
     compIcons.forget(report.lastElementChild.firstElementChild);
@@ -3402,6 +3419,7 @@ function renderCompWorkspace(filterOnly = false) {
     button.onclick = callback;
   };
   $("taskReport").classList.toggle("report-complete", complete);
+  $("reportName").style.color = !artist && complete ? completedCompAlbumName().hex : "";
   $("trackMeter").max = tracks.length || 1;
   $("trackMeter").value = verified;
   const progress = `${verified} of ${tracks.length} verified`;
