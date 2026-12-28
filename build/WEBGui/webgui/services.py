@@ -4153,8 +4153,9 @@ class Services:
         with _temporary_workspace(self.runtime, "comp-work") as cache:
             started = time.perf_counter()
             offers = comp_matches.describe(self, artist_id, targets, cache)
+            matched = {key for offer in offers for key in offer["keys"]}
             core.debug_log(f"comp.local.scan tracks={len(targets)} sources={len(offers)} "
-                           f"elapsed_ms={round((time.perf_counter() - started) * 1000)}")
+                           f"matched={len(matched)} elapsed_ms={round((time.perf_counter() - started) * 1000)}")
             return offers
 
     def _confirmed_report_scope(self, album_id, keys, verified):

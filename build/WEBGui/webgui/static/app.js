@@ -336,9 +336,15 @@ function externalLink(link, url) {
   };
   return link;
 }
-function imageSource(src) {
-  const dynamic = typeof src === "string" && src.startsWith("/api/image/");
-  return dynamic && state.server && !state.server.animate_webp_preview
+// COMP review displays stills. Keep the original handle in the model for
+// quality, identity, image processing and embedding.
+function compPreviewSource(src, size = "thumb") {
+  return typeof src === "string" && src.startsWith("/api/image/")
+    ? src + (src.includes("?") ? "&" : "?") + "comp_preview=" + size : src;
+}
+function imageSource(src, forceStill = false) {
+  const dynamic = typeof src === "string" && src.startsWith("/api/image/") && !/[?&](comp_preview|still)=/.test(src);
+  return dynamic && (forceStill || state.server && !state.server.animate_webp_preview)
     ? src + (src.includes("?") ? "&" : "?") + "still=1" : src;
 }
 function image(src, className = "", alt = "", eager = false) {
@@ -3121,8 +3127,8 @@ function inspectCompTrack({group, track}) {
 let compRowView = null;
 function paintCompRow(entry) {
   const {row, track, group, current} = entry;
-  const art = (current && (state.compReportVisible ? state.compTrack : state.fallbackTrack)?.image)
-    || track.thumbnail || track.image;
+  const art = compPreviewSource((current && (state.compReportVisible ? state.compTrack : state.fallbackTrack)?.image)
+    || track.thumbnail || track.image);
   const label = compRowLabel(track);
   const signature = JSON.stringify([group.id, track.key, current, label, track.status, track.saveError, track.checkError]);
   const previous = row.firstElementChild;
@@ -3439,10 +3445,12 @@ function renderCompWorkspace(filterOnly = false) {
   $("reportSave").style.setProperty("--completed-artist", keyNameRule("ARTIST", ["artist_complete"]).hex);
   action("reportSave", `Save COMP (${targets.length})`, normalActions && targets.length,
     () => saveCompArtwork(targets, artistId));
-  action("reportLocal", "Local Matches", normalActions && visible.length, () =>
+  // The track search can replace view.visible without rebuilding this toolbar.
+  // Read it at click time so a narrowed search cannot submit a stale selection.
+  action("reportLocal", "Local Matches", normalActions && !complete, () =>
     runAction(() => activateCandidateWork(signal => reviewLocalMatches(
-      visible.map(row => row.track).filter(t => !t.checkError && !t.checkStopped && !t.checking), signal, true))));
-  $("reportLocal").title = "Scan only the tracks in this view. Verified tracks start unchecked.";
+      compRowView.visible.map(row => row.track), signal, true))));
+  $("reportLocal").title = "Find local covers for unfinished tracks in this view. Saved tracks are excluded.";
   action("reportLaunch", "Launch Review", normalActions && remaining && pending.length,
     () => runAction(activateCandidateWork));
   $("reportLaunch").title = `Check local matches before reviewing ${pending.length} unfinished tracks`;
@@ -3904,7 +3912,7 @@ function preferCompAlbum(decision, index, preferred) {
   const dialog = node("dialog", "comp-match-dialog");
   dialog.setAttribute("aria-label", "Preferred album artwork");
   const header = node("div", "comp-match-heading");
-  if (item.image) header.append(image(item.image, "", item.title));
+  if (item.image) header.append(image(compPreviewSource(item.image), "", item.title));
   const copy = node("div");
   copy.append(node("strong", "", item.title), node("p", "", item.artist || state.artist?.name || ""),
     node("span", "", item.verified_comp
@@ -4087,7 +4095,7 @@ function renderMusicBrainzWorkspace() {
       const selected = decision.selectedExisting === index;
       const card = node("div", "musicbrainz-existing-card" + (selected ? " selected" : ""));
       card.setAttribute("role", "group");
-      if (item.image) card.append(image(item.image, "", item.title || "Existing Album artwork"));
+      if (item.image) card.append(image(comp ? compPreviewSource(item.image) : item.image, "", item.title || "Existing Album artwork"));
       const details = [item.artist || trackArtist, item.year].filter(Boolean).join(" · ");
       card.append(node("strong", "", item.title || "Existing Album"), node("span", "", details),
         node("small", "", item.related ? "Review cover · " + item.related
@@ -4774,7 +4782,7 @@ function renderPanes() {
     const source = isComp ? activeCompPrepared()?.image || state.renderedPreview.comp?.image || state.upscalePreview?.image
       || musicBrainzArtworkSource(musicBrainzPreviewOption(decision)) || musicBrainzExistingPreview(decision)?.image || decision?.selected?.image || compTrackImage
       : state.renderedPreview.album?.image || state.upscalePreview?.image || editableArtworkSource();
-    paneImage($("albumPane"), source, isComp || state.editorMode === "fallback" ? "Choose a COMP track to preview its embedded image" : "Choose a cover candidate");
+    paneImage($("albumPane"), isComp ? imageSource(source, true) : source, isComp || state.editorMode === "fallback" ? "Choose a COMP track to preview its embedded image" : "Choose a cover candidate");
   }
   else {
     packageFrame($("currentPackage"), state.selectedBanner?.image || state.artist?.banner,
@@ -4841,13 +4849,15 @@ function selectedImage() {
       || upscale?.image || candidate.image;
     type = candidate.source === "Embedded matching track" ? "Existing Embedded Cover" : "Existing Album Cover";
     source = candidate.source; quality = upscale ? "Upscale Preview" : "SELECT EXISTING";
-    if (url) frame.append(criticalImage(url, "selected-image", candidateCaption(candidate).description));
+    if (url) frame.append(criticalImage(decision.jobKind === "comp" ? imageSource(url, true) : url,
+      "selected-image", candidateCaption(candidate).description));
   } else if (decision?.selected || (typeof uploadedCompArtwork === "function" && uploadedCompArtwork())) {
     candidate = decision?.selected || uploadedCompArtwork();
     const compCandidate = !decision || decision.jobKind === "comp";
     url = state.renderedPreview[compCandidate ? "comp" : "album"]?.image || state.upscalePreview?.image || candidate.image;
     type = compCandidate ? "COMP Track Candidate" : "Queued Cover Candidate"; source = state.upscalePreview ? "Upscale preview" : candidate.source || "Queued review"; quality = state.upscalePreview ? "Upscale Preview" : "Preview";
-    if (url) frame.append(criticalImage(url, "selected-image", candidateCaption(candidate).description));
+    if (url) frame.append(criticalImage(compCandidate ? imageSource(url, true) : url,
+      "selected-image", candidateCaption(candidate).description));
   } else if (state.editorMode === "album" && !state.reviewCleared) {
     candidate = state.selectedCover; url = state.renderedPreview.album?.image || state.upscalePreview?.image || candidate?.image || state.album?.cover;
     type = candidate ? "Front Cover" : "Current Cover"; source = state.upscalePreview ? "Upscale preview" : candidate?.source || (url ? "Local" : "—");
@@ -4859,12 +4869,12 @@ function selectedImage() {
     type = state.fallbackTrack ? "COMP Track" : "Current Cover";
     source = state.upscalePreview ? "Upscale preview" : state.fallbackPreviewMode && state.fallbackTrack ? "Embedded track" : "Choose MusicBrainz artwork";
     quality = state.upscalePreview ? "Upscale Preview" : state.fallbackPreviewMode ? "Current" : "Review";
-    if (url) frame.append(criticalImage(url, "selected-image", state.fallbackTrack?.file + " embedded artwork"));
+    if (url) frame.append(criticalImage(imageSource(url, true), "selected-image", state.fallbackTrack?.file + " embedded artwork"));
   } else if (!queuedComp && state.editorMode === "artist" && state.compReportVisible && state.compPreviewMode && state.compTrack) {
     url = state.renderedPreview.comp?.image || state.upscalePreview?.image || state.compTrack.image;
     type = "COMP Track"; source = state.upscalePreview ? "Upscale preview" : "Embedded track";
     quality = state.upscalePreview ? "Upscale Preview" : "Existing";
-    if (url) frame.append(criticalImage(url, "selected-image", state.compTrack.file + " embedded artwork"));
+    if (url) frame.append(criticalImage(imageSource(url, true), "selected-image", state.compTrack.file + " embedded artwork"));
   } else if (queuedComp) {
     type = "COMP Track"; source = "Loading selected track"; quality = "Loading";
   } else if ((state.workspace === "enhance" && state.radioCurrent) || (!state.radioCurrent && state.radioArtist && state.radioBanner)) {
@@ -4893,7 +4903,7 @@ function selectedImage() {
   if (!frame.childElementCount && typeof displayProfiles !== "undefined" && displayProfiles.adaptive()
       && (state.editorMode === "fallback" || state.compReportVisible)) {
     const track = state.compReportVisible ? state.compTrack : state.fallbackTrack;
-    if (track?.image) frame.append(criticalImage(track.image, "selected-image", "Current Track artwork"));
+    if (track?.image) frame.append(criticalImage(imageSource(track.image, true), "selected-image", "Current Track artwork"));
   }
   if (!frame.childElementCount && state.editorMode !== "fallback" && !(state.compReportVisible && state.compTrack))
     frame.append(image("/assets/set-your-imagination-tv.jpg", "", "Set your imagination now"));

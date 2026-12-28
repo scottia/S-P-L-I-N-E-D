@@ -265,6 +265,62 @@ def exercise(browser):
              "original_keys": ["original"], "confirm_originals": True}]}}}
     page.evaluate("() => {window.fetch=savedFetch;reviewJob=savedReview}")
 
+    # All Tracks remains available for browsing. Only unfinished destinations
+    # can enter Local Matches, even if the search changed after the last render.
+    previews = []
+
+    def still(route):
+        previews.append(route.request.url)
+        route.fulfill(content_type="image/svg+xml", body='<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>')
+
+    page.route("**/api/image/animated*", still)
+    page.evaluate("""() => {
+      window.allRows=state.fallbackTracks;
+      state.fallbackTracks=[6,7,8,500].map(i=>allRows[i]);
+      state.server.animate_webp_preview=true;
+      state.compFilter="allTracks";
+      window.localRequests=[];
+      window.fetch=async (url,opts)=>{
+        if(url!=="/api/comp/local-matches")return savedFetch(url,opts);
+        localRequests.push(JSON.parse(opts.body).tracks.map(t=>t.track_key));
+        return Response.json([{ref:"saved",title:"Saved source",artist:"Solo",verified_comp:true,
+          image:"/api/image/animated",side:1200,width:1800,height:1800,originals:[],keys:["k6","k7","k8","k500"]}]);
+      };
+      renderCompWorkspace();
+    }""")
+    local_button = page.locator("#reportLocal")
+    assert not local_button.evaluate("b=>b.hidden")
+    local_button.evaluate("b=>b.click()")
+    dialog.wait_for(timeout=4000)
+    assert page.evaluate("localRequests[0].sort()") == ["k6", "k7", "k8"]
+    assert selected.count() == 3 and not dialog.get_by_text("Review individually").is_visible()
+    assert dialog.locator(".local-match-badge").all_text_contents() == ["3 tracks · 1200 × 1200"]
+    dialog.get_by_text("Select Preferred", exact=True).click()
+    assert apply.inner_text() == "Apply Results (3)"
+    dialog.locator(".local-match-source button img").first.wait_for(timeout=4000)
+    dialog.locator(".local-match-source button").first.click()
+    zoom.locator("img[src$='?comp_preview=large']").wait_for(timeout=4000)
+    zoom.get_by_text("Close", exact=True).click()
+    assert any(url.endswith("?comp_preview=thumb") for url in previews)
+    assert all("?comp_preview=" in url for url in previews)
+    assert page.evaluate("imageSource('/api/image/animated')") == "/api/image/animated"
+    dialog.get_by_text("Cancel", exact=True).click()
+    page.wait_for_function("()=>!state.launchActive")
+    page.locator("#trackSearch").fill("Song 7")
+    local_button.evaluate("b=>b.click()")
+    dialog.wait_for(timeout=4000)
+    assert page.evaluate("localRequests[1]") == ["k7"] and selected.count() == 1
+    dialog.get_by_text("Cancel", exact=True).click()
+    page.wait_for_function("()=>!state.launchActive")
+    page.evaluate("""async () => {
+      await reviewLocalMatches([allRows[500]], null, true);
+      state.fallbackTracks=allRows;
+      $("trackSearch").value="";
+      window.fetch=savedFetch;
+      renderCompWorkspace();
+    }""")
+    assert page.evaluate("localRequests.length") == 2
+
     page.evaluate("""async () => {
       const check=(ok, msg)=>{if(!ok)throw Error(msg)};
       const tracks=state.fallbackTracks.slice(0,9);
@@ -290,7 +346,7 @@ def exercise(browser):
       await checkCompTracks(targets.slice(3),()=>true,patchCompChecks);
       renderCompWorkspace();
       check(peak===3 && reads===9 && $("trackProgress").textContent==="9 of 9 verified","Resume checks");
-      check($("reportLaunch").hidden && $("reportSave").hidden,"No writes after completion");
+      check($("reportLaunch").hidden && $("reportSave").hidden && $("reportLocal").hidden,"No local review after completion");
       state.compFilter="coverMatch";
       $("trackSearch").value="Song 3";
       searchCompRows();

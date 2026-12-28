@@ -1244,7 +1244,7 @@ function localMatchArt(url, label, enlarge) {
     slot.setAttribute("aria-hidden", "true");
     return slot;
   }
-  const picture = image(url);
+  const picture = image(compPreviewSource(url));
   picture.decoding = "async";
   picture.fetchPriority = "low";
   picture.onerror = () => picture.remove();
@@ -1255,12 +1255,13 @@ function localMatchArt(url, label, enlarge) {
   return slot;
 }
 
-// Album covers already have a full image URL. Embedded COMP thumbnails need
-// one on-demand preview read, isolated from the active report and artwork job.
+// Only fetch an enlarged still on demand. Embedded COMP thumbnails need
+// a track read, isolated from the active report and artwork job.
 function enlargeLocalMatch(parent, url, label, track) {
   const zoom = node("dialog", "local-match-zoom");
   zoom.setAttribute("aria-label", label);
-  const close = node("button", "", "Close"), picture = image(url, "", label, true);
+  const close = node("button", "", "Close");
+  const picture = image(compPreviewSource(url, track ? "thumb" : "large"), "", label, true);
   const bar = node("div");
   bar.append(node("strong", "", label), close);
   zoom.append(bar, picture);
@@ -1278,8 +1279,8 @@ function enlargeLocalMatch(parent, url, label, track) {
   api("/api/fallback/track?" + params, {signal:controller.signal, priority:"high"})
     .then(result => {
       if (!zoom.open || !result.image) return;
-      picture.onerror = () => { picture.onerror = null; picture.src = imageSource(url); };
-      picture.src = imageSource(result.image);
+      picture.onerror = () => { picture.onerror = null; picture.src = compPreviewSource(url); };
+      picture.src = compPreviewSource(result.image, "large");
     })
     .catch(() => { if (zoom.open) bar.firstChild.textContent = label + " · Thumbnail only"; });
 }
@@ -1325,7 +1326,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   albumFilter.placeholder = "Find artist or album";
   albumFilter.setAttribute("aria-label", "Filter preferred albums by artist or album");
   prefer.title = "Toggle all visible albums. Higher resolution wins, then the artist album.";
-  matched.title = "Toggle visible tracks with a chosen cover. Verified tracks stay manual.";
+  matched.title = "Toggle visible unfinished tracks with a chosen cover.";
   const albumTools = node("div", "local-match-tools"), tools = node("div", "local-match-tools");
   const trackCount = node("strong");
   albumTools.append(albumFilter, prefer);
@@ -1397,7 +1398,8 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
     resolveCover.hidden = !unresolved;
     note.hidden = !!unresolved;
     if (unresolved) resolveCover.textContent = "Choose cover · " + unresolved + (unresolved === 1 ? " track" : " tracks") + " remaining →";
-    else note.textContent = selected.length + " COMP selected · Verified tracks require individual selection.";
+    else note.textContent = selected.length + " COMP selected · " +
+      (localOnly ? "Unfinished tracks only." : "Verified tracks require individual selection.");
     eligible = new Map();
     for (const e of selected) for (const original of e.source.originals) {
       if (original.keys.includes(e.track.key)) eligible.set(original.key, {source:e.source, original});
@@ -1454,7 +1456,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
     const visible = cards.filter(c => !c.row.hidden);
     const count = cards.filter(c => c.check.checked).length;
     albumCount.textContent = matches.length + " of " + entries.length + " tracks matched · " +
-      cards.length + " albums · " + count + " preferred";
+      cards.length + (cards.length === 1 ? " album · " : " albums · ") + count + " preferred";
     noAlbums.hidden = !!visible.length;
     prefer.disabled = !visible.length;
     prefer.textContent = visible.length && visible.every(c => c.check.checked) ? "Unselect Preferred" : "Select Preferred";
@@ -1632,7 +1634,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
           job.local_matches.push(choice);
         }
         choice.track_keys.push(track.key);
-        if (verified) choice.verified_keys.push(track.key);
+        if (verified && !localOnly) choice.verified_keys.push(track.key);
         for (const original of source.originals) if (original.keys.includes(track.key) && remainingOriginals.delete(original.key)) {
           choice.original_keys.push(original.key); choice.confirm_originals = true;
         }
@@ -1653,7 +1655,13 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
 async function reviewLocalMatches(targets, signal, localOnly = false) {
   const scope = visibleCompPreferenceScope();
   const artist_id = state.compReportVisible ? state.artist.id : "";
-  const wanted = new Set(targets);
+  // Local Matches only fills missing artwork. Launch Review and explicit
+  // Cover Match reapplication keep their own deliberate review scopes.
+  const wanted = new Set(localOnly ? compBulkLaunchTargets(targets).filter(t => !t.completed) : targets);
+  if (localOnly && !wanted.size) {
+    setStatus("No unfinished tracks in this view");
+    return true;
+  }
   const entries = compReportGroups().flatMap(group => group.tracks.filter(track => wanted.has(track))
     .map(track => ({track, group})));
   if (!scope || !entries.length || signal?.aborted) return true;

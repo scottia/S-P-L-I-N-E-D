@@ -529,22 +529,23 @@ def embedded_track_artwork_bytes(path: Path, *, strict: bool = False) -> bytes |
     return artwork
 
 
-def _comp_row_jpeg(artwork: bytes) -> bytes | None:
-    """Render a small list image without preparing a full-size editor preview."""
+def comp_preview_jpeg(artwork: bytes | Path, side: int = 80) -> bytes | None:
+    """Render just the first frame for COMP display, independent of the embed source."""
     try:
-        with Image.open(BytesIO(artwork)) as image:
+        with Image.open(artwork if isinstance(artwork, Path) else BytesIO(artwork)) as image:
             if image.format not in {"JPEG", "PNG", "WEBP"} or image.width * image.height > 64 * 1024 * 1024:
                 return None
-            image.thumbnail((80, 80), Image.Resampling.LANCZOS)
+            image.seek(0)
+            image.thumbnail((side, side), Image.Resampling.LANCZOS)
             output = BytesIO()
-            ImageOps.exif_transpose(image).convert("RGB").save(output, format="JPEG", quality=82)
+            ImageOps.exif_transpose(image).convert("RGB").save(output, format="JPEG", quality=90 if side > 160 else 82)
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         return None
     return output.getvalue()
 
 
 def _comp_row_thumbnail(artwork: bytes) -> str | None:
-    thumbnail = _comp_row_jpeg(artwork)
+    thumbnail = comp_preview_jpeg(artwork)
     return "data:image/jpeg;base64," + base64.b64encode(thumbnail).decode("ascii") if thumbnail else None
 
 
@@ -4889,7 +4890,7 @@ class Catalog:
         if not recorded or not inside(folder, self.music) or not inside(path, folder):
             raise KeyError("Recorded COMP thumbnail not found")
         artwork = embedded_track_artwork_bytes(path)
-        thumbnail = _comp_row_jpeg(artwork) if artwork else None
+        thumbnail = comp_preview_jpeg(artwork) if artwork else None
         if not thumbnail:
             raise KeyError("Recorded COMP thumbnail is unavailable")
         return thumbnail

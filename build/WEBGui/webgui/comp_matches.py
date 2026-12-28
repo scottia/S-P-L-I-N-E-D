@@ -70,7 +70,9 @@ def describe(service, artist_id, targets, cache):
         elif source.get("embedded_track"):
             image = service.catalog.image(Path(source["cover_path"]).read_bytes())
         else:
-            image = service.catalog.album_thumbnail_url(album)
+            # Use the exact matched file. The browser requests a bounded still
+            # from this versioned handle instead of loading the raw album cover.
+            image = service.catalog.image(Path(source["cover_path"]))
         # A verified COMP source credits the individual song. Group its card
         # under the imported album owner, retaining each song's own reference.
         owner, _, _ = directory.albums[album]

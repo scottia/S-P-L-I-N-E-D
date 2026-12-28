@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 import splined as core
 from interaction.status import use_adapter
 from splined_artist_separator import parse as parse_artist_separator, warning as separator_warning
-from webgui.catalog import ASSETS, AlbumThumbnailMissing, ArtistProjectionPending
+from webgui.catalog import ASSETS, AlbumThumbnailMissing, ArtistProjectionPending, comp_preview_jpeg
 from webgui.workspace_database import Database, deployment_database_url
 from webgui.runtime import Runtime
 from webgui.settings_archive import export_archive, reset_archive, restore_archive
@@ -1454,9 +1454,19 @@ def create_app(storage=None, *, token=None, start_worker=True):
             headers={"Cache-Control": "private, max-age=300"},
         )
 
+    # Limit simultaneous full-size decodes as a large COMP review scrolls.
+    comp_preview_slots = threading.BoundedSemaphore(2)
+
     @app.get("/api/image/{image_id}")
-    def image(image_id: str, still: bool = False):
+    def image(image_id: str, still: bool = False, comp_preview: Literal["thumb", "large"] | None = None):
         source = context.require().catalog.image_source("/api/image/" + image_id)
+        if comp_preview:
+            with comp_preview_slots:
+                data = comp_preview_jpeg(source, 160 if comp_preview == "thumb" else 1200)
+            if not data:
+                # Never fall through to the animated original on a decode error.
+                raise HTTPException(status_code=404, detail="COMP preview unavailable")
+            return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
         if still:
             try:
                 with Image.open(source if isinstance(source, Path) else BytesIO(source)) as opened:

@@ -1679,6 +1679,35 @@ class Postgres(unittest.TestCase):
             for path, data in untouched.items():
                 self.assertEqual(path.read_bytes(), data)
 
+    def test_comp_matching_webp_stills_preserve_source(self):
+        service, _, keys, _, copy, _, _, cover = self.preferred_album_library()
+        first = Image.new("RGB", (1600, 1200), "red")
+        first.save(cover, format="WEBP", save_all=True, lossless=True, duration=100, loop=0,
+                   append_images=[Image.new("RGB", first.size, "blue")])
+        original, audio = cover.read_bytes(), copy.read_bytes()
+        client = self.preferred_client
+        targets = [dict(album_id="nd:house:1:Compilations/Other", track_key=k) for k in keys[1:]]
+        offers = client.post("/api/comp/local-matches", json={"tracks": targets}).json()
+        second = next(item for item in offers if item["title"] == "Second record")
+        self.assertEqual(second["keys"], sorted(keys[1:]))
+        self.assertEqual((second["width"], second["height"]), first.size)
+        self.assertEqual(service.catalog.image_source(second["image"]), cover)
+        for url in (second["image"], service.catalog.image(original)):
+            for mode, size in (("thumb", (160, 120)), ("large", (1200, 900))):
+                response = client.get(url, params={"comp_preview": mode})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.headers["content-type"], "image/jpeg")
+                with Image.open(BytesIO(response.content)) as opened:
+                    self.assertEqual(opened.size, size)
+                    self.assertEqual(getattr(opened, "n_frames", 1), 1)
+                    self.assertGreater(opened.getpixel((0, 0))[0], 240)
+            self.assertEqual(client.get(url).content, original)
+        with patch("webgui.server.comp_preview_jpeg", return_value=None):
+            failed = client.get(second["image"], params={"comp_preview": "thumb"})
+            self.assertEqual(failed.status_code, 404)
+            self.assertNotIn(b"WEBP", failed.content)
+        self.assertEqual((cover.read_bytes(), copy.read_bytes()), (original, audio))
+
     def test_report_local_scan_and_confirmed_original_subset(self):
         from webgui.services import core
         service, store, keys, first, copy, other, alternate, cover = self.preferred_album_library()
