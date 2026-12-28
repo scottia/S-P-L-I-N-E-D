@@ -344,9 +344,13 @@ def create_app(storage=None, *, token=None, start_worker=True):
             with use_adapter(activity), provider_requests.musicbrainz_lookup(payload.get("musicbrainz_retry")) as lookup:
                 try:
                     yield lookup
+                    if activity.cancelled():
+                        raise core.InteractionCancelled()
                 except (core.MusicBrainzUnavailable, ValueError):
                     request.state.musicbrainz_retry = lookup.retry_info()
                     raise
+        except core.InteractionCancelled:
+            raise HTTPException(status_code=409, detail="Search stopped") from None
         finally:
             with album_searches_lock:
                 album_searches.pop(key)
@@ -1529,8 +1533,10 @@ def create_app(storage=None, *, token=None, start_worker=True):
         album_id = str(payload.get("id", ""))
         release_id = payload.get("release_id")
         with observe_album_search(request, payload) as lookup:
-            # A manual edition choice needs its own release metadata.
-            result = services.search_album(album_id, release_id, interactive_lookup=None if release_id else lookup)
+            result = services.search_album(
+                album_id, release_id, interactive_lookup=None if release_id else lookup,
+                session=request.state.session["csrf"], retry=lookup.retry,
+            )
         services.audit(
             "artwork-provider-outcome",
             "Album search",
@@ -1540,6 +1546,17 @@ def create_app(storage=None, *, token=None, start_worker=True):
             request_status="completed-with-warnings" if result.get("warnings") else "completed",
         )
         return result
+
+    @app.post("/api/search/album/cancel")
+    async def cancel_album_search(request: Request, payload: dict):
+        search_id = str(payload.get("search_id") or "")
+        if not search_id or len(search_id) > 100:
+            raise ValueError("Choose an active search")
+        with album_searches_lock:
+            activity = album_searches.get((request.state.session["csrf"], search_id))
+            if activity:
+                activity.stop_event.set()
+            return {"cancelled": activity is not None}
 
     @app.get("/api/search/album/progress")
     def album_search_progress(request: Request, search_id: str = Query(max_length=100)):
@@ -1559,8 +1576,7 @@ def create_app(storage=None, *, token=None, start_worker=True):
         with observe_album_search(request, payload):
             result = services.musicbrainz(
                 album_id, value.get("artist"), value.get("title"),
-                **({"advanced": advanced, "session": request.state.session["csrf"]}
-                   if advanced is not None else {}),
+                advanced=advanced, session=request.state.session["csrf"],
             )
         services.audit(
             "musicbrainz-outcome",
@@ -1573,8 +1589,9 @@ def create_app(storage=None, *, token=None, start_worker=True):
         return result
 
     @app.post("/api/musicbrainz/artwork-preview")
-    def musicbrainz_artwork_preview(payload: dict):
-        return context.require().musicbrainz_artwork_preview(payload)
+    def musicbrainz_artwork_preview(request: Request, payload: dict):
+        with observe_album_search(request, payload):
+            return context.require().musicbrainz_artwork_preview(payload)
 
     @app.post("/api/preview/render")
     def preview(payload: dict):

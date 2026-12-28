@@ -12,7 +12,7 @@ from PIL import Image
 import requests
 
 from webgui import provider_requests as providers
-from webgui.services import Services, core, compilation
+from webgui.services import Services, _RecentArtwork, core, compilation
 from interaction.artist_search import _deezer_references, _musicbrainz_artist_match
 
 
@@ -910,6 +910,7 @@ class ProviderRequests(TestCase):
             art, "MPO", save_all=True, append_images=[Image.new("RGB", (45, 35), "blue")])
         response = reply(200)
         response.content = art.getvalue()
+        response.iter_content.return_value = [response.content]
         with Image.open(BytesIO(response.content)) as original:
             self.assertEqual((original.format, original.n_frames), ("MPO", 2))
             expected = original.convert("RGB").tobytes()
@@ -917,6 +918,7 @@ class ProviderRequests(TestCase):
         self.http.get.return_value = response
         root = Path(self.enterContext(TemporaryDirectory()))
         service = Mock()
+        service._recent_artwork = _RecentArtwork()
         service.catalog = Catalog(root, root, root, root, cache=root)
         with patch.object(core, "Http", return_value=self.http):
             result = Services.musicbrainz_artwork_preview(service, {
@@ -958,8 +960,10 @@ class ProviderRequests(TestCase):
         Image.new("RGB", (80, 60), "blue").save(art, "GIF")
         ok = reply(200)
         ok.content = art.getvalue()
+        ok.iter_content.return_value = [ok.content]
         self.http.get.side_effect = [requests.ConnectionError(), ok]
         service = Mock()
+        service._recent_artwork = _RecentArtwork()
         service.catalog.image.side_effect = lambda data: data
         with patch.object(core, "Http", return_value=self.http):
             result = Services.musicbrainz_artwork_preview(service, {
@@ -974,13 +978,59 @@ class ProviderRequests(TestCase):
         Image.new("RGB", (32, 32)).save(image, "PNG")
         ok = reply(200)
         ok.content = image.getvalue()
-        self.http.get.side_effect = [reply(404), ok, ok, ok]
+        ok.iter_content.return_value = [ok.content]
+        self.http.get.side_effect = [reply(404), ok, ok]
+        service = Mock()
+        service._recent_artwork = _RecentArtwork()
         value = {"release_id": "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb",
                  "release_group_id": "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"}
         with patch.object(core, "Http", return_value=self.http):
-            for entity in ("release-group", "release-group", "release"):
-                result = Services.musicbrainz_artwork_preview(Mock(), value)
+            for index, entity in enumerate(("release-group", "release-group", "release")):
+                result = Services.musicbrainz_artwork_preview(service, value)
                 self.assertEqual(result["entity"], entity)
-                if self.http.get.call_count == 3:
+                if index == 1:
+                    self.assertEqual(self.http.get.call_count, 2)
                     self.advance(61)
-        self.assertEqual(self.http.get.call_count, 4)
+        self.assertEqual(self.http.get.call_count, 3)
+
+    def test_public_connections_reused_without_sharing_session_state(self):
+        first, second = core.Http().s, core.Http().s
+        first.cookies.set("test", "one")
+        first.headers["Authorization"] = "test"
+        self.assertNotIn("test", second.cookies)
+        self.assertNotIn("Authorization", second.headers)
+        for host in ("musicbrainz.org", "coverartarchive.org", "archive.org", "example.archive.org"):
+            url = "https://" + host + "/"
+            self.assertIs(first.get_adapter(url), second.get_adapter(url))
+        for url in ("https://musicbrainz.org.invalid/", "https://local.example/"):
+            self.assertIsNot(first.get_adapter(url), second.get_adapter(url))
+
+    def test_stop_cover_before_group_fallback_and_mid_stream(self):
+        from interaction.status import use_adapter
+        from webgui.jobs import AlbumSearchActivity
+        service = Mock()
+        service._recent_artwork = _RecentArtwork()
+        value = {"release_id": "cccccccc-cccc-4ccc-bccc-cccccccccccc",
+                 "release_group_id": "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"}
+        for status in (404, 200):
+            activity = AlbumSearchActivity()
+            response = reply(status)
+
+            def chunks():
+                yield b"first"
+                activity.stop_event.set()
+                yield b"second"
+                self.fail("stream continued after STOP")
+
+            def fetch(*args, **kwargs):
+                if status == 404:
+                    activity.stop_event.set()
+                response.iter_content.return_value = chunks()
+                return response
+
+            with use_adapter(activity), patch.object(core.Http, "get", side_effect=fetch) as get:
+                with self.assertRaises(core.InteractionCancelled):
+                    Services.musicbrainz_artwork_preview(service, value)
+                get.assert_called_once()
+                response.close.assert_called_once()
+                service.catalog.image.assert_not_called()

@@ -48,6 +48,40 @@ const processingControls = processingIds.map(id => "#" + id).join(", ") + ", " +
 let processingCommand = "";
 let processingOutcome = null;
 let albumSearchActivity = null;
+let coverActivity = null;
+
+// Keep the original fetch alive until the server has set its stop signal.
+// A STOP can arrive before the POST is registered, or just after it finished.
+function directSearch(path, payload) {
+  const searchId = newActionId(), controller = new AbortController();
+  const activity = {searchId, controller, done: false};
+  activity.result = post(path, {...payload, search_id: searchId},
+    {signal: controller.signal, priority: "high"}).finally(() => { activity.done = true; });
+  return activity;
+}
+function cancelDirectSearch(activity) {
+  if (!activity || activity.done) return Promise.resolve();
+  if (activity.stopping) return activity.stopping;
+  const settled = activity.result.then(() => null, () => null);
+  activity.stopping = (async () => {
+    while (!activity.done) {
+      try {
+        const ack = await Promise.race([settled,
+          post("/api/search/album/cancel", {search_id: activity.searchId}, {priority: "high"})]);
+        if (ack?.cancelled) {
+          activity.controller.abort();
+          return;
+        }
+      } catch {
+        // A failed cancellation is not acknowledgement. Wait for completion.
+        await settled;
+        return;
+      }
+      if (!activity.done) await Promise.race([settled, new Promise(resolve => setTimeout(resolve, 150))]);
+    }
+  })();
+  return activity.stopping;
+}
 function currentAlbumSearch() {
   return albumSearchActivity && albumSearchActivity.request === state.searchRequest
     && albumSearchActivity.albumId === state.album?.id;
@@ -1007,10 +1041,13 @@ function syncAlbumMusicBrainzRetry() {
 }
 
 async function postAlbumSearch(path, payload, id, request, signal, retry) {
+  if (signal?.aborted) return;
+  void cancelDirectSearch(coverActivity);
   state.albumMusicBrainzRetry = null;
-  const searchId = newActionId();
-  const activity = {request, albumId: id, message: "",
-    label: path === "/api/musicbrainz" ? "Searching MusicBrainz…" : "Searching artwork sources…"};
+  const activity = Object.assign(directSearch(path, payload), {request, albumId: id, message: "",
+    label: path === "/api/musicbrainz" ? "Searching MusicBrainz…" : "Searching artwork sources…"});
+  const stop = () => cancelDirectSearch(activity);
+  signal?.addEventListener("abort", stop, {once: true});
   albumSearchActivity = activity;
   renderCandidateLaunchControl();
   renderProcessingStatus();
@@ -1018,7 +1055,7 @@ async function postAlbumSearch(path, payload, id, request, signal, retry) {
   const pollProgress = async () => {
     if (poll.signal.aborted || request !== state.searchRequest || state.album?.id !== id) return;
     try {
-      const {message} = await api("/api/search/album/progress?search_id=" + encodeURIComponent(searchId), {signal: poll.signal});
+      const {message} = await api("/api/search/album/progress?search_id=" + encodeURIComponent(activity.searchId), {signal: poll.signal});
       if (poll.signal.aborted || albumSearchActivity !== activity) return;
       activity.message = message || "";
       renderProcessingStatus();
@@ -1033,13 +1070,16 @@ async function postAlbumSearch(path, payload, id, request, signal, retry) {
     if (info && current()) state.albumMusicBrainzRetry = {info, current, retry};
   };
   try {
-    const result = await post(path, {...payload, search_id: searchId}, {signal});
+    const result = await activity.result;
+    if (activity.stopping) return;
     offerRetry(result.musicbrainz_retry);
     return result;
   } catch (error) {
+    if (activity.stopping) return;
     offerRetry(error.musicbrainzRetry);
     throw error;
   } finally {
+    signal?.removeEventListener("abort", stop);
     clearTimeout(timer);
     poll.abort();
     if (albumSearchActivity === activity) {
@@ -1059,7 +1099,7 @@ async function searchAlbum(releaseId = null, signal = null, review = null, retry
     id, request, signal, retrySignal => {
       if (!review || activeArtworkDecision() === review) return searchAlbum(releaseId, retrySignal, review, true);
     });
-  if (request !== state.searchRequest || state.album?.id !== id) return;
+  if (!result || request !== state.searchRequest || state.album?.id !== id) return;
   if (review) {
     if (state.queuedDecision !== review || (review.scanReview && !processingPromptReady(processingQueueJob()))) return;
     if (!result.candidates.length) {
@@ -1776,12 +1816,16 @@ async function stopCandidateWork(related = null) {
   state.stopGeneration = (state.stopGeneration || 0) + 1;
   const request = state.selectionRequest;
   const batch = typeof displayProfiles !== "undefined" && state.jobs.some(displayProfiles.ownsBatch);
-  state.queuedDecision?.search?.abort();
+  const direct = albumSearchActivity, cover = coverActivity;
+  const launch = state.launchAbort;
+  // The launch's finally block must not unlock the UI while STOP is pending.
+  state.launchAbort = null;
   state.launchStopping = true;
   renderCandidateLaunchControl();
   setStatus("Stopping active processing…", "busy");
   ++state.searchRequest;
-  state.launchAbort?.abort();
+  state.queuedDecision?.search?.abort();
+  launch?.abort();
   // A report-row click may still be awaiting cancellation of the previously
   // selected track. Invalidate that pending selection before it can enqueue a
   // replacement COMP job after this STOP has already drained the queue.
@@ -1795,22 +1839,23 @@ async function stopCandidateWork(related = null) {
   // used by Windows and guarantees that STOP PROCESS really stops the run.
   const ids = new Set(jobs.map(job => job.id));
   if (state.queuedDecision?.jobId) ids.add(state.queuedDecision.jobId);
-  const cancels = related ? [] : [
+  const standalone = (direct || cover) && !ids.size && !batch;
+  const cancels = related || standalone ? [] : [
     post("/api/jobs/action", {action: "cancel", kind: "scan"}),
     post("/api/jobs/action", {action: "cancel", kind: "comp"}),
   ];
-  const outcomes = await Promise.allSettled([...cancels,
+  const outcomes = await Promise.allSettled([cancelDirectSearch(direct), cancelDirectSearch(cover), ...cancels,
     ...[...ids].map(id => post("/api/jobs/action", {action: "cancel", id})),
   ]);
   if (state.queuedDecision?.jobKind === "direct-musicbrainz") clearQueuedDecision();
   else if (["scan", "comp"].includes(state.queuedDecision?.jobKind)) state.queuedDecision = null;
   if (jobs.some(job => job.id === state.reviewJobId)) { state.reviewJobId = null; state.reviewJobState = ""; }
-  state.launchActive = false; state.launchStopping = false; state.launchAbort = null;
+  state.launchActive = false; state.launchStopping = false; state.launchAbort = null; state.activeCompLaunch = "";
   state.pendingMusicBrainzExisting = null;
   // Do not depend on the periodic poll here: it may already be in flight and
   // its re-entry guard would leave the just-cancelled jobs looking active.
   // Read the queue back immediately so the same button returns to LAUNCH.
-  const latestJobs = await api("/api/jobs").catch(() => null);
+  const latestJobs = standalone ? null : await api("/api/jobs").catch(() => null);
   if (Array.isArray(latestJobs)) {
     state.jobs = latestJobs;
     renderQueue();
@@ -1824,7 +1869,7 @@ async function stopCandidateWork(related = null) {
   // A cancelled batch may already have committed one or more verified tracks.
   // Rebuild the open report from durable state before returning its controls
   // to LAUNCH so colors and counts cannot retain the pre-run snapshot.
-  await refreshOpenCompReport();
+  if (!standalone) await refreshOpenCompReport();
   renderCandidates(); renderHero(); renderWorkspace(); renderReview();
   setProcessingOutcome("Stopped", "Album or COMP processing stopped");
   setStatus("Processing stopped");
@@ -2083,6 +2128,7 @@ function queuedCandidate(option, index) {
   };
 }
 function clearQueuedDecision(resume = null) {
+  void cancelDirectSearch(coverActivity);
   const previous = state.queuedDecision?.previousCandidates || [];
   const previousDiagnostics = state.queuedDecision?.previousSourceDiagnostics || [];
   state.queuedDecision = resume;
@@ -4926,7 +4972,7 @@ async function chooseMusicBrainz(signal = null, advanced = null, retry = false) 
     album_id: album.id, artist: album.artist_name, title: album.name,
     ...(advanced ? {advanced} : {}), musicbrainz_retry: retry,
   }, album.id, request, signal, retrySignal => chooseMusicBrainz(retrySignal, advanced, true));
-  if (request !== state.searchRequest || state.album?.id !== album.id) return;
+  if (!matches || request !== state.searchRequest || state.album?.id !== album.id) return;
   if (scanReview && (activeArtworkDecision() !== current || !processingPromptReady(processingQueueJob()))) return;
   state.albumSearchChoice = null;
   state.queuedDecision = {

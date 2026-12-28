@@ -30,10 +30,11 @@ def album_search_retry_notice(event, payload):
 
 
 class AlbumSearchActivity:
-    """Transient retry notice for one direct Album search request."""
+    """Progress and cooperative cancellation for one session's direct request."""
 
     def __init__(self):
         self.message = None
+        self.stop_event = threading.Event()
 
     def emit(self, event, payload):
         notice = album_search_retry_notice(event, payload)
@@ -41,7 +42,7 @@ class AlbumSearchActivity:
             self.message = notice
 
     def cancelled(self):
-        return False
+        return self.stop_event.is_set()
 
 
 class ScanPreview:

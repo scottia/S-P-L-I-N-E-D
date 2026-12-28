@@ -243,6 +243,7 @@ class MusicBrainzRequests:
                             lambda: http.get(url, params=params, headers=headers,
                                              timeout=options.recording_timeout, **request_options),
                         )
+                        check_cancelled()
                         if not recording or response.status_code not in (301, 308):
                             break
                         destination = urljoin(url, response.headers.get("Location", "")).partition("?")[0]
@@ -255,6 +256,7 @@ class MusicBrainzRequests:
                     if redirects:
                         response.history = redirects
                 except (requests.Timeout, requests.ConnectionError) as exc:
+                    check_cancelled()
                     if isinstance(exc, requests.exceptions.SSLError):
                         raise
                     reason = f"MusicBrainz transport failure: {type(exc).__name__}"

@@ -392,6 +392,20 @@ class Postgres(unittest.TestCase):
         itunes = self.enterContext(patch.object(core, "discover_itunes", return_value=[]))
         response = client.post("/api/search/album", json=payload)
         self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(attempts, [])
+        self.assertEqual(archives, [f"https://coverartarchive.org/release/{release}/"])
+        self.assertEqual(itunes.call_args.args[-1].title, row["album_name"])
+        # The downloaded exact front should open immediately and at original size.
+        preview = client.post("/api/musicbrainz/artwork-preview", json={"release_id": release})
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertEqual(preview.json()["width"], 1800)
+        self.assertEqual(preview.json()["image"], response.json()["candidates"][0]["image"])
+        self.assertEqual(len(archives), 1)
+        archives.clear()
+        itunes.reset_mock()
+        # Explicit retry still honors the entire configured budget and fallback.
+        response = client.post("/api/search/album", json={**payload, "musicbrainz_retry": True})
+        self.assertEqual(response.status_code, 200, response.text)
         data = response.json()
         self.assertEqual(attempts, [3.25, 3.25])
         self.assertEqual(archives, [f"https://coverartarchive.org/release/{release}/"])
@@ -427,7 +441,72 @@ class Postgres(unittest.TestCase):
         self.assertIn("429", manual.json()["musicbrainz_retry"]["message"])
         self.assertEqual(itunes.call_count, 3)
         self.assertEqual(attempts, [3.25] * 3)
+        # A manual choice can reuse only the server's own exact search result.
+        other = "eeeeeeee-eeee-4eee-aeee-eeeeeeeeeeee"
+        with patch.object(service, "_musicbrainz_results", return_value=[
+                {"id": other, "artist": "Found", "title": "Other edition", "release_group_id": group}]):
+            self.assertTrue(client.post("/api/musicbrainz", json={"album_id": payload["id"]}).is_success)
+        found = client.post("/api/search/album", json={**payload, "release_id": other})
+        self.assertTrue(found.is_success, found.text)
+        self.assertEqual(itunes.call_args.args[-1].title, "Other edition")
+        self.assertEqual(itunes.call_args.args[-1].mbid, other)
+        self.assertEqual(attempts, [3.25] * 3)
         self.assertEqual(audio.read_bytes(), before)
+
+    def test_stop_album_request_cancels_retries_providers_and_downloads(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        import requests
+        from webgui import provider_requests as providers
+        from webgui.services import core
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root / "v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        rows = navidrome_api(self, store)
+        rows[0].update(mbzAlbumId="dddddddd-dddd-4ddd-addd-dddddddddddd")
+        app = create_app(store, token=TOKEN, start_worker=False)
+        client = self.enterContext(TestClient(app))
+        enroll(client)
+        app.state.context.navidrome_imports.refresh(manual=True)
+        service = app.state.context.require()
+        service.runtime.cfg["sources"]["cover_sources"] = ["itunes", "coverartarchive"]
+        (service.runtime.credentials / "musicbrainz.json").write_text(json.dumps({
+            "options": {"retry_max": 4, "min_delay": 1.07, "recording_timeout": 3.25}}))
+        self.enterContext(patch.object(providers, "musicbrainz", providers.MusicBrainzRequests()))
+        self.enterContext(patch.object(core, "PROVIDER_DISCOVERY_WORKERS", 1))
+        archive = self.enterContext(patch.object(core, "discover_caa"))
+        download = self.enterContext(patch.object(core, "download_candidates"))
+        cancel = "/api/search/album/cancel"
+        for metadata in (True, False):
+            started, release = Event(), Event()
+            payload = {"id": "nd:house:1:Record", "search_id": str(metadata), "musicbrainz_retry": metadata}
+
+            def hold(*args, **kwargs):
+                started.set()
+                self.assertTrue(release.wait(5))
+                if metadata:
+                    raise requests.ReadTimeout()
+                return [core.Ref("itunes", "fixture", "https://fixture.invalid/cover.jpg")]
+
+            with patch.object(core.Http, "get", side_effect=hold) as get, \
+                    patch.object(core, "discover_itunes", side_effect=hold) as provider, ThreadPoolExecutor(1) as pool:
+                result = pool.submit(client.post, "/api/search/album", json=payload)
+                try:
+                    self.assertTrue(started.wait(5))
+                    self.assertFalse(client.post(cancel, json={"search_id": "other"}).json()["cancelled"])
+                    self.assertTrue(client.post(cancel, json={"search_id": str(metadata)}).json()["cancelled"])
+                finally:
+                    release.set()
+                stopped = result.result(timeout=5)
+                self.assertEqual(stopped.status_code, 409, stopped.text)
+                self.assertEqual(get.call_count, int(metadata))
+                self.assertEqual(provider.call_count, int(not metadata))
+                archive.assert_not_called()
+                download.assert_not_called()
+                self.assertFalse(client.post(cancel, json={"search_id": str(metadata)}).json()["cancelled"])
 
     def test_job_history_poll_uses_direct_json(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -1510,6 +1589,11 @@ class Postgres(unittest.TestCase):
         store = setup(root/"v4_common", music, "Compilations", 64)
         disposable_postgres(self, store)
         rows = navidrome_api(self, store)
+        for row, folder in zip(rows, ("Billboard", "Jaar")):
+            dest = music / "Compilations" / folder / "track.mp3"
+            dest.parent.mkdir()
+            (music / row["path"]).rename(dest)
+            row["path"] = dest.relative_to(music).as_posix()
         second = "dddddddd-dddd-4ddd-addd-dddddddddddd"
         for row, recording in zip(rows, [RECORDING, second]):
             row.update(compilation=True, mbzRecordingID=recording)
@@ -1550,6 +1634,28 @@ class Postgres(unittest.TestCase):
             conflict = dict(indexed, musicbrainz_artistid=second)
             self.assertIsNone(service._verified_comp_evidence(music / rows[0]["path"], conflict))
             mb.assert_called_once()
+        # The file's checked identities and front hash must outlive the first
+        # service, even though the directory still lacks the top-level artist ID.
+        source = music / rows[0]["path"]
+        saved = source.read_bytes()
+        reopened = type(service)(service.runtime)
+        reopened.catalog.navidrome_directory = service.catalog.navidrome_directory
+        with patch.object(core.Http, "get", side_effect=AssertionError("remote check")), \
+                patch.object(core, "compilation_replace_embedded", side_effect=AssertionError("rewrite")):
+            offer, = reopened.comp_local_matches("", targets)
+            self.assertTrue(offer["verified_comp"])
+            self.assertEqual(source.read_bytes(), saved)
+            with reopened.catalog.connect() as db:
+                db.execute("DELETE FROM compilation_track_artwork WHERE track_path=?", (str(source),))
+            # Older builds could leave the pixels present without a completion.
+            self.assertFalse(reopened.comp_local_matches("", targets))
+            record = dict(album_id=payload["album_id"], track_key=payload["track_key"],
+                          sha256=prepared["sha256"])
+            with patch.object(reopened, "_comp_identity_verifier", return_value=lambda *a, **kw: True):
+                result, = reopened.save_existing_comp_artwork("", [record])
+            self.assertTrue(result["saved"], result)
+            self.assertEqual(source.read_bytes(), saved)
+            self.assertTrue(reopened.comp_local_matches("", targets)[0]["verified_comp"])
         self.assertEqual(target.read_bytes(), original)
 
     def test_comp_reuses_verified_cover_across_compilations(self):
@@ -2071,12 +2177,15 @@ class Postgres(unittest.TestCase):
         raw = BytesIO()
         Image.new("RGB", (300, 280), "red").save(
             raw, "MPO", save_all=True, append_images=[Image.new("RGB", (150, 140), "blue")])
-        response = requests.Response()
-        response.status_code = 200
-        response.headers["Content-Type"] = "image/jpeg"
-        response.raw = BytesIO(raw.getvalue())
+        def fetch(*args, **kwargs):
+            response = requests.Response()
+            response.status_code = 200
+            response.headers["Content-Type"] = "image/jpeg"
+            response.raw = BytesIO(raw.getvalue())
+            return response
+
         http = Mock()
-        http.get.return_value = response
+        http.get.side_effect = fetch
         release = "2f8df4a1-0d9f-44e1-8eee-54bac9a4c132"
 
         def post(url, **values):

@@ -1,6 +1,7 @@
 """Thread-scoped browser interaction boundary for processing jobs."""
 from contextlib import contextmanager
 from contextvars import ContextVar
+import threading
 
 _adapter = ContextVar("splined_browser_adapter",default=None)
 
@@ -13,6 +14,12 @@ def use_adapter(adapter):
     finally: _adapter.reset(token)
 
 def active(): return _adapter.get() is not None
+
+
+def search_stop_event():
+    """Pass just the direct request's stop signal to HTTP worker threads."""
+    event = getattr(_adapter.get(), "stop_event", None)
+    return event if isinstance(event, threading.Event) else None
 
 
 def scan_preview():

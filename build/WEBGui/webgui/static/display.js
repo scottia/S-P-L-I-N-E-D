@@ -373,7 +373,7 @@ const displayProfiles = (() => {
       (album && job.payload?.album_id === album);
     keepDraft();
     if (state.artistArtSearch) await activateCandidateWork();
-    if (state.launchActive || activeLaunchJobs().some(related) || activeArtworkDecision())
+    if (currentAlbumSearch() || state.launchActive || activeLaunchJobs().some(related) || activeArtworkDecision())
       await stopCandidateWork(related);
     if (request === state.selectionRequest && artist === state.artist?.id) returnToArtist();
   }
@@ -932,6 +932,8 @@ const displayProfiles = (() => {
   // Skip only advances an Album. Stop remains available even while reviewing
   // that Album, scrolling through a report or looking at the Queue.
   function stopAction() {
+    if (typeof currentAlbumSearch === "function" && (currentAlbumSearch() || loadingSelectedRelease()))
+      return stopCandidateWork;
     if (artistArtworkActive() && state.artistArtSearch) return activateCandidateWork;
     if ((compReads.checks || compReads.preview) && !compReviewLocked()) return stopCompReads;
     if (state.launchActive || activeLaunchJobs().length ||

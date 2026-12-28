@@ -1026,9 +1026,13 @@ def local_artwork_choices(rows, cache, cover_stem):
         if kind == "embedded-track" and not _distinct_comp_artwork(
             cover, Path(str(row["track_path"])).parent, cover_stem,
         ):
+            if row.get("source_track_key"):
+                core.debug_log(f"comp.local.excluded track={row['source_track_key']!r} reason=comp-cover")
             continue
         digest = str(row.get("artwork_sha256") or "")
         if digest and cover.stem != f"splined-local-embedded-{digest.casefold()}":
+            if row.get("source_track_key"):
+                core.debug_log(f"comp.local.excluded track={row['source_track_key']!r} reason=front-changed")
             continue
         row = dict(
             row,

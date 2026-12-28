@@ -4302,7 +4302,11 @@ function renderMusicBrainzWorkspace() {
         row.addEventListener("blur", () => clearTimeout(hoverTimer));
         row.addEventListener("pointerleave", () => {
           clearTimeout(hoverTimer);
-          if (decision.hoveredResult === resultIndex) { clearCompDerivedPreview(); decision.hoveredResult = null; renderReview(); }
+          if (decision.hoveredResult === resultIndex) {
+            if (decision.selectedResult !== resultIndex && coverActivity?.option === decision.options[resultIndex])
+              void cancelDirectSearch(coverActivity);
+            clearCompDerivedPreview(); decision.hoveredResult = null; renderReview();
+          }
         });
         row.addEventListener("click", () => {
           clearTimeout(hoverTimer);
@@ -4390,7 +4394,7 @@ function compReleaseHistory(decision) {
   const scope = decision.payload?.artist_id ? "artist:" + decision.payload.artist_id :
     "album:" + decision.context?.album_id;
   if (state.compReleaseReview?.scope !== scope)
-    state.compReleaseReview = {scope, picks:new Map(), artwork:new Map(), pending:new Map(), preferred:null};
+    state.compReleaseReview = {scope, picks:new Map(), artwork:new Map(), preferred:null};
   return state.compReleaseReview;
 }
 // Carry only the source image across tracks. The new decision owns its
@@ -4449,17 +4453,21 @@ function musicBrainzPreviewOption(decision = activeArtworkDecision()) {
 }
 async function loadMusicBrainzArtworkPreview(decision, index) {
   const option = decision?.options?.[index];
-  if (!option || musicBrainzArtworkSource(option) || option.artwork_preview_loading) return;
+  if (!option || musicBrainzArtworkSource(option)) return;
+  if (coverActivity?.option === option && !coverActivity.stopping) return;
+  void cancelDirectSearch(coverActivity);
+  const activity = directSearch("/api/musicbrainz/artwork-preview", {
+    release_id: option.id || "", release_group_id: option.release_group_id || "",
+  });
+  activity.option = option;
+  coverActivity = activity;
   const history = decision.jobKind === "comp" && $("taskReport") && option.id ? compReleaseHistory(decision) : null;
   option.artwork_preview_loading = true;
   option.artwork_preview_error = "";
   if (musicBrainzPreviewOption(decision) === option) renderReview();
   try {
-    const request = history?.pending.get(option.id) || post("/api/musicbrainz/artwork-preview", {
-      release_id: option.id || "", release_group_id: option.release_group_id || "",
-    }, {priority: "high"});
-    history?.pending.set(option.id, request);
-    const result = await request;
+    const result = await activity.result;
+    if (activity.stopping || coverActivity !== activity) return;
     option.artwork_preview_url = result.image || "";
     option.artwork_preview_width = Number(result.width || 0);
     option.artwork_preview_height = Number(result.height || 0);
@@ -4468,13 +4476,13 @@ async function loadMusicBrainzArtworkPreview(decision, index) {
       ? `${option.artwork_preview_width} × ${option.artwork_preview_height}` : "";
     if (history && history.picks.get(compReviewTrack(decision)) === option.id) rememberReleaseImage(history, option);
   } catch (error) {
-    option.artwork_preview_error = error.message || "MusicBrainz artwork is unavailable";
+    if (!activity.stopping) option.artwork_preview_error = error.message || "MusicBrainz artwork is unavailable";
   } finally {
-    history?.pending.delete(option.id);
-    option.artwork_preview_loading = false;
+    if (coverActivity === activity) coverActivity = null;
+    if (coverActivity?.option !== option) option.artwork_preview_loading = false;
     const current = activeArtworkDecision();
     if (current?.options?.[current.selectedResult] === option) renderProcessingStatus();
-    if (current?.options?.[index] === option && musicBrainzPreviewOption(current) === option) {
+    if (!activity.stopping && current?.options?.[index] === option && musicBrainzPreviewOption(current) === option) {
       // A late preview must never replace a row under the pointer between down and click.
       if (current.selectedResult === index && current.jobKind !== "direct-musicbrainz") renderMusicBrainzWorkspace();
       renderReview();

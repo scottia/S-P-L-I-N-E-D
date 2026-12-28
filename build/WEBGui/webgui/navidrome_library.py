@@ -198,6 +198,7 @@ class Directory:
         if not keys:
             return
         rows = self._song_sources(connection, keys)
+        missing = verified = 0
         for source in rows:
             data = json.loads(source["participants"])
             credits = frozenset(self.identities[c["id"]] for c in data["roles"]["artist"])
@@ -212,8 +213,14 @@ class Directory:
                 if source["release_id"] and self._collection(source["path"], data.get("album_artist_id"), credits):
                     source = dict(source, compilation=0)
                 elif len(source["artwork_sha256"] or "") != 64:
+                    missing += 1
                     continue
+                else:
+                    verified += 1
             yield source, matched
+        if missing or verified:
+            core.debug_log(f"comp.local.sources indexed_comp={verified + missing} "
+                           f"eligible_evidence={verified} no_eligible_evidence={missing}")
 
     def song_matches(self, connection, track, *, review=False):
         """Look up this imported song, with artist albums before saved COMP fronts."""
@@ -247,8 +254,11 @@ class Directory:
             collection = (row["compilation"] and row["release_id"]
                           and self._collection(row["path"], source.get("album_artist_id"), artists))
             if row["compilation"] and not collection:
-                if same_credits and same_title and len(row["artwork_sha256"] or "") == 64:
-                    verified.append(row)
+                if same_credits and same_title:
+                    eligible = len(row["artwork_sha256"] or "") == 64
+                    core.debug_log(f"comp.local.source track={row['source_track']!r} eligible_evidence={eligible}")
+                    if eligible:
+                        verified.append(row)
                 continue
             if collection:
                 row = dict(row, compilation=0)

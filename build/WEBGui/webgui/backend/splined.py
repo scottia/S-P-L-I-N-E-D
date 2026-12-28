@@ -39,7 +39,7 @@ from PIL import Image, ImageOps
 
 from interaction.status import active as ui_active
 from interaction.status import cancelled as ui_cancelled
-from interaction.status import emit as emit_ui, scan_preview
+from interaction.status import emit as emit_ui, scan_preview, search_stop_event
 from interaction.status import read_input
 from interaction.picker_index import (
     should_ignore as picker_should_ignore,
@@ -1934,22 +1934,50 @@ def debug_log(message: str) -> None:
 
 
 
+# Reuse public-service connections across lookups, never session cookies,
+# credentials or request headers. The provider policy still controls each send.
+_artwork_transport = requests.adapters.HTTPAdapter(pool_connections=16)
+
+
+class _SearchSession(requests.Session):
+    def __init__(self, stop_event):
+        super().__init__()
+        self.stop_event = stop_event
+        self.headers.update({"User-Agent": USER_AGENT})
+
+    def get_adapter(self, url):
+        # Include the archive hosts that serve the actual bytes after a redirect.
+        parsed = urlsplit(url)
+        host = parsed.hostname or ""
+        if parsed.scheme == "https" and (host in {"musicbrainz.org", "coverartarchive.org", "archive.org"}
+                                         or host.endswith(".archive.org")):
+            return _artwork_transport
+        return super().get_adapter(url)
+
+    def send(self, request, **kwargs):
+        # requests follows CAA redirects via send(), including after STOP.
+        if self.stop_event is not None and self.stop_event.is_set():
+            raise InteractionCancelled()
+        return super().send(request, **kwargs)
+
+
 class Http:
     def __init__(self):
-        self.s = requests.Session()
-        self.s.headers.update({"User-Agent": USER_AGENT})
+        self.stop_event = search_stop_event()
+        self.s = _SearchSession(self.stop_event)
         self._owner_thread = threading.get_ident()
         self._thread_local = threading.local()
 
     def get(self, url: str, **kwargs: Any) -> requests.Response:
+        if self.stop_event is not None and self.stop_event.is_set():
+            raise InteractionCancelled()
         kwargs.setdefault("timeout", REQUEST_TIMEOUT)
         if threading.get_ident() == self._owner_thread:
             session = self.s
         else:
             session = getattr(self._thread_local, "session", None)
             if session is None:
-                session = requests.Session()
-                session.headers.update({"User-Agent": USER_AGENT})
+                session = _SearchSession(self.stop_event)
                 self._thread_local.session = session
         return session.get(url, **kwargs)
 
@@ -3460,8 +3488,11 @@ def discover_all(
     queried_sources: set[str] | None = None,
 ) -> tuple[list[Ref], list[tuple[str, str]]]:
     preview = scan_preview()
+    stop = search_stop_event()
 
     def work(source: str) -> tuple[list[Ref], str | None]:
+        if stop is not None and stop.is_set():
+            raise InteractionCancelled()
         if preview is not None:
             preview.start(provider_label(source))
         started = time.perf_counter()
@@ -3813,7 +3844,7 @@ def is_discogs_placeholder(ref: Ref) -> bool:
     return url.endswith("/images/spacer.gif") or url.endswith("/spacer.gif")
 
 
-def read_bounded_artwork_response(response: requests.Response) -> bytes:
+def read_bounded_artwork_response(response: requests.Response, *, stop=None) -> bytes:
     raw_length = str(response.headers.get("Content-Length") or "").strip()
     if raw_length:
         try:
@@ -3829,6 +3860,8 @@ def read_bounded_artwork_response(response: requests.Response) -> bytes:
     chunks: list[bytes] = []
     total = 0
     for chunk in response.iter_content(chunk_size=DOWNLOAD_CHUNK_BYTES):
+        if stop is not None and stop.is_set():
+            raise InteractionCancelled()
         if not chunk:
             continue
         total += len(chunk)
@@ -3953,8 +3986,11 @@ def download_candidates(
         scheduled_refs.append(ref)
 
     preview = scan_preview()
+    stop = search_stop_event()
 
     def work(ref: Ref) -> tuple[Candidate | None, str | None]:
+        if stop is not None and stop.is_set():
+            raise InteractionCancelled()
         candidate = None
         if preview is not None:
             preview.start(provider_label(ref.source))
@@ -3981,7 +4017,7 @@ def download_candidates(
                 resolved_url = str(getattr(response, "url", "") or ref.url).strip()
                 if resolved_url and not ref.url.startswith(NAVIDROME_INTERNAL_SCHEME):
                     ref.browser_url = resolved_url
-                artwork = read_bounded_artwork_response(response)
+                artwork = read_bounded_artwork_response(response, stop=stop)
             with Image.open(io.BytesIO(artwork)) as im:
                 if ref.source in {"musicbrainz", "coverartarchive"} and im.format == "MPO":
                     artwork, (width, height) = musicbrainz_still_png(im)

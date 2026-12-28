@@ -210,6 +210,33 @@ def exercise(browser):
     page.evaluate("""()=>{window.fetch=beforePreview; finishPreview(Response.json({image:""}))}""")
     page.wait_for_function("()=>!processingBlocked()",timeout=3000)
 
+    # Leaving a row after its hover fetch started cancels precisely that
+    # preview. A late result cannot be used by the next selection.
+    page.evaluate("""()=>{
+      window.hoverRequests=[];
+      window.fetch=(url,opts)=>{
+        if (url==="/api/musicbrainz/artwork-preview") {
+          hoverRequests.push(JSON.parse(opts.body).search_id);
+          window.hoverSignal=opts.signal;
+          return new Promise((resolve,reject)=>opts.signal.addEventListener("abort",
+            ()=>reject(new DOMException("aborted","AbortError"))));
+        }
+        if (url==="/api/search/album/cancel") {
+          hoverRequests.push(JSON.parse(opts.body).search_id);
+          return Promise.resolve(Response.json({cancelled:true}));
+        }
+        return beforePreview(url,opts);
+      };
+      const decision=state.queuedDecision;
+      decision.selectedResult=null;
+      previewMusicBrainzResult(decision,1);
+      $("musicbrainzReview").querySelector('[data-release-index="1"]').dispatchEvent(new Event("pointerleave"));
+    }""")
+    page.wait_for_function("()=>hoverSignal.aborted && !coverActivity",timeout=3000)
+    assert page.evaluate("""()=>hoverRequests.length===2 && hoverRequests[0]===hoverRequests[1]
+      && !state.queuedDecision.options[1].artwork_preview_error""")
+    page.evaluate("()=>{window.fetch=beforePreview}")
+
     # Album COMP reports have no focused artist. Exercise the actual cards
     # and confirmation dialog before shortening the thousand-row fixture.
     page.evaluate("""() => {
@@ -841,6 +868,40 @@ def exercise(browser):
     page.evaluate("""()=>releaseResult(Response.json([]))""")
     page.wait_for_function("()=>!processingBlocked()",timeout=3000)
     page.evaluate("""()=>{clearQueuedDecision();window.fetch=oldFetch}""")
+
+    # STOP must send the same request ID and retain the status lock until
+    # acknowledgement. A direct search has no queue job to cancel.
+    for button, endpoint in (("searchButton", "/api/search/album"), ("musicbrainzButton", "/api/musicbrainz")):
+        page.evaluate("""([button,endpoint])=>{
+          window.pendingStop=null;
+          window.directCalls=[];
+          window.fetch=(url,options)=>{
+            if (url===endpoint) {
+              directCalls.push(JSON.parse(options.body).search_id);
+              window.directSignal=options.signal;
+              return new Promise((resolve,reject)=>options.signal.addEventListener("abort",
+                ()=>reject(new DOMException("aborted","AbortError"))));
+            }
+            if (url==="/api/search/album/cancel") {
+              directCalls.push(JSON.parse(options.body).search_id);
+              return new Promise(resolve=>{window.pendingStop=resolve});
+            }
+            if (url==="/api/jobs") return Promise.resolve(Response.json([]));
+            if (url==="/api/jobs/action") directCalls.push("wrong scope");
+            return oldFetch(url,options);
+          };
+          $(button).click();
+        }""", [button,endpoint])
+        page.locator("#displayStop").click(timeout=3000)
+        page.wait_for_function("()=>!!pendingStop",timeout=3000)
+        assert page.evaluate("""()=>{
+          $("musicbrainzButton").click(); $("searchButton").click();
+          return processingBlocked() && state.launchStopping && !directSignal.aborted &&
+            directCalls.length===2 && directCalls[0] && directCalls[0]===directCalls[1];
+        }""")
+        page.evaluate("()=>pendingStop(Response.json({cancelled:true}))")
+        page.wait_for_function("()=>directSignal.aborted && !processingBlocked()",timeout=3000)
+        page.evaluate("()=>{window.fetch=oldFetch}")
 
     # Leave both kinds of report untouched while the initial checks finish.
     # A pending track with no local match must never auto-start a review.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from contextlib import closing, contextmanager
 import concurrent.futures
 import logging
@@ -262,12 +263,34 @@ class _CompResize:
     repair: bool
 
 
+class _RecentArtwork:
+    """Short-lived provider results. Store handles, never a second copy of the artwork."""
+
+    def __init__(self):
+        self.entries = OrderedDict()
+        self.lock = threading.Lock()
+
+    def remember(self, key, value):
+        with self.lock:
+            self.entries[key] = (time.monotonic(), value)
+            self.entries.move_to_end(key)
+            if len(self.entries) > 512:
+                self.entries.popitem(last=False)
+
+    def find(self, key):
+        with self.lock:
+            entry = self.entries.get(key)
+            if entry and time.monotonic() - entry[0] < 600:
+                return entry[1]
+
+
 class Services:
     navidrome_imports = None
 
     def __init__(self, runtime: Runtime, *, image_signing_key: bytes | None = None):
         self.runtime = runtime
         self._album_choice_key = secrets.token_bytes(32)
+        self._recent_artwork = _RecentArtwork()
         configured_artist_separator = str(
             runtime.cfg.get("scan", {}).get(
                 "artist_separator_regex", core.DEFAULT_ARTIST_SEPARATOR_REGEX
@@ -3791,6 +3814,8 @@ class Services:
             authority_validated=evidence is not None,
             navidrome_match=matched,
         )
+        core.debug_log(f"comp.direct.result track={track_key!r} outcome={outcome} "
+                       f"completion_recorded={completed} local_match={matched}")
         if not matched:
             self.refresh_embedding_stats(row)
         elif not batch:
@@ -3945,7 +3970,7 @@ class Services:
             "verified": True,
         }
 
-    def search_album(self, album_id, release_id=None, *, interactive_lookup=None):
+    def search_album(self, album_id, release_id=None, *, interactive_lookup=None, session=None, retry=False):
         row = self.album_row(album_id)
         mbid = release_id or str(row["musicbrainz_albumid"] or "")
         if not mbid.strip() and not self.catalog.is_fallback_album(row):
@@ -3958,9 +3983,23 @@ class Services:
         http = core.Http()
         r = self.runtime
         sources = core.resolve_sources(r.cfg, None, None, [])
-        retry = None
+        release = None
+        if session and not retry and not self.catalog.is_fallback_album(row):
+            if release_id:
+                # Only use editions returned by our own search for this session and album.
+                release = self._recent_artwork.find(("edition", session, album_id, mbid))
+            elif mbid == core.valid_mbid(row["musicbrainz_albumid"]):
+                artist = str(row["artist_name"] or "").strip()
+                title = str(row["album_name"] or "").strip()
+                if artist and title:
+                    group = core.valid_mbid(row["musicbrainz_releasegroupid"])
+                    release = core.Release(mbid, title, artist, group, None, row["track_count"])
+            if release:
+                core.debug_log("album.search.metadata source=" + ("selected-release" if release_id else "index"))
+        retry_info = None
         try:
-            release = core.lookup_release(http, r.config_file, r.cfg, mbid)
+            if not release:
+                release = core.lookup_release(http, r.config_file, r.cfg, mbid)
         except core.MusicBrainzUnavailable as exc:
             # The Artist Albums worker may have read the ID before a refresh.
             # Never substitute a different edition's artist or title.
@@ -3970,40 +4009,57 @@ class Services:
                     or (release_id and mbid != core.valid_mbid(row["musicbrainz_albumid"]))
                     or self.catalog.is_fallback_album(row)):
                 raise
-            retry = interactive_lookup.retry_info()
+            retry_info = interactive_lookup.retry_info()
             artist = str(row["artist_name"] or "").strip()
             title = str(row["album_name"] or "").strip()
-            if not retry or not artist or not title:
+            if not retry_info or not artist or not title:
                 raise
             release = core.Release(mbid=mbid, title=title, artist_credit=artist,
                                    release_group_id=None, release_group_title=None)
-            # Without a release group both archive providers request the same
-            # exact release. Keep the configured exact-release source once.
-            if "coverartarchive" in sources:
-                sources = [source for source in sources if source != "musicbrainz"]
             core.debug_log("album.search.indexed reason=musicbrainz-unavailable")
             core.emit_ui("activity", category="authority", state="done", source="musicbrainz",
                          message="Searching artwork sources with indexed album details")
+        if not release.release_group_id and "coverartarchive" in sources:
+            # Both archive sources would fetch the same exact edition.
+            sources = [source for source in sources if source != "musicbrainz"]
+        if core.ui_cancelled():
+            raise core.InteractionCancelled()
         refs, warnings = core.discover_all(http, r.config_file, r.cfg, release, sources)
+        if core.ui_cancelled():
+            raise core.InteractionCancelled()
         with _temporary_workspace(r, "web-candidates") as cache:
             found, download_warnings = core.download_candidates(
                 http, refs, sources, cache, r.cfg, clean_first=False
             )
+            if core.ui_cancelled():
+                raise core.InteractionCancelled()
             warnings.extend(download_warnings)
             strict_policy.apply(found, r.cfg, core.source_policy)
             format_order = core.formats(r.cfg)
             suggested = core.select_best(found, r.cfg, format_order)
             candidates = []
             for candidate in found:
+                if core.ui_cancelled():
+                    raise core.InteractionCancelled()
                 target_format = core.target_format_for_candidate(candidate, format_order)
                 projected = core.project_candidate(candidate, r.cfg, target_format)
                 policy = core.source_policy(r.cfg, candidate.source)
+                image = self.catalog.image(candidate.path)
+                if image and candidate.ref.front and candidate.source in ("coverartarchive", "musicbrainz"):
+                    # A release-group representative must never stand in for an exact front.
+                    group = candidate.source == "musicbrainz" and release.release_group_id
+                    key = ("release-group", group) if group else ("release", release.mbid)
+                    self._recent_artwork.remember(key, {
+                        "image": image, "width": candidate.width, "height": candidate.height,
+                        "bytes": candidate.path.stat().st_size, "source": "MusicBrainz / Cover Art Archive",
+                        "entity": key[0], "identity": key[1],
+                    })
                 candidates.append(
                     {
                         "name": candidate.path.name,
                         "source": core.provider_label(candidate.source),
                         "kind": "cover",
-                        "image": self.catalog.image(candidate.path),
+                        "image": image,
                         "width": candidate.width,
                         "height": candidate.height,
                         "bytes": candidate.path.stat().st_size,
@@ -4024,10 +4080,10 @@ class Services:
                     }
                 )
         messages = [core._redact_log_message(str(item)) for item in warnings]
-        if retry:
-            messages.insert(0, f"{retry['message']} · Using indexed album details")
+        if retry_info:
+            messages.insert(0, f"{retry_info['message']} · Using indexed album details")
         return {"candidates": candidates, "warnings": messages,
-                **({"musicbrainz_retry": retry} if retry else {})}
+                **({"musicbrainz_retry": retry_info} if retry_info else {})}
 
     def _album_choice_token(self, session, row, release_id):
         # Only a result returned by Apply IDs for this session and local Album
@@ -4837,10 +4893,15 @@ class Services:
     def musicbrainz(self, album_id, artist=None, title=None, *, advanced=None, session=None):
         row = self.album_row(album_id)
         results = self._musicbrainz_results(row, artist, title, advanced)
-        if advanced is not None and session and not self.catalog.is_fallback_album(row):
+        if results and session and not self.catalog.is_fallback_album(row):
             for result in results:
                 release = core.valid_mbid(str(result.get("id", "")))
-                if release:
+                if release and result.get("artist") and result.get("title"):
+                    self._recent_artwork.remember(("edition", session, album_id, release), core.Release(
+                        release, result["title"], result["artist"], core.valid_mbid(result.get("release_group_id")),
+                        result.get("release_group_title") or None,
+                    ))
+                if release and advanced is not None:
                     result["album_choice_token"] = self._album_choice_token(session, row, release)
         return results
 
@@ -4904,31 +4965,48 @@ class Services:
             locations.append(("release-group", group_id))
         http = core.Http()
         for entity, identity in locations:
+            if core.ui_cancelled():
+                raise core.InteractionCancelled()
             # Many release rows share one release group. A missing front
             # image must neither hammer CAA nor prevent the other lookup.
             key = (entity, identity)
+            cached = self._recent_artwork.find(key)
+            if cached:
+                try:
+                    self.catalog.image_source(cached["image"])
+                except (KeyError, OSError, ValueError):
+                    pass  # The bounded image store has already evicted this cover.
+                else:
+                    core.debug_log(f"comp.preview.hit {entity}={identity}")
+                    return cached
+            started = time.perf_counter()
             try:
                 provider_requests.cover_failures.check(key)
-                response = http.get(
+                with closing(http.get(
                     f"https://coverartarchive.org/{entity}/{identity}/front",
-                    headers={"Accept": "image/*"},
-                )
+                    headers={"Accept": "image/*"}, stream=True,
+                )) as response:
+                    if core.ui_cancelled():
+                        raise core.InteractionCancelled()
+                    status = response.status_code
+                    if status == 200:
+                        body = core.read_bounded_artwork_response(response, stop=core.search_stop_event())
             except provider_requests.ProviderDeferred:
                 continue
-            except requests.RequestException as exc:
+            except (requests.RequestException, core.SplinedError) as exc:
                 provider_requests.cover_failures.defer(key, 15, type(exc).__name__)
                 core.debug_log(f"comp.preview.miss {entity}={identity} reason={type(exc).__name__}")
                 continue
-            status = response.status_code
-            if status >= 400:
+            core.debug_log(f"comp.preview.fetch {entity}={identity} status={status} "
+                           f"elapsed_ms={round((time.perf_counter() - started) * 1000)}")
+            if status != 200:
                 core.debug_log(f"comp.preview.miss {entity}={identity} status={status}")
                 if status in (404, 429) or status >= 500:
                     delay = provider_requests.retry_after(response) or (60 if status == 404 else 15)
                     provider_requests.cover_failures.defer(key, delay, f"HTTP {status}")
                 continue
-            body = bytes(getattr(response, "content", b"") or b"")
-            if not body or len(body) > 25 * 1024 * 1024:
-                continue
+            if core.ui_cancelled():
+                raise core.InteractionCancelled()
             try:
                 with Image.open(BytesIO(body)) as opened:
                     width, height = opened.size
@@ -4948,7 +5026,7 @@ class Services:
             except (OSError, ValueError, SyntaxError, Image.DecompressionBombError, core.SplinedError) as exc:
                 core.debug_log(f"comp.preview.miss {entity}={identity} reason={type(exc).__name__}")
                 continue
-            return {
+            result = {
                 "image": self.catalog.image(body),
                 "width": int(width),
                 "height": int(height),
@@ -4957,6 +5035,8 @@ class Services:
                 "entity": entity,
                 "identity": identity,
             }
+            self._recent_artwork.remember(key, result)
+            return result
         raise ValueError("MusicBrainz artwork is unavailable for this release")
 
     @serialized
