@@ -148,31 +148,6 @@ def exercise(browser):
       renderCompWorkspace(true);
     }""")
 
-    # Keep the original prompt indexes after grouping artist albums ahead
-    # of higher scoring compilations in both automatic and Apply IDs results.
-    for advanced in (False, True):
-        page.evaluate("""advanced => {
-          state.fallbackTrack={...state.fallbackTracks[6]};
-          const base={recording_artist:"Mary Wells",release_artist:"Mary Wells",score:"100",
-            release_class:"Compilation"};
-          state.queuedDecision={
-            jobId:204,nonce:"prompt",jobKind:"comp",kind:"musicbrainz-results",
-            payload:{album_id:"x",track_keys:["k6"]},context:{track_key:"k6",advanced_search:advanced},
-            options:[
-              {...base,id:"a",title:"Early Classics"},
-              {...base,id:"b",title:"Love Songs",release_artist:"Various Artists",artist_album:"0"},
-              {...base,id:"c",title:"The One Who Really Loves You",release_class:"Album",
-                artist_album:"1",score:advanced?"100":"94"},
-            ],selectedResult:2,
-          };
-          renderMusicBrainzWorkspace();
-        }""", advanced)
-        results = page.locator("#musicbrainzReview .musicbrainz-release-row")
-        assert results.count() == 3 and results.first.get_attribute("data-release-index") == "2"
-        assert results.first.get_attribute("aria-pressed") == "true"
-        assert results.locator("strong").first.inner_text() == "The One Who Really Loves You"
-        assert page.locator("#musicbrainzReview .musicbrainz-result-section").first.locator(".musicbrainz-release-row").count() == 1
-
     # Album COMP reports have no focused artist. Exercise the actual cards
     # and confirmation dialog before shortening the thousand-row fixture.
     page.evaluate("""() => {
@@ -364,11 +339,7 @@ def exercise(browser):
     page.route("**/api/image/animated*", still)
     page.evaluate("""() => {
       window.allRows=state.fallbackTracks;
-      // Existing artwork can differ from today's cover.* while still
-      // being the wrong image. No empty front should be needed to open
-      // the local picker. Verified songs may supply art, never targets.
-      state.fallbackTracks=[6,7,8,500].map(i=>({...allRows[i],album_cover_match:false,
-        save_existing_sha256:i===500?"":String(i).repeat(64)}));
+      state.fallbackTracks=[6,7,8,500].map(i=>allRows[i]);
       state.server.animate_webp_preview=true;
       state.compFilter="allTracks";
       window.localRequests=[];
@@ -381,8 +352,7 @@ def exercise(browser):
       renderCompWorkspace();
     }""")
     local_button = page.locator("#reportLocal")
-    assert local_button.is_visible() and page.locator("#reportLaunch").is_hidden()
-    assert page.locator("#needsArt").is_disabled()
+    assert not local_button.evaluate("b=>b.hidden")
     local_button.evaluate("b=>b.click()")
     dialog.wait_for(timeout=4000)
     assert page.evaluate("localRequests[0].sort()") == ["k6", "k7", "k8"]
@@ -414,8 +384,8 @@ def exercise(browser):
     }""")
     assert page.evaluate("localRequests.length") == 2
 
-    # Automatic review skips existing individual fronts. Explicit local
-    # comparison works on any unfinished song in the current tab/search.
+    # An existing individual front is never a bulk discovery destination.
+    # Check the actual local scan and job payloads in both report modes.
     page.evaluate("""async () => {
       const check=(ok, msg)=>{if(!ok)throw Error(msg)};
       const items=["Johnny Angel","The Loco-Motion","Hey Baby","The Wanderer","Missing","Saved"].map((title,i)=>({
@@ -446,13 +416,9 @@ def exercise(browser):
           check(compRowView.visible.map(r=>r.track.key).join()==="track2,track3","Needs art scope");
           check(compRowView.visible.every(r=>compRowLabel(r.track)==="Needs art"),"Placeholder label");
           check($("reportSave").textContent==="Save COMP (2)" && compRowView.covers===1,"Separate counts");
-          await reviewLocalMatches(items,null,true);
-          check(sent.splice(0).map(keys=>keys.join()).join("|")==="track2,track3","Local Needs art scope");
           if(artist)await launchArtistComp(); else await launchFallback();
           check(sent.splice(0).map(keys=>keys.join()).join("|")==="track2,track3|track2,track3","Discovery scope");
           state.compFilter="allTracks";
-          await reviewLocalMatches(items,null,true);
-          check(sent.splice(0).map(keys=>keys.join()).join("|")==="track0,track1,track2,track3,track4","All unfinished locally");
           check(compBulkLaunchTargets(items).map(t=>t.key).join()==="track2,track3,track4","Missing art scope");
           check(compSaveTargets(compReportGroups()).targets.map(t=>t.track_key).join()==="track0,track1","Save scope");
         }

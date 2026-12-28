@@ -3481,10 +3481,10 @@ function renderCompWorkspace(filterOnly = false) {
   $("reportSave").title = "Save COMP verifies individual artwork across this report and resizes it only when needed. Compilation covers are skipped.";
   // The track search can replace view.visible without rebuilding this toolbar.
   // Read it at click time so a narrowed search cannot submit a stale selection.
-  action("reportLocal", "Local Matches", normalActions && tracks.some(compLocalMatchTarget), () =>
+  action("reportLocal", "Local Matches", normalActions && compBulkLaunchTargets(tracks).some(t => !t.completed), () =>
     runAction(() => activateCandidateWork(signal => reviewLocalMatches(
       compRowView.visible.map(row => row.track), signal, true))));
-  $("reportLocal").title = "Compare local artwork for unfinished tracks in this view, including existing covers. Apply Results to embed selected matches.";
+  $("reportLocal").title = "Find replacements for compilation covers or missing artwork in this view.";
   action("reportLaunch", "Launch Review", normalActions && remaining && pending.length,
     () => runAction(activateCandidateWork));
   $("reportLaunch").title = `Check local matches before reviewing ${pending.length} tracks needing artwork`;
@@ -3816,11 +3816,10 @@ function musicBrainzSameArtist(option, selectedArtist) {
   return !!artist && key(option.release_artist || option.artist) === artist;
 }
 function compReviewSameArtistAlbum(option) {
-  if (String(option.release_class || "").toLowerCase() !== "album") return false;
-  if (option.artist_album === "1" || option.artist_album === "0") return option.artist_album === "1";
   const artistKey = value => Array.from(String(value || "").replaceAll("&", "and"),
     char => char.toLowerCase()).join("").replace(/[^\p{Alphabetic}\p{Number}]/gu, "").replace(/^the/, "");
-  return !!String(option.release_artist || "").trim()
+  return ["album", "compilation"].includes(String(option.release_class || "").toLowerCase())
+    && !!String(option.release_artist || "").trim()
     && artistKey(option.release_artist) === artistKey(option.recording_artist);
 }
 function musicBrainzFamilySection(options, selectedArtist, comp) {

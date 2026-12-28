@@ -3250,7 +3250,6 @@ class Services:
                 self.runtime.cfg,
                 track,
                 options,
-                include_artist_albums=False,
             )
         except Exception as error:
             core.debug_log(

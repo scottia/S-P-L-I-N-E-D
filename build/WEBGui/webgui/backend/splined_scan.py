@@ -1157,7 +1157,6 @@ def _manual_discovery_options(
                 "date": str(item.release_date),
                 "country": str(item.country),
                 "release_class": str(item.release_class).title(),
-                "artist_album": "" if getattr(item, "artist_album", None) is None else str(int(item.artist_album)),
                 "release_group_id": str(item.release_group_mbid),
                 "release_group_title": family_title,
                 "family_id": family_id,
@@ -1863,9 +1862,7 @@ def run_manual_compilation_album(
                         )
                 if advanced_search is None and not discovery_existing_rows and discovery_results and discovery_identity:
                     resolved_artist = discovery_identity.focused_artist_mbid
-                    # The first display family may be an artist album from a
-                    # different recording. Keep local lookup on the best evidence.
-                    best = max(discovery_results, key=lambda item: item.score)
+                    best = discovery_results[0]
                     if resolved_artist and (
                         resolved_artist != authority["artist_id"]
                         or best.recording_mbid != authority["recording_id"]
@@ -1889,7 +1886,6 @@ def run_manual_compilation_album(
                 core.debug_log(
                     "compilation.manual.discovery "
                     f"file={str(track.path)!r} results={len(discovery_results)} "
-                    f"artist_albums={sum(bool(getattr(item, 'artist_album', False)) for item in discovery_results)} "
                     f"local_artwork={len(discovery_existing_rows)} local_first={local_first} "
                     f"comp_matches={comp_matches} cached={used_discovery_cache} "
                     f"mb_http={','.join(http_codes) or '-'} "

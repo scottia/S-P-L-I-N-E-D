@@ -113,11 +113,6 @@ def musicbrainz_artist_album_preferred(item: dict[str, Any]) -> bool:
 
 
 def musicbrainz_match_section(item: dict[str, Any]) -> int:
-    # COMP discovery has already checked the release credit against the
-    # focused artist. Preserve its album priority when numbering the picker.
-    artist_album = _value(item, "artist_album")
-    if artist_album in {"1", "0"}:
-        return 0 if artist_album == "1" else 1 if musicbrainz_match_score(item) >= 90 else 2
     if _value(item, "selection_state") == "current" or musicbrainz_match_score(item) >= 90:
         return 0
     return 1 if musicbrainz_artist_album_preferred(item) else 2
