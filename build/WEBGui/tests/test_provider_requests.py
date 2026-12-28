@@ -644,7 +644,12 @@ class ProviderRequests(TestCase):
         self.assertEqual({c.release_mbid for c in manual.candidates}, {album, collection, anthology})
         for result in (auto, manual):
             rows = scan._manual_discovery_options(result.candidates)
+            self.assertEqual(rows[0]["id"], album)
             self.assertEqual([row["id"] for row in rows if row["artist_album"] == "1"], [album])
+            with patch.object(core, "read_input", return_value="1"):
+                action, chosen, _ = scan._manual_choose_release(list(result.candidates), current_release_id=collection)
+            self.assertEqual(action, "selected")
+            self.assertEqual(chosen.release_mbid, album)
 
         # A release credit with another artist ID takes precedence over
         # identical display names. It must not hide the artist's own album.
