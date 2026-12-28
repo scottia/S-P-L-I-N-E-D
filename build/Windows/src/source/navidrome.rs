@@ -692,9 +692,26 @@ impl NavidromeCompanion {
         })
     }
 
-    pub async fn overview_genres(&self, artist_id: &str) -> Result<Vec<String>, String> {
-        let response = self.request_value("getArtist", &[("id", artist_id.to_string())]).await?;
-        let Some(artist) = response.get("artist") else { return Ok(Vec::new()); };
+    /// The session directory can predate a portrait replacement. Use the same
+    /// getArtist response for genres and the current artwork cache key.
+    pub async fn refresh_overview_artist(
+        &self,
+        selected: &mut NavidromeArtist,
+    ) -> (Vec<String>, Vec<String>) {
+        let params = [("id", selected.id.clone())];
+        let (songs, response) = tokio::join!(
+            self.overview_top_songs(selected),
+            self.request_value("getArtist", &params),
+        );
+        let songs = songs.unwrap_or_default();
+        let Ok(response) = response else { return (songs, Vec::new()) };
+        let Some(artist) = response.get("artist").filter(|a| a["id"].as_str() == Some(selected.id.as_str()))
+        else {
+            return (songs, Vec::new());
+        };
+        if let Some(cover) = artist["coverArt"].as_str().filter(|id| !id.trim().is_empty()) {
+            selected.cover_art_id = cover.to_owned();
+        }
         let album = artist.get("album");
         let albums = match album {
             Some(Value::Array(list)) => list.iter().collect::<Vec<_>>(),
@@ -718,7 +735,7 @@ impl NavidromeCompanion {
         }
         let mut genres: Vec<_> = genres.into_iter().collect();
         genres.sort_by_key(|genre| crate::artist_unicode::casefold(genre));
-        Ok(genres)
+        (songs, genres)
     }
 
     pub async fn overview_top_songs(&self, artist: &NavidromeArtist) -> Result<Vec<String>, String> {
@@ -1777,7 +1794,7 @@ mod tests {
             (
                 "application/json",
                 ok_response(
-                    r#""artist":{"album":[{"id":"album-1","artistId":"artist-1","artist":"Beyoncé","album":"Renaissance","coverArt":"cover-1","musicBrainzId":"release-mbid","year":2022,"songCount":"16"}]}"#,
+                    r#""artist":{"id":"artist-1","coverArt":"new-portrait","genre":"Pop","album":[{"id":"album-1","artistId":"artist-1","artist":"Beyoncé","album":"Renaissance","coverArt":"cover-1","musicBrainzId":"release-mbid","year":2022,"songCount":"16"}]}"#,
                 )
                 .into_bytes(),
             )
@@ -2028,6 +2045,28 @@ mod tests {
         let catalog = companion.albums().await.unwrap();
         assert_eq!(catalog[0].user_rating, 4);
         assert_eq!(catalog[1].user_rating, 5);
+    }
+
+    #[tokio::test]
+    async fn overview_refresh_uses_current_portrait_only_for_the_selected_artist() {
+        let server = MockNavidrome::start();
+        let companion = NavidromeCompanion::new(server.credential()).unwrap();
+        let mut artist = companion.artists().await.unwrap().remove(0);
+        let cache = tempfile::tempdir().unwrap();
+        let before = companion.cache_artist_art(&artist, cache.path(), 192).await.unwrap().unwrap();
+        let (songs, genres) = companion.refresh_overview_artist(&mut artist).await;
+        assert_eq!(songs, ["Freedom", "Halo"]);
+        assert_eq!(genres, ["Pop"]);
+        assert_eq!(artist.cover_art_id, "new-portrait");
+        let after = companion.cache_artist_art(&artist, cache.path(), 192).await.unwrap().unwrap();
+        assert_ne!(before, after);
+        assert!(shared_navidrome_png_valid(&before) && shared_navidrome_png_valid(&after));
+        assert_eq!(server.requests().iter().filter(|r| r.contains("/rest/getArtist.view")).count(), 1);
+
+        artist.id = "artist-2".into();
+        artist.cover_art_id = "keep-this-portrait".into();
+        companion.refresh_overview_artist(&mut artist).await;
+        assert_eq!(artist.cover_art_id, "keep-this-portrait");
     }
 
     #[tokio::test]

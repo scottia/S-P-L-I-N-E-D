@@ -2873,7 +2873,13 @@ fn hydrate_navidrome_thumbnails(
                     requested_artist.as_deref(),
                     &indexed_appearances.album_keys,
                 );
-                for artist in &artists_to_hydrate {
+                for mut selected in artists_to_hydrate {
+                    let (songs, genres) = if publication.is_some() && focused_info.is_some() {
+                        companion.refresh_overview_artist(&mut selected).await
+                    } else {
+                        Default::default()
+                    };
+                    let artist = &selected;
                     let local_artist = requested_artist.as_deref().unwrap_or_else(|| {
                         local_artists.get(&artist_projection_identity(&artist.name))
                             .map_or(artist.name.as_str(), String::as_str)
@@ -2981,15 +2987,12 @@ fn hydrate_navidrome_thumbnails(
                         } else { None };
                         let mut top_songs = Vec::new();
                         if let Some((store, revision)) = publication && focused_info.is_some() {
-                            let (songs, genres) = tokio::join!(
-                                companion.overview_top_songs(artist), companion.overview_genres(&artist.id),
-                            );
                             store.finish(publication_key, revision, Some(SharedOverview {
                                 portrait: current_artist_art.as_deref().map(|path| store.reference(path)).unwrap_or_default(),
                                 banner: navidrome_banner.as_deref().map(|path| store.reference(path)).unwrap_or_default(),
                                 biography: info.biography.clone(), biography_source: "Navidrome".into(),
                                 external_url: info.external_url.clone(), similar: shared_similar,
-                                genres: genres.unwrap_or_default(), top_songs: songs.unwrap_or_default(),
+                                genres, top_songs: songs,
                             }));
                             top_songs = store.read().map_or_else(Vec::new, |doc| doc.provider_for(publication_key).top_songs);
                         }
