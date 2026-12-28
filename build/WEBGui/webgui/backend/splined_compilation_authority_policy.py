@@ -99,6 +99,7 @@ class DiscoveryCandidate:
     score: int
     release_group_title: str = ""
     match_basis: str = "exact-recording"
+    artist_album: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -1134,8 +1135,10 @@ def _project_discovery_candidates(
     recording: dict[str, Any],
     *,
     score: int,
+    focused_artist_mbid: str = "",
     match_basis: str = "exact-recording",
     comp_release_only: bool = False,
+    artist_releases_only: bool = False,
 ) -> list[DiscoveryCandidate]:
     recording_ids = _mbids(recording.get("id"))
     artist_ids = _credit_mbids(recording.get("artist-credit"))
@@ -1158,6 +1161,23 @@ def _project_discovery_candidates(
         release_class, class_rank = classification
         group = release.get("release-group")
         group = group if isinstance(group, dict) else {}
+        release_credit = release.get("artist-credit") or group.get("artist-credit")
+        release_artist = _credit_text(release_credit) or recording_artist
+        release_artists = _credit_mbids(release_credit)
+        # A recording on a compilation can have the right artist even when
+        # the release does not. Prefer release credits over display names.
+        same_artist = (
+            focused_artist_mbid in release_artists
+            if focused_artist_mbid and release_artists
+            else _artist_names_compatible(recording_artist, release_artist)
+        )
+        # Keep the artist's own collections as alternatives, but never
+        # let one count as a studio album or stop the artist search.
+        if artist_releases_only and (
+            not same_artist or release_class not in {"album", "compilation"}
+            or (release_class == "compilation" and not release_credit)
+        ):
+            continue
         projected.append(
             DiscoveryCandidate(
                 recording_mbid=recording_mbid,
@@ -1169,10 +1189,8 @@ def _project_discovery_candidates(
                 release_class=release_class,
                 class_rank=class_rank,
                 release_title=str(release.get("title") or "").strip(),
-                release_artist=(
-                    _credit_text(release.get("artist-credit"))
-                    or recording_artist
-                ),
+                release_artist=release_artist,
+                artist_album=same_artist and release_class == "album",
                 release_date=str(release.get("date") or "").strip(),
                 country=str(release.get("country") or "").strip(),
                 score=max(0, min(100, int(score))),
@@ -1189,12 +1207,6 @@ def _discovery_family_id(item: DiscoveryCandidate) -> str:
 
 def _discovery_family_title(item: DiscoveryCandidate) -> str:
     return (item.release_group_title or item.release_title).strip().casefold()
-
-
-def _discovery_preferred_artist_album(item: DiscoveryCandidate) -> bool:
-    return item.release_class in {"album", "compilation"} and (
-        _artist_names_compatible(item.release_artist, item.recording_artist)
-    )
 
 
 def _finalize_discovery_candidates(
@@ -1215,12 +1227,12 @@ def _finalize_discovery_candidates(
         )
         family_rank[family] = (
             max(score, item.score),
-            preferred or _discovery_preferred_artist_album(item),
+            preferred or bool(item.artist_album),
             min(class_rank, item.class_rank),
         )
 
     def section(rank: tuple[int, bool, int]) -> int:
-        return 0 if rank[0] >= 90 else 1 if rank[1] else 2
+        return 0 if rank[1] else 1 if rank[0] >= 90 else 2
 
     def country_rank(value: str) -> int:
         country = value.strip().casefold()
@@ -1230,7 +1242,6 @@ def _finalize_discovery_candidates(
         key=lambda item: (
             section(family_rank[_discovery_family_id(item)]),
             -family_rank[_discovery_family_id(item)][0],
-            -int(family_rank[_discovery_family_id(item)][1]),
             family_rank[_discovery_family_id(item)][2],
             _discovery_family_title(item),
             _discovery_family_id(item),
@@ -1241,12 +1252,6 @@ def _finalize_discovery_candidates(
         )
     )
     return tuple(rows)
-
-
-def _discovery_family_count(
-    candidates: Iterable[DiscoveryCandidate],
-) -> int:
-    return len({_discovery_family_id(item) for item in candidates})
 
 
 def limit_advanced_results(items, *, score, family):
@@ -1269,7 +1274,7 @@ def limit_advanced_results(items, *, score, family):
 def _advanced_discovery_candidates(candidates):
     return _finalize_discovery_candidates(limit_advanced_results(
         _finalize_discovery_candidates(candidates),
-        score=lambda item: item.score, family=_discovery_family_id,
+        score=lambda item: (bool(item.artist_album), item.score), family=_discovery_family_id,
     ))
 
 
@@ -1283,6 +1288,7 @@ def _search_recording_candidates(
     artist_mbid: str,
     tagged_recording_mbid: str,
     rank_by_search_score: bool = False,
+    artist_releases_only: bool = False,
 ) -> tuple[list[DiscoveryCandidate], str]:
     payload, error = _request_musicbrainz_entity(
         http,
@@ -1318,6 +1324,8 @@ def _search_recording_candidates(
         if not rank_by_search_score and recording_id != tagged_recording_mbid:
             score = min(score, int(recording_policy["maximum_non_exact_score"]))
         recording = hit
+        if artist_releases_only and not hit.get("releases"):
+            continue
         if not found and not hit.get("releases") and detailed < int(recording_policy["detail_lookup_limit"]):
             detailed += 1
             details, lookup_error = _request_musicbrainz_entity(
@@ -1342,6 +1350,8 @@ def _search_recording_candidates(
         found.extend(_project_discovery_candidates(
             recording,
             score=score,
+            focused_artist_mbid=artist_mbid,
+            artist_releases_only=artist_releases_only,
             match_basis=(
                 "exact-recording"
                 if recording_id == tagged_recording_mbid
@@ -1517,7 +1527,7 @@ def resolve_advanced_interactive_matches(
             )
             if recording and (not artist_id or artist_id in _credit_mbids(recording.get("artist-credit"))):
                 resolved_id = recording["id"].casefold()
-                candidates = _project_discovery_candidates(recording, score=100)
+                candidates = _project_discovery_candidates(recording, score=100, focused_artist_mbid=artist_id)
         if not candidates or fields["album"]:
             indexed, lookup_error = _search_recording_candidates(
                 core, http, headers, options, " AND ".join(filter(None, (clause, *clauses))),
@@ -1591,6 +1601,7 @@ def _interactive_work_candidates(
                 continue
             found.extend(_project_discovery_candidates(
                 lookup,
+                focused_artist_mbid=artist_mbid,
                 score=int(comp_report_policy()["recording_search"]["related_work_score"]),
                 match_basis="related-work",
                 comp_release_only=True,
@@ -1635,6 +1646,7 @@ def _same_title_artist_album_candidates(core, http, headers, options, artist_mbi
                 and artist_mbid in _credit_mbids(release.get("artist-credit"))]
             matches.extend(item for item in _project_discovery_candidates(
                 hit | {"releases": releases},
+                focused_artist_mbid=artist_mbid,
                 score=min(int(hit["score"]), policy["maximum_non_exact_score"]),
                 match_basis="same-artist-title", comp_release_only=True,
             ) if _artist_names_compatible(artist_name, item.release_artist))
@@ -1652,6 +1664,8 @@ def resolve_interactive_identity_matches(
     cfg: dict[str, Any],
     track: Any,
     options: MusicBrainzOptions,
+    *,
+    include_artist_albums: bool = True,
 ) -> DiscoveryResolution:
     """Mirror the native Recording/Artist authority and release-family page."""
     tagged_artist_credit = str(getattr(track, "artist", "") or "").strip()
@@ -1757,7 +1771,7 @@ def resolve_interactive_identity_matches(
             )
 
     candidates: list[DiscoveryCandidate] = []
-    exact_valid = False
+    validated_recording_id = ""
     friendly_title = local_title
     tagged_recording_mbid = recording_mbids[0] if len(recording_mbids) == 1 else ""
     recording_status = recording_input_status
@@ -1807,12 +1821,13 @@ def resolve_interactive_identity_matches(
             if work_error and not work_candidates:
                 warnings.append(work_error)
         else:
-            exact_valid = True
+            validated_recording_id = recording["id"].casefold()
             recording_status = "valid"
             friendly_title = str(recording.get("title") or local_title).strip()
             candidates.extend(
                 _project_discovery_candidates(
                     recording, score=comp_report_policy()["recording_search"]["exact_recording_score"],
+                    focused_artist_mbid=focused_artist_mbid,
                     comp_release_only=True,
                 )
             )
@@ -1834,9 +1849,12 @@ def resolve_interactive_identity_matches(
                 "official release was found."
             )
 
-    # Return the complete first usable response now. Additional recording
-    # and work queries are recovery, never a prerequisite to presenting art.
-    if not candidates and local_title:
+    # An exact recording can appear only on compilations. Supplement those
+    # results with one artist/title query, without per-hit detail lookups.
+    supplement = bool(candidates) and include_artist_albums and not any(
+        item.artist_album for item in candidates
+    )
+    if local_title and (not candidates or supplement):
         for candidate_artist_mbid, candidate_artist_name, _artist_score in resolved_artists:
             query = (
                 f"{_recording_title_clause(local_title)} "
@@ -1849,7 +1867,8 @@ def resolve_interactive_identity_matches(
                 options,
                 query,
                 artist_mbid=candidate_artist_mbid,
-                tagged_recording_mbid="",
+                tagged_recording_mbid=validated_recording_id if supplement else "",
+                artist_releases_only=supplement,
             )
             if not candidates and not suggestions and not search_error and (lazy := _lazy_recording_clause(local_title)):
                 suggestions, search_error = _search_recording_candidates(
@@ -1866,7 +1885,7 @@ def resolve_interactive_identity_matches(
             if candidates:
                 break
 
-    if exact_valid and not candidates and local_title:
+    if validated_recording_id and not candidates and local_title:
         albums, search_error = _same_title_artist_album_candidates(
             core, http, headers, options, focused_artist_mbid, friendly_artist, local_title,
         )
@@ -1875,7 +1894,7 @@ def resolve_interactive_identity_matches(
             warnings.append(search_error)
     finalized = _finalize_discovery_candidates(candidates)
     used_fuzzy = any(item.score < 95 for item in finalized)
-    if exact_valid:
+    if validated_recording_id:
         identity_message = (
             f"Validated Recording and Artist identity: {friendly_artist} — "
             f"{friendly_title}"

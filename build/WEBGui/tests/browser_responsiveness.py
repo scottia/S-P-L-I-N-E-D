@@ -148,6 +148,31 @@ def exercise(browser):
       renderCompWorkspace(true);
     }""")
 
+    # Keep the original prompt indexes after grouping artist albums ahead
+    # of higher scoring compilations in both automatic and Apply IDs results.
+    for advanced in (False, True):
+        page.evaluate("""advanced => {
+          state.fallbackTrack={...state.fallbackTracks[6]};
+          const base={recording_artist:"Mary Wells",release_artist:"Mary Wells",score:"100",
+            release_class:"Compilation"};
+          state.queuedDecision={
+            jobId:204,nonce:"prompt",jobKind:"comp",kind:"musicbrainz-results",
+            payload:{album_id:"x",track_keys:["k6"]},context:{track_key:"k6",advanced_search:advanced},
+            options:[
+              {...base,id:"a",title:"Early Classics"},
+              {...base,id:"b",title:"Love Songs",release_artist:"Various Artists",artist_album:"0"},
+              {...base,id:"c",title:"The One Who Really Loves You",release_class:"Album",
+                artist_album:"1",score:advanced?"100":"94"},
+            ],selectedResult:2,
+          };
+          renderMusicBrainzWorkspace();
+        }""", advanced)
+        results = page.locator("#musicbrainzReview .musicbrainz-release-row")
+        assert results.count() == 3 and results.first.get_attribute("data-release-index") == "2"
+        assert results.first.get_attribute("aria-pressed") == "true"
+        assert results.locator("strong").first.inner_text() == "The One Who Really Loves You"
+        assert page.locator("#musicbrainzReview .musicbrainz-result-section").first.locator(".musicbrainz-release-row").count() == 1
+
     # Album COMP reports have no focused artist. Exercise the actual cards
     # and confirmation dialog before shortening the thousand-row fixture.
     page.evaluate("""() => {
