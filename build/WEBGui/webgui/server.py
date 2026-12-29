@@ -847,9 +847,9 @@ def create_app(storage=None, *, token=None, start_worker=True):
 
     @app.post("/api/settings/enhancement-preview")
     def enhancement_preview(output: dict):
-        with Image.open(ASSETS / "assets/splined-watermark.png") as sample:
-            sample.thumbnail((560, 560), Image.Resampling.LANCZOS)
-            image = imaging.apply_enhancement_defaults(sample, output)
+        with Image.open(ASSETS / "assets/enhancement-band.jpg") as sample:
+            sample.thumbnail((800, 400), Image.Resampling.LANCZOS)
+            image = imaging.apply_enhancement_defaults(sample, output, output.get("filters"))
         preview = BytesIO()
         image.save(preview, format="PNG")
         return {"image": "data:image/png;base64," + base64.b64encode(preview.getvalue()).decode("ascii")}

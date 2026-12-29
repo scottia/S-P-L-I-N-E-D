@@ -133,7 +133,7 @@ def check_edited_artwork(browser):
       }
       await writeArtworkOnce();
     }""")
-    edited = {"Clarity": 27, "Exposure": -14}
+    edited = {"Clarity": 27, "Exposure": -14, "_profile": True}
     assert page.evaluate("preparations.map(p=>p.adjustments)") == [{}, edited]
     assert page.evaluate("written.action") == "webgui-embed-existing"
     assert page.evaluate("written.artwork.prepared_id") == "edit-2"
@@ -161,8 +161,127 @@ def check_edited_artwork(browser):
     page.close()
 
 
+def check_artwork_presets(browser):
+    page = browser.new_page(viewport={"width": 1600, "height": 1168}, has_touch=True)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("() => typeof renderArtworkEnhancement === 'function' && !!state.server")
+    page.evaluate("""() => {
+      const panel = document.createElement("div");
+      document.body.append(panel);
+      renderArtworkEnhancement(panel, {}, (index,preset,graphical) => {
+        graphical.adjustment_presets[index] = preset;
+        applyGraphicalEnhancement(graphical);
+        window.savedPreset = preset;
+      });
+      panel.querySelectorAll(".preset-choice input")[1].click();
+      const name = panel.querySelector('[aria-label="Custom A preset name"]');
+      if(name.maxLength !== 20) throw Error("preset name length");
+      name.value = "Portrait Contrast 04";
+      const change = (id, value) => {
+        const control = $("enhancement-slider-" + id);
+        control.value = value;
+        control.dispatchEvent(new Event("input"));
+      };
+      change("clarity", 37);
+      change("exposure", -16);
+      change("hue", 151);
+      panel.querySelector(".enhancement-preset-actions button:last-child").click();
+      panel.remove();
+    }""")
+    page.wait_for_function("() => window.savedPreset")
+    assert page.evaluate("savedPreset.filters.Clarity") == 37
+    assert page.evaluate("savedPreset.values[4]") == -16
+    page.evaluate("""() => {
+      document.body.className="authenticated";
+      state.libraryReady=state.libraryLoading=false;
+      state.server={authenticated:true,mode:"write",comp_report_policy:{
+        classification:{track_rows:{green:{},blue:{},purple:{}}}}};
+      const image=document.createElement("canvas").toDataURL();
+      state.editorMode=state.libraryMode="fallback";
+      postPreview=async()=>({image,width:720,height:720});
+      state.album={id:"record",name:"COMP test",tracks:1};
+      state.fallbackTrack={key:"track",file:"track.mp3",title:"Track",status:"green",image};
+      state.fallbackTracks=[{...state.fallbackTrack}];
+      state.fallbackPreviewMode=state.fallbackReportExpanded=true;
+      renderCompWorkspace();renderReview();displayProfiles.sync();
+      window.changePane = (id,pane,key) => {
+        const node=$(pane), width=key==="ArrowRight";
+        const size=()=>width?node.offsetWidth:node.offsetHeight;
+        const before=size();
+        if(!$(id).offsetWidth) throw Error("hidden "+id);
+        $(id).dispatchEvent(new KeyboardEvent("keydown",{key}));
+        if(size()===before) throw Error(id+" unchanged at "+before);
+      };
+      changePane("tracksSplitter","trackList","ArrowRight");
+      changePane("reviewSplitter","liveArtwork","ArrowRight");
+      $("toggleFit").click();
+      changePane("fitSplitter","review","ArrowDown");
+      window.checkEditor = kind => {
+        if($("effectPanel").hidden) $("adjustArt").click();
+        const preset=$("effectPanel").querySelector('[data-preset="1"]');
+        if(preset?.textContent!==savedPreset.name) throw Error("missing name "+kind);
+        preset.click();
+        const fx=state.fx[kind];
+        if(fx.Clarity!==37 || fx.Exposure!==-16 || fx.Hue!==151) throw Error("values "+kind);
+        if($("effectPanel").querySelectorAll("[data-effect]").length!==19) throw Error("slider count");
+        for(const [name,,,min,max] of ART_SLIDERS) {
+          const tile=$("effectPanel").querySelector('[data-effect="'+name+'"]');
+          tile.click();
+          const input=tile.closest("section").querySelector('input[type="range"]');
+          if(+input.min!==min || +input.max!==max || +input.value!==fx[name]) throw Error("range "+name);
+        }
+      };
+      checkEditor("comp");
+    }""")
+    page.evaluate("""async () => {
+      cancelArtworkPreviewRender();
+      const thumb="/api/fallback/thumbnail?id=record&key=track";
+      const track=state.fallbackTracks[0];
+      applyCompTrackStatus(track,{status:"green",thumbnail:thumb,front_sha256:"before"});
+      const original=track.thumbnail;
+      window.fetch=async url=>String(url).includes("track-status")
+        ? Response.json({status:"green",thumbnail:thumb,front_sha256:"after",completed:true})
+        : Response.json({image:"/api/image/fresh",width:720,height:720,bytes:1500});
+      await refreshQueuedAlbumAfterSave({kind:"comp",id:"edit",payload:{album_id:"record",track_keys:["track"]}});
+      if(original===track.thumbnail || state.fallbackTrack.image!=="/api/image/fresh")
+        throw Error("stale row or saved preview");
+      state.fallbackTrack=null;
+      state.editorMode="album";state.libraryMode="artists";
+      const image=document.createElement("canvas").toDataURL();
+      state.album={id:"album",name:"Album",tracks:1,cover:image,artist_id:"artist"};
+      state.artist={id:"artist",name:"Artist",albums:[state.album],portrait:image,banner:image};
+      state.selectedCover={image};
+      renderReview();displayProfiles.sync();
+      changePane("albumsSplitter","albumReviewList","ArrowRight");
+      state.upscalePreview={image};
+      setEffect("album","Clarity",15);
+      if(state.fx.album.Exposure!==-16 || state.fx.album.Hue!==151)
+        throw Error("editing upscale dropped the other active preset values");
+      state.upscalePreview=null;
+      checkEditor("album");
+      state.album.cover="/api/image/fresh";
+      state.album.candidates=[{image:"/api/image/another"},{image:state.album.cover}];
+      state.upscalePreview={image};
+      showSavedCover();
+      if(editableArtworkSource()!==state.album.cover || artEditor.squareEdited("album"))
+        throw Error("saved cover replaced by another folder image or re-edited");
+      state.editorMode="artist";state.workspace="enhance";state.album=null;
+      state.radioArtist=true;state.radioCurrent=state.radioBanner=false;
+      state.selectedPortrait={image};
+      renderReview();displayProfiles.sync();
+      checkEditor("artist");
+      cancelArtworkPreviewRender();
+    }""")
+    assert not errors, errors
+    page.close()
+
+
 def exercise(browser):
     check_edited_artwork(browser)
+    check_artwork_presets(browser)
     check_comp_album_colors(browser)
     page = browser.new_page(viewport={"width": 1280, "height": 960})
     errors = []

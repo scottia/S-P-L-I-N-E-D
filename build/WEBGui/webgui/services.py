@@ -2734,20 +2734,28 @@ class Services:
                 "format": "webp", "upscaled": False,
                 "reason": "Original animated WebP preserved",
             }
+        # Explicit profile controls have already replaced the defaults. Render
+        # them once, even when the same selection is also being upscaled.
+        use_defaults = apply_upscale and not any(
+            fx.get("_profile") for fx in (adjustments, package_adjustments)
+        )
+        presets = self.runtime.cfg.get("webgui_ui", {}).get("enhancement", {}).get("adjustment_presets", [])
+        filters = next((item.get("filters") for item in presets if isinstance(item, dict) and item.get("active")), None)
         image = imaging.render(
             source,
             values=payload.get("adjustments"),
             package_values=payload.get("package_adjustments"),
             fit=payload.get("fit"),
             kind=kind,
-            banner_enhancement=output if banner_preview and apply_upscale else None,
+            banner_enhancement=output if banner_preview and use_defaults else None,
+            banner_filters=filters,
             upscale=banner_preview and apply_upscale,
         )
         policy_source_width, policy_source_height = (
             (source_width, source_height) if banner_preview else image.size
         )
-        if apply_upscale and kind in {"cover", "artist"}:
-            image = imaging.apply_enhancement_defaults(image, output)
+        if use_defaults and kind in {"cover", "artist", "comp"}:
+            image = imaging.apply_enhancement_defaults(image, output, filters)
         upscaled = False
         if apply_upscale and kind not in {"cover", "banner"}:
             image, upscaled, _ = imaging.upscale_to_policy(

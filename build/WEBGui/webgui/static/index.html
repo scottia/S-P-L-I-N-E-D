@@ -151,6 +151,7 @@
         </header>
         <div id="reportFeedback" role="status" hidden></div>
         <aside id="trackList" aria-label="Compilation tracks">
+          <div id="tracksSplitter" class="edit-divider" role="separator" aria-label="Resize COMP track list" aria-orientation="vertical" tabindex="0"></div>
           <div id="trackSearchBar">
             <input id="trackSearch" type="search" placeholder="Find a track or album" aria-label="Find a track or album">
           </div>
@@ -179,6 +180,7 @@
         </section>
       </section>
       <aside id="albumReviewList" aria-label="Album review" hidden>
+          <div id="albumsSplitter" class="edit-divider" role="separator" aria-label="Resize Album list" aria-orientation="vertical" tabindex="0"></div>
         <header>
           <strong id="albumReviewArtist"></strong>
           <span id="albumReviewCount"></span>
@@ -207,6 +209,7 @@
           <div id="previewLine"><strong></strong><span id="saveState"></span></div>
           <div id="outputLine"><div id="fileSizes"></div><button id="undoUpscale" hidden>Original</button></div>
           <section id="artFit">
+          <div id="fitSplitter" class="edit-divider" role="separator" aria-label="Resize Art Fitment preview" aria-orientation="horizontal" tabindex="0"></div>
             <button id="toggleFit" aria-label="Art Fitment" aria-expanded="false" aria-controls="fitControls">Art Fitment</button>
             <div id="fitControls" hidden></div>
           </section>
