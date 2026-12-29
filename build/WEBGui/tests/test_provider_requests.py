@@ -341,7 +341,7 @@ class ProviderRequests(TestCase):
             configure(4)
             track = core.Track(path.with_suffix(".mp3"), "Song", "Artist", "Album", None,
                                None, recording, "1", artist)
-            def resolve(http, config, cfg, current, options):
+            def resolve(http, config, cfg, current, options, *, resume=None):
                 self.assertEqual(current.recording_mbid, recording)
                 budgets.append(options.retry_max)
                 _, error = compilation._request_musicbrainz_entity(
@@ -1000,6 +1000,108 @@ class ProviderRequests(TestCase):
         self.assertFalse(error)
         self.assertEqual([c.release_mbid for c in found], [release])
         self.assertEqual(self.http.get.call_count, 1)
+
+    def test_comp_retry_keeps_identification_for_the_current_track_only(self):
+        import splined_scan as scan
+        compilation.install(core)
+        artist, recording, release, alt, collection = [
+            f"{i:08x}-aaaa-4aaa-aaaa-aaaaaaaaaaaa" for i in range(1, 6)]
+        for name, title, advanced in (
+            ("Andy Williams", "Can't Get Used to Losing You", False),
+            ("Bobby Vinton", "Blue Velvet", True),
+        ):
+            with self.subTest(title=title), TemporaryDirectory() as folder:
+                providers.musicbrainz = providers.MusicBrainzRequests()
+                path = Path(folder) / "musicbrainz.json"
+                path.write_text(json.dumps({"options": vars(self.options)}), encoding="utf-8")
+                track = core.Track(path.with_suffix(".mp3"), title, name, "Billboard", None,
+                                   None, recording, "1", artist)
+                person = dict(id=artist, name=name, score=100)
+                credit = [{"artist": person}]
+                group = {"primary-type": "Album"}
+                album = {"id": release, "title": title, "artist-credit": credit,
+                         "release-group": group, "status": "Official"}
+                comp = dict(album, id=collection, title="Billboard", **{
+                    "release-group": dict(group, **{"secondary-types": ["Compilation"]})})
+                tagged = {"id": recording, "title": title, "artist-credit": credit, "releases": [comp]}
+                indexed = dict(tagged, id=alt, score=100, releases=[album])
+                sent, prompts = [], []
+
+                def answer(url, **kwargs):
+                    params = kwargs["params"]
+                    sent.append((url, params.get("query")))
+                    if url.endswith("/artist/"):
+                        return reply(200, {"artists": [person]})
+                    if url.endswith("/recording/" + recording):
+                        return reply(200, dict(tagged, releases=[album]) if advanced else tagged)
+                    self.assertEqual(params["query"], f'recording:"{title}" AND arid:{artist}')
+                    count = sent.count(sent[-1])
+                    if count <= 4:
+                        return reply(503, **{"Retry-After": "1"})
+                    return reply(200, {"recordings": [indexed]})
+
+                def choose(results, **kwargs):
+                    prompts.append(kwargs)
+                    if advanced and len(prompts) == 1:
+                        return "advanced-search", None, {"artist": name}
+                    if len(prompts) == 1 + advanced:
+                        self.assertIn("503", kwargs["musicbrainz_retry"]["message"])
+                        self.advance(2)
+                        return "retry-musicbrainz", None, {}
+                    self.assertIsNone(kwargs["musicbrainz_retry"])
+                    self.assertTrue(any(c.release_mbid == release and c.artist_album for c in results))
+                    if not advanced:
+                        self.assertTrue(any(c.release_mbid == collection for c in results))
+                    return "exit-album", None, {}
+
+                self.http.get.side_effect = answer
+                with patch.object(core, "credential_file", return_value=path), \
+                     patch.object(scan, "_manual_choose_release", side_effect=choose):
+                    scan.run_manual_compilation_album(
+                        core.AlbumDir(path.parent, [track.path]), [track], http=self.http,
+                        config_file=path, cfg={"mode": "read"}, sources=[], cache=path.parent,
+                        format_order=[], summary=core.Summary(), api_queried=set(), unresolved_items=[],
+                        state={}, local_artwork_lookup=lambda *a, **kw: [], musicbrainz_results_first=True)
+                self.assertEqual(len(prompts), 2 + advanced)
+                self.assertEqual([url.split("/ws/2/")[1] for url, _ in sent],
+                                 ["recording/" + recording] + ["artist/"] * advanced + ["recording/"] * 5)
+                self.assertFalse(track.path.exists())
+
+    def test_comp_exact_and_alias_search_share_recording_details(self):
+        from types import SimpleNamespace
+        artist, recording, alt = [f"{i:08x}-aaaa-4aaa-aaaa-aaaaaaaaaaaa" for i in range(1, 4)]
+        track = SimpleNamespace(artist="Artist", title="Song", artist_mbid=artist, recording_mbid=recording)
+        credit = [{"artist": {"id": artist, "name": track.artist}}]
+        tagged = {"id": recording, "artist-credit": credit, "releases": []}
+        sparse = dict(tagged, id=alt, score=100)
+        def answer(url, **kwargs):
+            if url.endswith("/recording/"):
+                return reply(200, {"recordings": [] if "release:" in kwargs["params"]["query"]
+                                   else [dict(tagged, score=100), sparse]})
+            return reply(200, tagged if url.endswith(recording) else sparse)
+        self.http.get.side_effect = answer
+        with patch.object(core, "mb_headers", return_value=({}, None)):
+            result = compilation.resolve_interactive_identity_matches(
+                core, self.http, None, {}, track, self.options)
+        self.assertEqual(result.identity_status, "valid")
+        self.assertFalse(result.candidates)
+        paths = [c.args[0] for c in self.http.get.call_args_list]
+        self.assertEqual(sum(p.endswith(recording) for p in paths), 1)
+        self.assertEqual(sum(p.endswith(alt) for p in paths), 1)
+        self.assertEqual(sum(p.endswith("/recording/") for p in paths), 3)
+
+        # A Single can be ineligible as an exact COMP edition and still
+        # qualify through the normal Artist/title suggestion rules.
+        single = {"id": alt, "title": "Song", "artist-credit": credit,
+                  "status": "Official", "release-group": {"primary-type": "Single"}}
+        self.http.get.reset_mock()
+        self.http.get.side_effect = [reply(200, dict(tagged, releases=[single])),
+                                     reply(200, {"recordings": [dict(tagged, score=100)]})]
+        with patch.object(core, "mb_headers", return_value=({}, None)):
+            result = compilation.resolve_interactive_identity_matches(
+                core, self.http, None, {}, track, self.options)
+        self.assertEqual([(c.release_mbid, c.release_class) for c in result.candidates], [(alt, "single")])
+        self.assertEqual(self.http.get.call_count, 2)
 
     def test_interactive_failure_budget_does_not_restart_at_each_endpoint(self):
         self.http.get.side_effect = [reply(503), reply(200), reply(503), reply(503), reply(503)]

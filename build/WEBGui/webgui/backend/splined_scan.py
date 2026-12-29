@@ -1759,6 +1759,7 @@ def run_manual_compilation_album(
         # Recording ID.
         authority_completion_validated = False
         retry_musicbrainz = False
+        retry_identity = None
         leave_track_unchanged = False
 
         while True:
@@ -1831,12 +1832,15 @@ def run_manual_compilation_album(
                 options = None if local_first else _manual_musicbrainz_options(config_file, cfg, state)
                 with provider_requests.musicbrainz_lookup(retry_musicbrainz, share_failures=True) as lookup:
                     retry_musicbrainz = False
+                    resume = retry_identity
+                    retry_identity = None
                     if advanced_search is not None and options is not None:
                         if discovery_identity is None:
                             discovery_identity = core.compilation_resolve_advanced_interactive(
                                 http, config_file, cfg, authority_track, options, advanced_search,
                                 focused_artist_id=advanced_artist_id,
                                 verified_artist_name=advanced_artist_name,
+                                resume=resume,
                             )
                             discovery_results = list(discovery_identity.candidates)
                         search_error = discovery_identity.error
@@ -1854,6 +1858,7 @@ def run_manual_compilation_album(
                                     cfg,
                                     discovery_track,
                                     options,
+                                    resume=resume,
                                 )
                             )
                             discovered = discovery_identity.candidates
@@ -1991,9 +1996,9 @@ def run_manual_compilation_album(
                         musicbrainz_retry=lookup.retry_info(),
                     )
                     if decision == "retry-musicbrainz":
-                        # Keep the same track, authority and advanced search fields.
-                        discovery_cache.pop(cache_key, None)
-                        identity_cache.pop(cache_key, None)
+                        # Only the next Retry on this track can continue the
+                        # identification. Never publish a partial result.
+                        retry_identity = discovery_identity
                         state.pop("mb_options", None)
                         state.pop("mb_options_error", None)
                         discovery_results = []
