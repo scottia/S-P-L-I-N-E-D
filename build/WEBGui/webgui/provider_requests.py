@@ -3,7 +3,7 @@
 from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 import re
 from email.utils import parsedate_to_datetime
@@ -119,13 +119,14 @@ class MusicBrainzLookup:
     retry: bool
     failure: str = ""
     refresh_failed: bool = False
-    share_failures: bool = False
-    failed_attempts: int = 0
+    # Count dispatched metadata attempts only, never headers or responses.
+    attempts: dict[bytes, int] = field(default_factory=dict, repr=False)
 
     def retry_info(self):
         if not self.failure:
             return None
-        remaining = musicbrainz.failures.remaining("server")
+        remaining = max(musicbrainz.failures.remaining("server"),
+                        musicbrainz.failures.remaining("retry-after"))
         return {"message": self.failure, "retry_at": time.time() + remaining if remaining else 0}
 
 
@@ -133,9 +134,9 @@ _active_lookup = ContextVar("musicbrainz_lookup", default=None)
 
 
 @contextmanager
-def musicbrainz_lookup(retry=False, *, share_failures=False):
+def musicbrainz_lookup(retry=False):
     """Keep operator retries and temporary failures scoped to one search."""
-    lookup = MusicBrainzLookup(retry is True, share_failures=share_failures)
+    lookup = MusicBrainzLookup(retry is True)
     token = _active_lookup.set(lookup)
     try:
         yield lookup
@@ -169,12 +170,15 @@ class MusicBrainzRequests:
                 lookup.failure = str(exc)
             raise
         previous = self.last_start
+        # Short Retry-After pauses govern the next start across queries and
+        # sessions. A 429 or excessive pause still defers the operation above.
+        pause = self.failures.remaining("retry-after")
+        deadline = time.perf_counter() + pause
         if previous is not None:
-            # A cancelled waiter must not occupy the lock for a pacing interval.
-            deadline = previous + options.min_delay
-            if deadline > time.perf_counter():
-                check_cancelled()
-                self._wait_until(deadline, check_cancelled)
+            deadline = max(deadline, previous + options.min_delay)
+        if deadline > time.perf_counter():
+            check_cancelled()
+            self._wait_until(deadline, check_cancelled)
         check_cancelled()
         self.last_start = time.perf_counter()
         response = None
@@ -240,12 +244,11 @@ class MusicBrainzRequests:
         key = sha256(repr((url, sorted(params.items()), sorted(headers.items()),
                            options)).encode()).digest()
         lookup = _active_lookup.get() or MusicBrainzLookup(False)
-        # One interactive COMP discovery may need artist, recording and work
-        # metadata. Successful steps are free, but a failure chain must not
-        # restart the entire retry budget at each optional endpoint.
-        used = lookup.failed_attempts if lookup.share_failures else 0
-        if lookup.share_failures and lookup.failure:
-            raise ProviderDeferred(lookup.failure, transient=True)
+        # Share pacing across the process, but only the identical request
+        # within this operation can have consumed any of its own allowance.
+        used = lookup.attempts.get(key, 0)
+        if used >= attempts:
+            raise ProviderDeferred(lookup.failure or "MusicBrainz attempt budget exhausted", transient=True)
         # requests follows redirects inside get(), outside our pacing lock's
         # start accounting. Follow permanent recording moves ourselves, using
         # the same timeout, query, failure budget and timer for every hop.
@@ -263,6 +266,9 @@ class MusicBrainzRequests:
                             lambda: http.get(url, params=params, headers=headers,
                                              timeout=options.recording_timeout, **request_options),
                         )
+                        # A permitted redirect continues the same logical
+                        # attempt. Its outbound start is still paced by _send.
+                        lookup.attempts[key] = attempt
                         check_cancelled()
                         if not recording or response.status_code not in (301, 308):
                             break
@@ -276,11 +282,11 @@ class MusicBrainzRequests:
                     if redirects:
                         response.history = redirects
                 except (requests.Timeout, requests.ConnectionError) as exc:
+                    lookup.attempts[key] = attempt
                     check_cancelled()
                     if isinstance(exc, requests.exceptions.SSLError):
                         raise
                     reason = f"MusicBrainz transport failure: {type(exc).__name__}"
-                    lookup.failed_attempts += 1
                     if attempt == attempts:
                         lookup.failure = reason
                         self.failures.defer(key, options.min_delay, reason, transient=True)
@@ -294,14 +300,15 @@ class MusicBrainzRequests:
                         return response
                     if status != 429 and not 500 <= status <= 599:
                         return response
-                    lookup.failed_attempts += 1
                     reason = f"MusicBrainz returned HTTP {status}"
                     delay = retry_after(response)
                     # A provider pause applies across sessions. Return control
                     # for a 429 or a pause longer than the configured timeout.
                     cooldown = delay or options.min_delay
-                    if delay or status == 429:
+                    if status == 429 or delay > options.recording_timeout:
                         self.failures.defer("server", cooldown, reason, transient=True)
+                    elif delay:
+                        self.failures.defer("retry-after", delay, reason, transient=True)
                     if status == 429 or delay > options.recording_timeout or attempt == attempts:
                         lookup.failure = reason
                         if not delay and status != 429:

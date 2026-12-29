@@ -689,7 +689,7 @@ class ProviderRequests(TestCase):
                                       "release-group": {"primary-type": "Album"}}]}),
         ]
         with patch.object(core, "mb_headers", return_value=({}, None)), \
-             providers.musicbrainz_lookup(share_failures=True):
+             providers.musicbrainz_lookup():
             result = compilation.resolve_interactive_identity_matches(core, self.http, None, {}, track, self.options)
         self.assertEqual([c.release_mbid for c in result.candidates], [release])
         self.assertEqual(self.http.get.call_count, 2)
@@ -738,7 +738,7 @@ class ProviderRequests(TestCase):
                                        releases=[release, dict(release, id=second, title="Second LP")])]}
         self.http.get.side_effect = [reply(200, recording),
                                     reply(503), reply(200, indexed)]
-        with patch.object(core, "mb_headers", return_value=({}, None)), providers.musicbrainz_lookup(share_failures=True):
+        with patch.object(core, "mb_headers", return_value=({}, None)), providers.musicbrainz_lookup():
             result = compilation.resolve_interactive_identity_matches(core, self.http, None, {}, track, self.options)
         self.assertEqual({c.release_mbid for c in result.candidates}, {album, second})
         self.assertTrue(all(c.artist_album and c.match_basis == "same-artist-title" for c in result.candidates))
@@ -764,7 +764,7 @@ class ProviderRequests(TestCase):
             reply(200, {"id": work, "relations": [{"recording": related}]}),
             reply(200, dict(related, releases=[hits])),
         ]
-        with patch.object(core, "mb_headers", return_value=({}, None)), providers.musicbrainz_lookup(share_failures=True):
+        with patch.object(core, "mb_headers", return_value=({}, None)), providers.musicbrainz_lookup():
             result = compilation.resolve_interactive_identity_matches(core, self.http, None, {}, track, self.options)
         self.assertEqual([(c.release_mbid, c.match_basis) for c in result.candidates], [(release,"related-work")])
         self.assertEqual(self.http.get.call_count, 4)
@@ -884,7 +884,7 @@ class ProviderRequests(TestCase):
                 (dict(exact, releases=[]), sparse, [reply(200, detailed)]),
             ):
                 with self.subTest(sparse=bool(extra), direct=bool(tagged_result["releases"])), \
-                        providers.musicbrainz_lookup(share_failures=True) as lookup:
+                        providers.musicbrainz_lookup() as lookup:
                     self.http.get.reset_mock()
                     self.http.get.side_effect = [reply(200, tagged_result), reply(503),
                                                  reply(200, {"recordings": [dict(exact, score=100), hit]}), *extra]
@@ -926,7 +926,7 @@ class ProviderRequests(TestCase):
             ("exhausted", [reply(503)] * self.options.retry_max),
         ):
             with self.subTest(label=label), patch.object(core, "mb_headers", return_value=({}, None)), \
-                    providers.musicbrainz_lookup(share_failures=True) as lookup:
+                    providers.musicbrainz_lookup() as lookup:
                 self.http.get.reset_mock()
                 self.http.get.side_effect = [reply(200, exact), reply(200, {
                     "recordings": [dict(exact, score=100, releases=conflicts), sparse],
@@ -955,7 +955,7 @@ class ProviderRequests(TestCase):
         options = compilation.MusicBrainzOptions(1, 1.37, 5)
         for extra in (None, reply(200, {"recordings": [partial]}), reply(503)):
             with self.subTest(extra=extra), patch.object(core, "mb_headers", return_value=({}, None)), \
-                 providers.musicbrainz_lookup(share_failures=True) as lookup:
+                 providers.musicbrainz_lookup() as lookup:
                 self.http.get.reset_mock()
                 self.http.get.side_effect = [reply(200, tagged), extra] if extra else [reply(200, tagged)]
                 started = self.now
@@ -1103,17 +1103,161 @@ class ProviderRequests(TestCase):
         self.assertEqual([(c.release_mbid, c.release_class) for c in result.candidates], [(alt, "single")])
         self.assertEqual(self.http.get.call_count, 2)
 
-    def test_interactive_failure_budget_does_not_restart_at_each_endpoint(self):
-        self.http.get.side_effect = [reply(503), reply(200), reply(503), reply(503), reply(503)]
-        with providers.musicbrainz_lookup(share_failures=True) as lookup:
-            self.assertEqual(self.lookup("first"), ({}, ""))
-            self.assertIn("503", self.lookup("second")[1])
-            self.assertIn("503", self.lookup("third")[1])
+    def test_andy_williams_recording_and_supplement_get_independent_attempts(self):
+        from types import SimpleNamespace
+        artist, recording, compilation_id, album_id = [
+            f"{i:08x}-aaaa-4aaa-aaaa-aaaaaaaaaaaa" for i in range(1, 5)]
+        track = SimpleNamespace(artist="Andy Williams", title="Can't Get Used to Losing You",
+                                artist_mbid=artist, recording_mbid=recording)
+        credit = [{"artist": {"id": artist, "name": track.artist}}]
+        group = {"primary-type": "Album"}
+        album = {"id": album_id, "title": "Artist album", "artist-credit": credit,
+                 "release-group": group, "status": "Official"}
+        comp = dict(album, id=compilation_id, title="Billboard", **{
+            "release-group": dict(group, **{"secondary-types": ["Compilation"]})})
+        exact = {"id": recording, "artist-credit": credit, "title": track.title, "releases": [comp]}
+        indexed = {"recordings": [dict(exact, score=100, releases=[album])]}
+        starts, requests_sent = [], []
+        def send(url, **kwargs):
+            starts.append(self.now)
+            requests_sent.append((url, kwargs["params"]))
+            self.assertEqual(kwargs["timeout"], 7)
+            self.assertEqual(kwargs["headers"]["Authorization"], "Bearer disposable")
+            self.advance(0.2)
+            if len(starts) == 3:
+                return reply(200, exact)
+            if len(starts) == 7:
+                return reply(200, indexed)
+            return reply(503, **{"Retry-After": "2" if len(starts) == 5 else "1"})
+
+        self.http.get.side_effect = send
+        with TemporaryDirectory() as folder, providers.musicbrainz_lookup() as lookup, \
+             patch.object(core, "debug_log") as log:
+            path = Path(folder) / "musicbrainz.json"
+            cfg = {"source_policies": {"musicbrainz": {"source_override": False}}}
+            original = json.dumps(dict(options=vars(self.options), access_token="disposable", oauth_enabled=True))
+            path.write_text(original, encoding="utf-8")
+            with patch.object(core, "credential_file", return_value=path):
+                result = compilation.resolve_interactive_identity_matches(
+                    core, self.http, path, cfg, track, compilation.credential_options(core, path, cfg))
+            self.assertEqual(path.read_text(encoding="utf-8"), original)
+        self.assertEqual(len(starts), 7)
+        self.assertEqual(requests_sent, [requests_sent[0]] * 3 + [requests_sent[3]] * 4)
+        self.assertTrue(requests_sent[0][0].endswith("/recording/" + recording))
+        self.assertEqual(requests_sent[3][1]["query"], f'recording:"{track.title}" AND arid:{artist}')
+        for start, expected in zip(starts, (0, 1.2, 2.4, 3.45, 4.65, 6.85, 8.05)):
+            self.assertAlmostEqual(start - starts[0], expected)
+        failures = [c.args[0].split("attempt=")[1].split()[0] for c in log.call_args_list
+                    if "musicbrainz.request " in c.args[0]]
+        self.assertEqual(failures, ["1/4", "2/4", "1/4", "2/4", "3/4"])
+        self.assertIsNone(lookup.retry_info())
+        self.assertEqual(result.identity_status, "valid")
+        self.assertEqual({c.release_mbid for c in result.candidates}, {compilation_id, album_id})
+
+    def test_blue_velvet_artist_then_recording_search_and_release_lookup(self):
+        from types import SimpleNamespace
+        artist, recording, release = [f"{i:08x}-aaaa-4aaa-aaaa-aaaaaaaaaaaa" for i in range(1, 4)]
+        track = SimpleNamespace(artist="Bobby Vinton", title="Blue Velvet")
+        person = dict(id=artist, name=track.artist, score=100)
+        album = {"id": release, "title": track.title, "status": "Official",
+                 "release-group": {"primary-type": "Album"}}
+        hit = {"id": recording, "artist-credit": [{"artist": person}], "title": track.title,
+               "score": 100, "releases": [album]}
+        self.http.get.side_effect = [
+            *[reply(503)] * 3, reply(200, {"artists": [person]}),
+            *[reply(503)] * 3, reply(200, {"recordings": [hit]}),
+            requests.ConnectTimeout(), requests.ReadTimeout(), reply(503), reply(200, album),
+        ]
+        with providers.musicbrainz_lookup() as lookup, \
+             patch.object(core, "mb_headers", return_value=({}, None)):
+            result = compilation.resolve_advanced_interactive_matches(
+                core, self.http, None, {}, track, self.options, {"artist": track.artist})
+            self.assertEqual([c.release_mbid for c in result.candidates], [release])
+            self.assertEqual(compilation._request_musicbrainz_entity(
+                self.http, core.MB_BASE + "/release/" + release, {"fmt": "json"}, {},
+                self.options, "Release"), (album, ""))
+            self.assertIsNone(lookup.retry_info())
+        urls = [c.args[0].split("/ws/2/")[1] for c in self.http.get.call_args_list]
+        self.assertEqual(urls, ["artist/"] * 4 + ["recording/"] * 4 + ["release/" + release] * 4)
+
+    def test_exhaustion_is_per_query_and_does_not_bypass_server_pause(self):
+        starts = []
+        def unavailable(url, **kwargs):
+            starts.append(self.now)
+            self.advance(0.2)
+            return reply(503, **{"Retry-After": "2"})
+
+        self.http.get.side_effect = unavailable
+        with providers.musicbrainz_lookup() as lookup:
+            for entity in ("first", "second", "first"):
+                self.assertIn("503", self.lookup(entity)[1])
             self.assertTrue(lookup.retry_info())
-        self.assertEqual(self.http.get.call_count, 5)
-        self.http.get.side_effect = [reply(200)]
-        with providers.musicbrainz_lookup(True, share_failures=True):
+            self.assertEqual(len(starts), 8)
+        with providers.musicbrainz_lookup(True):
+            self.http.get.side_effect = [reply(200)]
             self.assertEqual(self.lookup("second"), ({}, ""))
+        self.assertEqual(self.http.get.call_count, 9)
+        for a, b in zip(starts, starts[1:] + [self.now]):
+            self.assertAlmostEqual(b - a, 2.2)
+
+    def test_same_endpoint_distinct_params_and_tracks_use_json_with_override_off(self):
+        cfg = {"source_policies": {"musicbrainz": {"source_override": False}}}
+        starts = []
+        def send(url, **kwargs):
+            self.assertEqual(kwargs["timeout"], 3.0)
+            starts.append(self.now)
+            return reply(200 if len(starts) % 2 == 0 else 503)
+
+        self.http.get.side_effect = send
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "musicbrainz.json"
+            original = json.dumps(dict(options=dict(min_delay=1.07, recording_timeout=3, retry_max=2)))
+            path.write_text(original, encoding="utf-8")
+            with patch.object(core, "credential_file", return_value=path):
+                for _ in range(2):
+                    with providers.musicbrainz_lookup() as lookup:
+                        for name in ("title", "alias"):
+                            self.assertEqual(compilation._request_musicbrainz_entity(
+                                self.http, core.MB_BASE + "/recording/", {"query": name, "fmt": "json"},
+                                {}, core.musicbrainz_settings(path, cfg), "Recording search"), ({}, ""))
+                        self.assertEqual(list(lookup.attempts.values()), [2, 2])
+                        self.assertIsNone(lookup.retry_info())
+            self.assertEqual(path.read_text(encoding="utf-8"), original)
+        self.assertEqual(len(starts), 8)
+        for first, second in zip(starts, starts[1:]):
+            self.assertAlmostEqual(second - first, 1.07)
+
+    def test_cancellation_counts_only_dispatched_metadata_and_redirects_share_an_attempt(self):
+        old, new = [f"{i:08x}-aaaa-4aaa-aaaa-aaaaaaaaaaaa" for i in (1, 2)]
+        destination = core.MB_BASE + "/recording/" + new
+        moved = reply(301, Location=destination)
+        success = reply(200, {"id": new})
+        success.url = destination
+        self.http.get.side_effect = [moved, reply(503), success]
+        with providers.musicbrainz_lookup() as lookup:
+            self.assertEqual(self.lookup(old), ({"id": new}, ""))
+            self.assertEqual(list(lookup.attempts.values()), [2])
+        self.assertEqual(self.http.get.call_count, 3)
+        with providers.musicbrainz_lookup() as lookup:
+            start = self.now
+            with patch.object(core, "ui_cancelled", side_effect=lambda: self.now > start):
+                with self.assertRaises(core.InteractionCancelled):
+                    self.lookup("queued")
+            self.assertFalse(lookup.attempts)
+        self.assertEqual(self.http.get.call_count, 3)
+
+        stopped = False
+        def stop_while_in_flight(*args, **kwargs):
+            nonlocal stopped
+            stopped = True
+            return reply(503)
+        self.http.get.side_effect = stop_while_in_flight
+        with providers.musicbrainz_lookup() as lookup, patch.object(
+                core, "ui_cancelled", side_effect=lambda: stopped):
+            with self.assertRaises(core.InteractionCancelled):
+                self.lookup("inflight")
+            self.assertEqual(list(lookup.attempts.values()), [1])
+        self.assertEqual(self.http.get.call_count, 4)
 
     def test_caa_multipicture_jpeg_previews_only_the_main_picture(self):
         art = BytesIO()

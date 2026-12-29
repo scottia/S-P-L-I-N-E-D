@@ -1830,7 +1830,7 @@ def run_manual_compilation_album(
                 if not local_first and not discovery_results:
                     core.emit_ui("activity", category="authority", state="searching", source="musicbrainz")
                 options = None if local_first else _manual_musicbrainz_options(config_file, cfg, state)
-                with provider_requests.musicbrainz_lookup(retry_musicbrainz, share_failures=True) as lookup:
+                with provider_requests.musicbrainz_lookup(retry_musicbrainz) as lookup:
                     retry_musicbrainz = False
                     resume = retry_identity
                     retry_identity = None

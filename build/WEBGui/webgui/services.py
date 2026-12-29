@@ -3804,7 +3804,7 @@ class Services:
             row["album_key"], [track_key]
         )
         refreshed = refreshed_rows[0] if refreshed_rows else record
-        with provider_requests.musicbrainz_lookup(share_failures=True) as lookup:
+        with provider_requests.musicbrainz_lookup() as lookup:
             evidence = refreshed if matched else self._verified_comp_evidence(path, refreshed)
         completed = self._record_comp_track_artwork(
             row,
