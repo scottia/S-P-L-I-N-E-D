@@ -11,7 +11,7 @@ const artEditor = (() => {
   const targets = () => scope() === "package" ? roles : [scope()];
   const remembered = new Map();
   let component = "artist", tool = "images", currentKey = "", viewKey = "";
-  const focused = {filters: "Default", detailed: "Default"};
+  const focused = {};
   const pristine = () => ({zoom: 1, x: 0, y: 0});
   const copy = value => structuredClone(value);
   const active = () => !!$("effectPanel") && artistArtworkActive();
@@ -226,28 +226,26 @@ const artEditor = (() => {
       panel.replaceChildren();
       const heading = node("div", "group-head");
       heading.append(node("strong", "", "Adjustments"), toolButton("↶ Reset", () => {
-        for (const name of quick) delete state.fx.album[name];
+        for (const name of quick) setEffect("album", name, 0);
         applyPreviewEffects();
         quickAdjustments(true);
       }));
       panel.append(heading);
       for (const name of quick) {
         const row = range(name, value => {
-          if (value) state.fx.album[name] = value;
-          else delete state.fx.album[name];
+          setEffect("album", name, value);
           updateRange(row, value);
           applyPreviewEffects();
         });
+        [row.querySelector("input").min, row.querySelector("input").max] = effectBounds(name);
         panel.append(row);
       }
     }
-    quick.forEach((name, i) => updateRange(panel.children[i + 1], state.fx.album[name] || 0));
+    quick.forEach((name, i) => updateRange(panel.children[i + 1], editorEffects("album")[name] || 0));
   }
   function effects(host, group) {
     const detail = group === "detailed";
-    // Default is one shared setting. Show it once when the sections coexist.
-    const rows = detail ? DETAIL_ROWS : FILTER_ROWS;
-    const labels = detail ? rows.filter(key => key !== "Default") : rows;
+    const labels = detail ? DETAIL_ROWS : FILTER_ROWS;
     const kinds = active() ? targets() : [activeFxTarget()];
     let focus = labels.includes(focused[group]) ? focused[group] : labels[0];
     const section = node("section", "effect-group");
@@ -262,15 +260,20 @@ const artEditor = (() => {
     clear.setAttribute("aria-label", "Clear all " + title.textContent + " for " + kinds.join(" and "));
     const reset = toolButton("Reset", () => change([focus], 0));
     const row = range(focus, value => change([focus], value));
-    const preset = toolButton("Default values ↗", () => runAction(() => openSettings(true)), "preset-settings");
+    const tint = node("input", "editor-tint");
+    tint.type = "color";
+    tint.setAttribute("aria-label", "Tint color");
+    tint.addEventListener("input", () => {
+      for (const kind of kinds) state.fx[kind] = {...editorEffects(kind), _tint: tint.value.toUpperCase()};
+      if (kinds.includes("comp")) invalidateCompThumbnail();
+      refresh();
+      applyPreviewEffects();
+    });
     heading.append(title, subtitle, clear);
-    line.append(row, reset);
+    line.append(row, tint, reset);
     function change(keys, value) {
       if (kinds[0] === "comp") invalidateCompThumbnail();
-      for (const kind of kinds) for (const key of keys) {
-        if (value) state.fx[kind][key] = value;
-        else delete state.fx[kind][key];
-      }
+      for (const kind of kinds) for (const key of keys) setEffect(kind, key, value);
       refresh();
       applyPreviewEffects();
       saveLabel();
@@ -279,12 +282,16 @@ const artEditor = (() => {
       row.firstElementChild.textContent = focus;
       row.querySelector("input").setAttribute("aria-label", focus);
       reset.setAttribute("aria-label", "Reset " + focus);
-      preset.hidden = !active() || focus !== "Default";
+      const slider = row.querySelector("input");
+      [slider.min, slider.max] = effectBounds(focus);
+      tint.hidden = focus !== "Tint";
+      tint.value = editorEffects(kinds[0])._tint || "#FFB36B";
+      markArtworkPreset(host.querySelector(".art-presets"), kinds);
       let count = 0;
       for (const tile of rail.querySelectorAll("[data-effect]")) {
         const key = tile.dataset.effect;
         tile.setAttribute("aria-pressed", String(key === focus));
-        const values = kinds.map(kind => state.fx[kind]?.[key] || 0);
+        const values = kinds.map(kind => editorEffects(kind)[key] || 0);
         const mixed = values.some(v => v !== values[0]);
         const amount = mixed ? "Mixed" : (values[0] > 0 ? "+" : "") + values[0];
         const badge = tile.querySelector("b");
@@ -305,12 +312,9 @@ const artEditor = (() => {
       const tile = toolButton("", () => {
         focus = focused[group] = label;
         refresh();
-        if (active()) line.scrollIntoView({block:"nearest", inline:"nearest"});
-        else {
-          const pane = $("taskChoices");
-          const bounds = pane.getBoundingClientRect(), control = line.getBoundingClientRect();
-          pane.scrollTop += Math.min(0, control.top - bounds.top) || Math.max(0, control.bottom - bounds.bottom);
-        }
+        const pane = $("taskChoices");
+        const bounds = pane.getBoundingClientRect(), control = line.getBoundingClientRect();
+        pane.scrollTop += Math.min(0, control.top - bounds.top) || Math.max(0, control.bottom - bounds.bottom);
       });
       tile.dataset.effect = label;
       tile.setAttribute("aria-label", label);
@@ -319,7 +323,7 @@ const artEditor = (() => {
         if (kinds.includes("banner")) pic.append(thumb("banner"));
         if (kinds.includes("artist")) pic.append(thumb("artist"));
       } else if (editableArtworkSource()) pic.append(image(editableArtworkSource(), "", ""));
-      for (const img of pic.querySelectorAll("img")) img.style.filter = effectFilter(label === "Default" ? {} : {[label]: 68});
+      for (const img of pic.querySelectorAll("img")) img.style.filter = effectFilter({[label]: 68});
       pic.append(node("b"));
       tile.append(pic, node("span", "effect-name", label));
       if (kinds[0] === "album") {
@@ -334,7 +338,7 @@ const artEditor = (() => {
         rail.append(entry);
       } else rail.append(tile);
     }
-    section.append(heading, rail, line, preset);
+    section.append(heading, rail, line);
     host.append(section);
     refresh();
   }
@@ -689,7 +693,8 @@ const artEditor = (() => {
     const coverImage = tool === "images" && cover && (state.renderedPreview.album?.image || state.upscalePreview?.image || cover);
     const picked = album && (activeArtworkDecision()?.selected || state.selectedCover);
     const signature = JSON.stringify([key, tool, part, component, selected, coverImage, picked?.source,
-      state.themedPackaging, activeArtworkDecision()?.nonce]);
+      state.themedPackaging, activeArtworkDecision()?.nonce, state.graphicalEnhancement.adjustment_presets,
+      art ? roles.map(k => !!state.artistUpscaleSources[k]) : !!state.upscalePreview]);
     if (signature === viewKey) {
       if (art) refreshThumbs();
       return;
@@ -722,6 +727,13 @@ const artEditor = (() => {
       host.append(node("p", "", "Choose artwork first."));
       return;
     }
+    const kinds = art ? targets() : [kind];
+    host.append(artworkPresetPicker(kinds, () => {
+      const scroll = $("taskChoices").scrollTop;
+      viewKey = "";
+      sync(task);
+      $("taskChoices").scrollTop = scroll;
+    }));
     effects(host, "filters");
     effects(host, "detailed");
   }

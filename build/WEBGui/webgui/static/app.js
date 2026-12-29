@@ -1002,7 +1002,12 @@ function applyCompTrackStatus(track, result) {
   const current = normalizedCompTrackStatus(track);
   const revised = normalizedCompTrackStatus(result);
   const stable = activeCompClassification().preserve_on_pending || [];
-  const key = track.key, classification = result;
+  const key = track.key;
+  // The embedded image can change without changing a track's key or its
+  // verification status. Reuse the row image only for the same artwork.
+  const classification = result.front_sha256 && result.thumbnail?.startsWith("/api/fallback/thumbnail?")
+    ? {...result, thumbnail: result.thumbnail + "&v=" + encodeURIComponent(result.front_sha256)}
+    : result;
   delete track.checking;
   delete track.checkStopped;
   if (revised === "check-error") track.checkError = result.checkError || "Thumbnail validation failed";
@@ -5135,8 +5140,72 @@ function renderReview() {
   selectedImage();
   renderEnhancementMenus();
 }
-const FILTER_ROWS = ["Default", "Clarity", "Vivid Color", "Warm/Cool Color", "Low/Dark Light", "Soft/Sharper", "High/Low Contrast", "Portrait Mode", "Blur Background", "Custom A", "Custom B", "Custom C"];
-const DETAIL_ROWS = ["Default", "Hue", "Tint", "Gamma", "Picture", "Exposure", "Brightness"];
+const FILTER_ROWS = ["Clarity", "Vivid Color", "Warm/Cool Color", "Low/Dark Light",
+  "Soft/Sharper", "High/Low Contrast", "Portrait Mode", "Blur Background"];
+const DETAIL_ROWS = ENHANCEMENT_VALUE_FIELDS.map(([label]) => label);
+const ART_SLIDERS = [
+  ...FILTER_ROWS.map(label => [label, null, 0, -100, 100, ""]),
+  ...ENHANCEMENT_VALUE_FIELDS,
+];
+function effectBounds(label) {
+  const field = ART_SLIDERS.find(([key]) => key === label);
+  return field ? [field[3], field[4]] : [-100, 100];
+}
+function upscalePreset(kind) {
+  const active = kind === "comp" || kind === "album" ? state.upscalePreview : state.artistUpscaleSources?.[kind];
+  return active && state.graphicalEnhancement.adjustment_presets.find(preset => preset.saved && preset.active);
+}
+function editorEffects(kind) {
+  const fx = state.fx[kind] || {};
+  const preset = !Object.keys(fx).length && upscalePreset(kind);
+  return preset ? presetEffects(preset) : fx;
+}
+function setEffect(kind, name, value) {
+  // Materialize the whole active upscale preset on its first edit. Until
+  // then Original can remove the upscale and its defaults in one step.
+  const fx = state.fx[kind] = editorEffects(kind);
+  if (value) fx[name] = value;
+  else delete fx[name];
+  if (upscalePreset(kind) || Object.keys(fx).some(key => !key.startsWith("_") && fx[key])) fx._profile = true;
+  else state.fx[kind] = {};
+}
+function presetEffects(preset) {
+  const fx = {_profile: true, _tint: preset.tint_color || "#FFB36B"};
+  for (const label of FILTER_ROWS) fx[label] = preset.filters?.[label] || 0;
+  DETAIL_ROWS.forEach((label, i) => { fx[label] = preset.values[i] || 0; });
+  return fx;
+}
+function artworkPresetPicker(kinds, redraw) {
+  const bar = node("div", "art-presets");
+  bar.setAttribute("role", "group");
+  bar.setAttribute("aria-label", "Artwork presets");
+  state.graphicalEnhancement.adjustment_presets.forEach((preset, index) => {
+    if (!preset.saved) return;
+    const button = node("button", "operation-button", preset.name);
+    button.type = "button";
+    button.title = index ? "Custom " + "ABCD"[index - 1] + " · " + preset.name : preset.name;
+    button.dataset.preset = index;
+    button.addEventListener("click", () => {
+      if (kinds.includes("comp")) invalidateCompThumbnail();
+      for (const kind of kinds) state.fx[kind] = presetEffects(preset);
+      redraw();
+      applyPreviewEffects();
+    });
+    bar.append(button);
+  });
+  markArtworkPreset(bar, kinds);
+  return bar;
+}
+function markArtworkPreset(bar, kinds) {
+  if (!bar) return;
+  for (const button of bar.querySelectorAll("[data-preset]")) {
+    const fx = presetEffects(state.graphicalEnhancement.adjustment_presets[Number(button.dataset.preset)]);
+    button.setAttribute("aria-pressed", String(kinds.every(kind => {
+      const current = editorEffects(kind);
+      return current._profile && Object.entries(fx).every(([key, value]) => (current[key] || 0) === value);
+    })));
+  }
+}
 function effectFilter(values = {}) {
   const v = name => Number(values[name] || 0);
   const brightness = Math.max(0.35, 1 + (v("Low/Dark Light") + v("Exposure") + v("Brightness") + v("Default") * .4 + v("Gamma") * .35) / 220);
@@ -5209,7 +5278,10 @@ function sliderRow(host, label, target, field, minimum = -100, maximum = 100, in
     if (field === "fit") {
       startArtistFitAdjustment(target);
       state.fit[target].zoom = fitZoom(range.value);
-    } else state.fx[target][label] = Number(range.value);
+    } else {
+      setEffect(target, label, Number(range.value));
+      markArtworkPreset($("filtersGroup").querySelector(".art-presets"), [target]);
+    }
     updateLabel(); applyPreviewEffects();
   });
   function resetValue() { range.value = String(initial); range.dispatchEvent(new Event("input")); }
@@ -5231,8 +5303,9 @@ function renderEnhancementMenus() {
     if (state.editorMode === "artist" && !state.compReportVisible) sliderRow(filters, "Default", null, "fx");
     return;
   }
-  for (const label of FILTER_ROWS) sliderRow(filters, label, target, "fx");
-  for (const label of DETAIL_ROWS) sliderRow(detail, label, target, "fx");
+  filters.append(artworkPresetPicker([target], renderEnhancementMenus));
+  for (const label of FILTER_ROWS) sliderRow(filters, label, target, "fx", ...effectBounds(label));
+  for (const label of DETAIL_ROWS) sliderRow(detail, label, target, "fx", ...effectBounds(label));
   if (target === "comp") { fitment.append(node("p", "menu-note", "COMP artwork is centered and prepared at the configured embedded-track size when EMBED Comp is pressed.")); return; }
   if (state.editorMode !== "artist") { fitment.append(node("p", "menu-note", "Artist and banner fitment is available in Artist Art.")); return; }
   const targets = target === "package" ? ["artist", "banner"] : target === "artist" || target === "banner" ? [target] : [];

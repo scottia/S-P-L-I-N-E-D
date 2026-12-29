@@ -652,6 +652,16 @@ async function renderCompThumbnail(owner, source, scope, endpoint, announce) {
   if (announce) setStatus(`Embedded Thumb Ready · ${result.width} × ${result.height} · no audio written`, "ready");
   return state.compThumbnailPreview;
 }
+function showSavedCover() {
+  cancelArtworkPreviewRender();
+  state.renderedPreview.album = state.upscalePreview = null;
+  state.fx.album = {};
+  clearAlbumSearchSession();
+  // Folder candidates are alphabetical. The freshly read canonical cover
+  // is the saved image, even if another file sorts ahead of it.
+  state.selectedCover = null;
+  renderHero(); renderCandidates(); renderPanes(); renderReview();
+}
 function coverPayload() {
   if (!state.album) throw new Error("Choose an album first");
   const source = editableArtworkSource();
@@ -691,6 +701,7 @@ async function writeReviewedCover(decision) {
   clearQueuedDecision();
   await refreshQueuedAlbumAfterSave();
   if (request !== state.selectionRequest || state.album?.id !== payload.album_id) return;
+  showSavedCover();
   setStatus("Cover written · " + state.album.name);
   return "album";
 }
@@ -843,15 +854,13 @@ async function writeArtwork() {
     const updated = await api("/api/album?id=" + encodeURIComponent(albumId));
     if (request !== state.selectionRequest || state.album?.id !== albumId) return;
     state.album = updated;
+    publishAlbumStatus(updated);
     if (state.artist?.albums) {
-      state.artist.albums = state.artist.albums.map(album =>
-        album.id === state.album.id ? {...album, ...state.album} : album);
       if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
       refreshLibraryArtistRow(state.artist.id);
     }
-    clearAlbumSearchSession(false);
-    state.candidates = state.album.candidates || []; resetCandidateFilters();
-    renderHero(); renderCandidates(); renderReview(); setStatus("Cover written · " + state.album.name); return "album";
+    showSavedCover();
+    setStatus("Cover written · " + state.album.name); return "album";
   }
   const editingCurrentPackage = state.editorMode === "artist" && state.workspace === "enhance" && state.radioCurrent;
   const editingThemedPackage = state.editorMode === "artist" && state.themedPackaging && state.radioArtist && state.radioBanner;
@@ -2804,12 +2813,16 @@ async function refreshQueuedAlbumAfterSave(job = null) {
       await refreshVisibleCompTrackStatuses(trackKeys.map(trackKey => ({albumId, trackKey})));
       if (inScope()) for (const result of job.result?.upload_retries || []) offerUploadedCompRetry(albumId, result);
       if (!inScope() || !selected || selected !== selection() || (artistId && selected.albumId !== albumId)
-          || !trackKeys.includes(selected.key) || compTrackVerified(selected)) return;
+          || !trackKeys.includes(selected.key)) return;
+      // A completed status still describes the old selection until its actual
+      // embedded image is read back. Keep this scoped to the visible track.
+      const digest = selected.front_sha256;
       const saved = await api("/api/fallback/track?id=" + encodeURIComponent(albumId)
         + "&key=" + encodeURIComponent(selected.key)).catch(() => null);
-      if (saved && inScope() && selected === selection()) {
+      if (saved && inScope() && selected === selection() && selected.front_sha256 === digest) {
         const {image, width, height, bytes} = saved;
         Object.assign(selected, {image, width, height, bytes});
+        renderCompWorkspace();
         if (state.pendingCompWrite?.jobId === job.id && trackKeys.length === 1) {
           if (artistId) state.compPreviewMode = true;
           else state.fallbackPreviewMode = true;
@@ -3885,9 +3898,11 @@ function renderArtworkEnhancement(host, draft, applyPreset, resetDefault = false
   const activeValues = enhancementValues(draft);
   const tintColor = value => /^#[0-9a-f]{6}$/i.test(value) ? value.toUpperCase() : "#FFB36B";
   const activeTint = tintColor(settingValue(draft, "output.upscale_tint_color"));
-  const matching = presets.findIndex(preset => preset.saved && Array.isArray(preset.values)
+  const matches = preset => preset.saved && Array.isArray(preset.values)
     && tintColor(preset.tint_color) === activeTint
-    && effectiveEnhancementValues(preset.values).every((value, index) => value === activeValues[index]));
+    && effectiveEnhancementValues(preset.values).every((value, index) => value === activeValues[index]);
+  const activeIndex = presets.findIndex(preset => preset.active && matches(preset));
+  const matching = activeIndex >= 0 ? activeIndex : presets.findIndex(matches);
   let selected = Math.max(0, matching);
   const panel = node("section", "enhancement-defaults-panel");
   panel.append(node("h4", "settings-group-heading", "Enhancement Defaults"));
@@ -3907,9 +3922,11 @@ function renderArtworkEnhancement(host, draft, applyPreset, resetDefault = false
     slot.append(choice);
     if (index === 0) slot.append(defaultResetButton(() => resetSliders(true)));
     const name = node("input");
-    name.maxLength = 18;
+    name.maxLength = 20;
     name.setAttribute("aria-label", label + " preset name");
-    row.append(slot, name, node("small", "", preset.saved ? preset.values.join(" · ") : "Not saved yet"));
+    row.append(slot, name, node("small", "", preset.saved ?
+      (index === matching ? "Active · " : "") + Object.values(preset.filters || {}).filter(Boolean).length +
+      " filters · " + preset.values.filter(Boolean).length + " detailed" : "Not saved yet"));
     presetRows.append(row);
     return {radio, name};
   });
@@ -3929,8 +3946,7 @@ function renderArtworkEnhancement(host, draft, applyPreset, resetDefault = false
   panel.append(actions, settingsAction(apply, async () => {
     const name = rows[selected].name.value.trim();
     if (!name) throw new Error("Enter a name for this preset.");
-    const values = sliders.map(({input}) => Number(input.value));
-    const preset = {name, values, tint_color: tint.value.toUpperCase(), saved: true};
+    const preset = {name, ...sliderValues(), tint_color: tint.value.toUpperCase(), saved: true, active: true};
     await applyPreset(selected, preset, graphical);
   }));
   const customization = node("div", "filter-customization-heading");
@@ -3941,7 +3957,7 @@ function renderArtworkEnhancement(host, draft, applyPreset, resetDefault = false
   panel.append(customization);
   resetCustom.addEventListener("change", () => resetSliders(false));
 
-  const sample = "/assets/splined-watermark.png";
+  const sample = "/assets/enhancement-band.jpg";
   const compare = node("div", "enhancement-compare");
   function previewPane(label, className) {
     const pane = node("div", "enhancement-preview " + className), image = node("img");
@@ -3964,10 +3980,12 @@ function renderArtworkEnhancement(host, draft, applyPreset, resetDefault = false
   tint.title = "Choose Tint color";
   tint.setAttribute("aria-label", "Choose Tint color");
   tint.addEventListener("input", () => { resetCustom.checked = false; schedulePreview(); });
-  const sliders = ENHANCEMENT_VALUE_FIELDS.map(([label, , , minimum, maximum, suffix]) => {
+  const sliders = ART_SLIDERS.map(([label, , , minimum, maximum, suffix], index) => {
+    if (index === 0 || index === FILTER_ROWS.length)
+      grid.append(node("h4", "settings-group-heading", index ? "Detailed" : "Filters"));
     const row = node("div", "enhancement-default-slider"), top = node("div");
     const title = node("label", "", label), value = node("b"), input = node("input");
-    input.id = "enhancement-slider-" + label.toLowerCase();
+    input.id = "enhancement-slider-" + label.toLowerCase().replace(/[^a-z]+/g, "-");
     title.htmlFor = input.id;
     input.type = "range";
     input.min = minimum;
@@ -3985,9 +4003,16 @@ function renderArtworkEnhancement(host, draft, applyPreset, resetDefault = false
     return {input, value, suffix};
   });
   panel.append(grid);
-  settingsHelp(panel, "When are these adjustments used?", "Apply saves the selected preset and makes it the enhancement default for later artwork processing.");
+  settingsHelp(panel, "When are these adjustments used?", "Apply saves both groups as the upscale default. Select the saved name under Filters in Artist Art, Album Artwork or COMP to apply it to an edit.");
   host.append(panel);
 
+  function sliderValues() {
+    const inputs = sliders.map(({input}) => Number(input.value));
+    return {
+      filters: Object.fromEntries(FILTER_ROWS.map((label, i) => [label, inputs[i]])),
+      values: inputs.slice(FILTER_ROWS.length),
+    };
+  }
   let timer, request;
   function schedulePreview() {
     clearTimeout(timer);
@@ -3997,7 +4022,9 @@ function renderArtworkEnhancement(host, draft, applyPreset, resetDefault = false
       const controller = new AbortController();
       request = controller;
       const payload = {};
-      applyEnhancementValues(payload, sliders.map(({input}) => Number(input.value)));
+      const {filters, values} = sliderValues();
+      applyEnhancementValues(payload, values);
+      payload.output.filters = filters;
       payload.output.upscale_tint_color = tint.value;
       try {
         const result = await post("/api/settings/enhancement-preview", payload.output, {signal: controller.signal});
@@ -4014,9 +4041,10 @@ function renderArtworkEnhancement(host, draft, applyPreset, resetDefault = false
     }, 120);
   }
 
-  function setSliderValues(values, color) {
+  function setSliderValues(values, color, filters = {}) {
+    const levels = [...FILTER_ROWS.map(label => filters[label] || 0), ...values];
     sliders.forEach(({input, value, suffix}, index) => {
-      input.value = values[index] ?? activeValues[index];
+      input.value = levels[index] ?? 0;
       value.textContent = input.value + suffix;
     });
     tint.value = color;
@@ -4043,7 +4071,8 @@ function renderArtworkEnhancement(host, draft, applyPreset, resetDefault = false
       name.disabled = selected !== index;
       name.value = presets[index].name;
     });
-    setSliderValues(values, useSaved ? tintColor(preset.tint_color) : activeTint);
+    setSliderValues(values, useSaved ? tintColor(preset.tint_color) : activeTint,
+      useSaved ? preset.filters : presets[matching]?.filters);
   }
   loadPreset(matching < 0);
   if (resetDefault) resetSliders(true);
@@ -4689,6 +4718,7 @@ async function openSettings(resetDefault = false) {
           applyEnhancementValues(config, preset.values);
           setSettingValue(config, "output.upscale_tint_color", preset.tint_color);
           const enhancement = structuredClone(graphical);
+          for (const slot of enhancement.adjustment_presets) slot.active = false;
           enhancement.adjustment_presets[index] = preset;
           setSettingValue(config, "webgui_ui.enhancement", enhancement);
         },

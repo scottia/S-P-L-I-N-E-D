@@ -9,7 +9,7 @@ from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
 
 from splined import enhancement_output_values
-from splined_artist_art import AdjustmentProfile, apply_adjustments
+from splined_artist_art import ADJUSTMENT_FIELDS, AdjustmentProfile, apply_adjustments
 
 BANNER_ASPECT = 1400 / 600
 ARTIST_BANNER_WIDTH = 3840
@@ -17,24 +17,52 @@ ARTIST_PORTRAIT_IDEAL = 1800
 ARTIST_UPSCALE_MAX_PERCENT = 200
 
 
-def apply_enhancement_defaults(image, output):
-    values, tint = enhancement_output_values(output)
+FILTER_FIELDS = ("Clarity", "Vivid Color", "Warm/Cool Color", "Low/Dark Light",
+                 "Soft/Sharper", "High/Low Contrast", "Portrait Mode", "Blur Background")
+DETAIL_FIELDS = tuple(field.title() for field in ADJUSTMENT_FIELDS)
+
+
+def apply_profile(image, values, tint, filters):
+    # The original eleven controls keep their Config v5 units and order.
+    if filters and any(filters.get(key) for key in FILTER_FIELDS):
+        image = _adjust_rgb(image.convert("RGBA"), {key: filters.get(key, 0) for key in FILTER_FIELDS})
     return apply_adjustments(image, AdjustmentProfile(*values, tint_color=tint))
+
+
+def apply_enhancement_defaults(image, output, filters=None):
+    values, tint = enhancement_output_values(output)
+    return apply_profile(image, values, tint, filters)
+
+
+def editor_profile(image, values):
+    details = [int(values.get(key, 0)) for key in DETAIL_FIELDS]
+    bounds = [(-20, 20)] * 7 + [(-100, 100), (-180, 180), (0, 100), (-100, 100)]
+    if any(not low <= x <= high for x, (low, high) in zip(details, bounds)):
+        raise ValueError("Detailed adjustment is outside its allowed range")
+    sharpen, softness = details[1:3]
+    details[1:3] = min(20, max(0, sharpen) + max(0, -softness)), min(20, max(0, softness) + max(0, -sharpen))
+    return apply_profile(image, details, values.get("_tint", "#FFB36B"), values)
 
 
 def adjusted(source, values=None):
     values = values or {}
 
+    with Image.open(BytesIO(source) if isinstance(source, bytes) else source) as opened:
+        if opened.width * opened.height > 64 * 1024 * 1024:
+            raise ValueError("Artwork exceeds the pixel limit")
+        image = ImageOps.exif_transpose(opened).convert("RGBA")
+    if values.get("_profile"):
+        return editor_profile(image, values)
+    return _adjust_rgb(image, values)
+
+
+def _adjust_rgb(image, values):
     def value(name):
         result = float(values.get(name, 0) or 0)
         if not math.isfinite(result) or not -100 <= result <= 100:
             raise ValueError("Artwork adjustment is outside its allowed range")
         return result
 
-    with Image.open(BytesIO(source) if isinstance(source, bytes) else source) as opened:
-        if opened.width * opened.height > 64 * 1024 * 1024:
-            raise ValueError("Artwork exceeds the pixel limit")
-        image = ImageOps.exif_transpose(opened).convert("RGBA")
     alpha = image.getchannel("A")
     rgb = image.convert("RGB")
     brightness = max(
@@ -233,13 +261,14 @@ def render(
     fit=None,
     kind="cover",
     banner_enhancement=None,
+    banner_filters=None,
     upscale=False,
     upscale_ideal=1800,
     upscale_max_percent=200,
 ):
     image = adjusted(source, values)
     if banner_enhancement is not None:
-        image = apply_enhancement_defaults(image, banner_enhancement)
+        image = apply_enhancement_defaults(image, banner_enhancement, banner_filters)
     banner_upscale = (ARTIST_BANNER_WIDTH, ARTIST_UPSCALE_MAX_PERCENT) if upscale and kind == "banner" else None
     image = framed(image, kind, fit, banner_upscale=banner_upscale)
     if package_values:

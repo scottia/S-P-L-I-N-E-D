@@ -17,7 +17,7 @@ const displayProfiles = (() => {
         orientation: choice(orientations, saved?.orientation, "auto"),
         density: choice(densities, saved?.density, "adaptive"),
       };
-      for (const pane of ["library", "review", "candidates", "track", "drawer", "trackHeight"]) {
+      for (const pane of ["library", "review", "candidates", "track", "drawer", "trackHeight", "tracks", "albums", "albumFit", "artFit", "reportFit"]) {
         const max = pane === "track" ? Infinity : id === "desktop" && pane === "review" ? 1800 : 620;
         if (Number.isFinite(saved?.[pane])) layout[pane] = clamp(saved[pane], 160, max);
       }
@@ -459,6 +459,13 @@ const displayProfiles = (() => {
     const library = desktop ? clamp(Math.round(width * .17), 306, 430) : width >= 1280 ? 306 : 275;
     const left = drawer ? clamp(current.layout.drawer ?? 355, 246, width * .86)
       : clamp(current.layout.library ?? legacy("library") ?? library, 246, Math.min(desktop ? 620 : 460, width * .40));
+    for (const pane of ["tracks", "albums"]) {
+      if (current.layout[pane]) shell.style.setProperty("--" + pane + "-width", current.layout[pane] + "px");
+      else shell.style.removeProperty("--" + pane + "-width");
+    }
+    const fit = current.layout[task + "Fit"];
+    if (fit) shell.style.setProperty("--fit-size", fit + "px");
+    else shell.style.removeProperty("--fit-size");
     const remaining = width - (root.dataset.library === "side" ? left : $("albumReviewList").offsetWidth);
     const right = phone()
       ? clamp(current.layout.review ?? Math.round((remaining - 54) * .56), 280, remaining * .62)
@@ -473,6 +480,14 @@ const displayProfiles = (() => {
     else shell.style.removeProperty("--preview-height");
   }
   function resizePane(id, size) {
+    if (["tracksSplitter", "albumsSplitter", "fitSplitter"].includes(id)) {
+      const fit = id === "fitSplitter";
+      const key = fit ? task + "Fit" : id.replace("Splitter", "");
+      const limit = fit ? $("liveArtwork").clientHeight - 130 : $("taskBody").clientWidth - 560;
+      current.layout[key] = Math.round(clamp(size, fit ? 160 : 220, Math.max(220, Math.min(620, limit))));
+      dimensions();
+      return;
+    }
     if (id === "candidateSplitter") {
       const room = $("taskEditor").clientHeight - $("taskIdentity").offsetHeight - $("taskCommit").offsetHeight;
       current.layout[task === "report" ? "trackHeight" : "candidates"] =
@@ -754,6 +769,9 @@ const displayProfiles = (() => {
     $("unknownArtist").textContent = "Unknown Artist";
     place(shell, "embedView");
     place($("taskEditor"), "reviewSplitter", "candidateSplitter");
+    for (const [id, pane] of [["tracksSplitter", "trackList"], ["albumsSplitter", "albumReviewList"]])
+      installSplitter(id, "x", 1, () => $(pane).offsetWidth);
+    installSplitter("fitSplitter", "y", 1, () => $("review").offsetHeight);
     for (const [id, delta] of [["previousAlbum", -1], ["nextAlbum", 1]])
       $(id).onclick = () => {
         const albums = albumReviewItems();
