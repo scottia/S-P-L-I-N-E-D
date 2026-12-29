@@ -1138,6 +1138,7 @@ def _project_discovery_candidates(
     focused_artist_mbid: str = "",
     match_basis: str = "exact-recording",
     comp_release_only: bool = False,
+    artist_releases_only: bool = False,
 ) -> list[DiscoveryCandidate]:
     recording_ids = _mbids(recording.get("id"))
     artist_ids = _credit_mbids(recording.get("artist-credit"))
@@ -1161,15 +1162,22 @@ def _project_discovery_candidates(
         group = release.get("release-group")
         group = group if isinstance(group, dict) else {}
         credit = release.get("artist-credit") or group.get("artist-credit")
-        release_artist = _credit_text(credit) or recording_artist
+        credited_name = _credit_text(credit)
+        release_artist = credited_name or recording_artist
         release_artists = _credit_mbids(credit)
         # A recording credit alone does not make a compilation an artist
         # album. Prefer release IDs when present, including for aliases.
-        artist_album = release_class == "album" and (
+        same_artist = (
             focused_artist_mbid in release_artists
             if focused_artist_mbid and release_artists
             else _artist_names_compatible(recording_artist, release_artist)
         )
+        artist_album = release_class == "album" and same_artist
+        # A compilation needs its own Artist credit. Keep its classification
+        # and leave the preferred Album rank exclusively for actual albums.
+        if artist_releases_only and not artist_album:
+            if not same_artist or not (release_artists or credited_name):
+                continue
         projected.append(
             DiscoveryCandidate(
                 recording_mbid=recording_mbid,
@@ -1297,7 +1305,8 @@ def _search_recording_candidates(
     artist_mbid: str,
     tagged_recording_mbid: str,
     rank_by_search_score: bool = False,
-    include_details: bool = True,
+    has_tagged_releases: bool = False,
+    automatic_artist_search: bool = False,
 ) -> tuple[list[DiscoveryCandidate], str]:
     payload, error = _request_musicbrainz_entity(
         http,
@@ -1333,9 +1342,18 @@ def _search_recording_candidates(
         if not rank_by_search_score and recording_id != tagged_recording_mbid:
             score = min(score, int(recording_policy["maximum_non_exact_score"]))
         recording = hit
-        if not hit.get("releases") and not include_details:
-            continue
-        if not found and not hit.get("releases") and detailed < int(recording_policy["detail_lookup_limit"]):
+        if not hit.get("releases"):
+            if detailed >= int(recording_policy["detail_lookup_limit"]):
+                continue
+            if automatic_artist_search:
+                # The tagged Recording was just read in full. Other sparse
+                # hits can still supply an Album even after a compilation hit.
+                if has_tagged_releases and recording_id == tagged_recording_mbid:
+                    continue
+                if any(item.artist_album for item in found):
+                    continue
+            elif has_tagged_releases or found:
+                continue
             detailed += 1
             details, lookup_error = _request_musicbrainz_entity(
                 http,
@@ -1348,18 +1366,17 @@ def _search_recording_candidates(
                 options,
                 "Recording",
             )
-            if details is not None:
-                recording = dict(details)
-                recording["releases"] = [
-                    *(hit.get("releases") or []), *(details.get("releases") or [])
-                ]
-            elif not hit.get("releases"):
+            if details is None:
                 error = lookup_error or error
                 continue
+            if automatic_artist_search and artist_mbid not in _credit_mbids(details.get("artist-credit")):
+                continue
+            recording = dict(details, releases=details.get("releases") or [])
         found.extend(_project_discovery_candidates(
             recording,
             score=score,
             focused_artist_mbid=artist_mbid,
+            artist_releases_only=automatic_artist_search and has_tagged_releases,
             match_basis=(
                 "exact-recording"
                 if recording_id == tagged_recording_mbid
@@ -1371,6 +1388,7 @@ def _search_recording_candidates(
 
 def _compilation_artist_albums(
     core, http, headers, options, candidates, artist_id, recording_id, title,
+    *, automatic=False,
 ) -> tuple[list[DiscoveryCandidate], str]:
     """Run the artist/title search before spending retries on related recordings."""
     if not (artist_id and recording_id and title):
@@ -1380,11 +1398,13 @@ def _compilation_artist_albums(
     matches, error = _search_recording_candidates(
         core, http, headers, options,
         f"{_recording_title_clause(title)} AND arid:{artist_id}",
-        artist_mbid=artist_id, tagged_recording_mbid=recording_id, include_details=not candidates,
+        artist_mbid=artist_id, tagged_recording_mbid=recording_id,
+        has_tagged_releases=bool(candidates), automatic_artist_search=automatic,
     )
-    # When the recording had no usable edition, retain the same official
-    # release choices as Apply IDs. Otherwise just supplement the artist albums.
-    return ([item for item in matches if item.artist_album] if candidates else matches), error
+    # Explicit Recording-ID searches retain their existing Album-only supplement.
+    if candidates and not automatic:
+        matches = [item for item in matches if item.artist_album]
+    return matches, error
 
 
 def advanced_musicbrainz_fields(payload: dict[str, Any]) -> dict[str, str]:
@@ -1837,6 +1857,7 @@ def resolve_interactive_identity_matches(
     candidates: list[DiscoveryCandidate] = []
     exact_valid = False
     searched_title = False
+    artist_search_error = ""
     friendly_title = local_title
     recording_status = recording_input_status
     exact_error = (
@@ -1881,13 +1902,14 @@ def resolve_interactive_identity_matches(
             direct = bool(candidates)
             if not any(item.artist_album for item in candidates):
                 searched_title = bool(local_title or friendly_title)
-                albums, warning = _compilation_artist_albums(
+                albums, artist_search_error = _compilation_artist_albums(
                     core, http, headers, options, candidates, focused_artist_mbid,
                     str(recording.get("id") or tagged_recording_mbid).casefold(), local_title or friendly_title,
+                    automatic=True,
                 )
                 candidates.extend(albums)
-                if warning:
-                    warnings.append(warning)
+                if artist_search_error:
+                    warnings.append(artist_search_error)
             if not direct and not any(item.artist_album for item in candidates):
                 work_candidates, work_error = _interactive_work_candidates(
                     core,
@@ -1964,6 +1986,8 @@ def resolve_interactive_identity_matches(
         )
         error = "" if finalized else exact_error
         status = recording_status
+    if artist_search_error:
+        identity_message += " · Artist album search incomplete."
     return DiscoveryResolution(
         candidates=finalized,
         error=error,
