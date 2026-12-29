@@ -1581,8 +1581,7 @@ class Postgres(unittest.TestCase):
             self.assertEqual(status(0)["status"], "green")
             self.assertFalse(status(0)["cover_match_sha256"])
 
-    def test_direct_verified_comp_cover_is_available_in_another_report_immediately(self):
-        from webgui.services import core, scan
+    def direct_comp_pair(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         music = root / "music"
         fixture(music)
@@ -1602,8 +1601,6 @@ class Postgres(unittest.TestCase):
             tags = ID3(music / row["path"])
             tags.add(UFID(owner="http://musicbrainz.org", data=recording.encode()))
             tags.save()
-        target = music / rows[1]["path"]
-        original = target.read_bytes()
         app = create_app(store, token=TOKEN, start_worker=False)
         client = self.enterContext(TestClient(app))
         enroll(client)
@@ -1615,6 +1612,12 @@ class Postgres(unittest.TestCase):
         image = BytesIO()
         Image.new("RGB", (service.catalog.comp_thumbnail_side,) * 2, "blue").save(image, "JPEG")
         payload = dict(album_id="nd:house:1:Record", track_key="Record1", image=service.catalog.image(image.getvalue()))
+        return service, payload, targets, music / rows[0]["path"], music / rows[1]["path"]
+
+    def test_direct_verified_comp_cover_is_available_in_another_report_immediately(self):
+        from webgui.services import core, scan
+        service, payload, targets, source, target = self.direct_comp_pair()
+        original = target.read_bytes()
         prepared = service.prepare_comp_thumbnail(payload)
         checked = Mock(identity_status="valid", artist_status="valid", recording_status="valid")
         with patch.object(core, "compilation_credential_options", return_value=Mock()), \
@@ -1625,18 +1628,18 @@ class Postgres(unittest.TestCase):
             offer, = service.comp_local_matches("", targets)
             self.assertTrue(offer["verified_comp"])
             self.assertEqual(offer["keys"], ["Compilations1"])
-            choices = service._comp_local_artwork_rows(store.config_file, service.runtime.cfg,
+            choices = service._comp_local_artwork_rows(service.runtime.config_file, service.runtime.cfg,
                 core.read_track(target), current_album_path=target.parent, include_artist_albums=True)
-            eligible, = scan._manual_emit_existing_artwork(choices, root)
+            cache = Path(self.enterContext(tempfile.TemporaryDirectory()))
+            eligible, = scan._manual_emit_existing_artwork(choices, cache)
             self.assertEqual(eligible["comp_match"], "navidrome")
             indexed, = service.indexed_tracks(payload["album_id"], ["Record1"])
             self.assertFalse(indexed["musicbrainz_artistid"])
-            conflict = dict(indexed, musicbrainz_artistid=second)
-            self.assertIsNone(service._verified_comp_evidence(music / rows[0]["path"], conflict))
+            conflict = dict(indexed, musicbrainz_artistid="cccccccc-cccc-4ccc-accc-cccccccccccc")
+            self.assertIsNone(service._verified_comp_evidence(source, conflict))
             mb.assert_called_once()
         # The file's checked identities and front hash must outlive the first
         # service, even though the directory still lacks the top-level artist ID.
-        source = music / rows[0]["path"]
         saved = source.read_bytes()
         reopened = type(service)(service.runtime)
         reopened.catalog.navidrome_directory = service.catalog.navidrome_directory
@@ -1657,6 +1660,94 @@ class Postgres(unittest.TestCase):
             self.assertEqual(source.read_bytes(), saved)
             self.assertTrue(reopened.comp_local_matches("", targets)[0]["verified_comp"])
         self.assertEqual(target.read_bytes(), original)
+
+    def test_direct_comp_edits_keep_verified_identity_and_offer_new_front_offline(self):
+        from webgui.services import core, scan
+        service, payload, targets, source, target = self.direct_comp_pair()
+        original = target.read_bytes()
+        checked = Mock(identity_status="valid", artist_status="valid", recording_status="valid")
+        with patch.object(core, "compilation_credential_options"), \
+             patch.object(core, "compilation_resolve_interactive_identity", return_value=checked):
+            first = service.embed_comp_track(payload)
+        self.assertTrue(first["completed"])
+        previous = first["artwork_sha256"]
+        replacement = BytesIO()
+        Image.new("RGB", (640, 640), (125, 65, 80)).save(replacement, "PNG")
+        with patch.object(core, "compilation_credential_options") as options, \
+             patch.object(core, "compilation_resolve_interactive_identity", side_effect=TimeoutError) as remote, \
+             patch.object(core.Http, "get", side_effect=AssertionError("Unexpected remote request")) as http:
+            for changes in (dict(image=service.catalog.image(replacement.getvalue())),
+                            dict(adjustments={"Exposure": -35, "Vivid Color": -90})):
+                edit = dict(payload, **changes)
+                prepared = service.prepare_comp_thumbnail(edit)
+                result = service.embed_comp_track(dict(edit, prepared_id=prepared["prepared_id"],
+                                                       prepared_sha256=prepared["sha256"]))
+                self.assertTrue(result["completed"])
+                self.assertNotIn("musicbrainz_retry", result)
+                body = ID3(source).getall("APIC")[0].data
+                digest = hashlib.sha256(body).hexdigest()
+                self.assertNotEqual(digest, previous)
+                self.assertEqual(digest, prepared["sha256"])
+                with service.catalog.connect() as db:
+                    saved = db.execute("SELECT * FROM compilation_track_artwork WHERE track_path=?",
+                                       (str(source),)).fetchone()
+                self.assertEqual((saved["recording_mbid"], saved["artist_mbid"], saved["artwork_sha256"],
+                                  saved["outcome"]), (RECORDING, ARTIST, digest, "embedded-replaced"))
+                previous = digest
+                payload["image"] = service.catalog.image(body)
+            reopened = type(service)(service.runtime)
+            reopened.catalog.navidrome_directory = service.catalog.navidrome_directory
+            offer, = reopened.comp_local_matches("", targets)
+            self.assertTrue(offer["verified_comp"])
+            self.assertEqual(offer["keys"], ["Compilations1"])
+
+            def choose(results, **context):
+                self.assertTrue(context["local_first"])
+                item, = context["existing_rows"]
+                self.assertEqual(item["comp_match"], "navidrome")
+                self.assertEqual(Path(item["cover_path"]).read_bytes(), body)
+                return "exit-album", None, {}
+
+            with patch.object(scan, "_manual_choose_release", side_effect=choose) as prompt:
+                reopened.run_comp(dict(album_id=targets[0]["album_id"], track_keys=offer["keys"]), Mock())
+            prompt.assert_called_once()
+            options.assert_not_called()
+            remote.assert_not_called()
+            http.assert_not_called()
+        self.assertEqual(target.read_bytes(), original)
+
+    def test_direct_comp_edit_requires_same_verified_front_recording_and_complete_credit(self):
+        from webgui.services import core
+        service, payload, targets, source, _ = self.direct_comp_pair()
+        checked = Mock(identity_status="valid", artist_status="valid", recording_status="valid")
+        with patch.object(core, "compilation_credential_options"), \
+             patch.object(core, "compilation_resolve_interactive_identity", return_value=checked):
+            first = service.embed_comp_track(payload)
+        original = ID3(source).getall("APIC")[0].data
+        indexed, = service.indexed_tracks(payload["album_id"], [payload["track_key"]])
+        other = "cccccccc-cccc-4ccc-accc-cccccccccccc"
+        with patch.object(core, "compilation_credential_options"), \
+             patch.object(core, "compilation_resolve_interactive_identity", side_effect=TimeoutError) as remote:
+            for changes in (dict(musicbrainz_artistid=other), dict(musicbrainz_recordingid=other)):
+                self.assertIsNone(service._verified_comp_evidence(source, dict(indexed, **changes), original=original))
+            remote.assert_not_called()
+            for changes in (dict(artist=ARTIST + "; " + other), dict(recording=other), dict(digest="0" * 64),
+                            dict(outcome="embedded-unresolved"), dict(kind="navidrome-existing-artwork"),
+                            dict(kind="operator-accepted-existing-artwork")):
+                with self.subTest(changes=changes):
+                    with service.catalog.connect() as db:
+                        db.execute("UPDATE compilation_track_artwork SET artist_mbid=?, recording_mbid=?, "
+                                   "artwork_sha256=?, outcome=?, source_kind=? WHERE track_path=?",
+                                   (changes.get("artist", ARTIST), changes.get("recording", RECORDING),
+                                    changes.get("digest", first["artwork_sha256"]),
+                                    changes.get("outcome", "embedded-replaced"),
+                                    changes.get("kind", "webgui-selected-artwork"), str(source)))
+                    remote.reset_mock()
+                    self.assertIsNone(service._verified_comp_evidence(source, indexed, original=original))
+                    remote.assert_called_once()
+            self.assertFalse(service.comp_local_matches("", targets))
+            self.assertFalse(service.embed_comp_track(payload)["completed"])
+            self.assertFalse(service.comp_local_matches("", targets))
 
     def test_comp_reuses_verified_cover_across_compilations(self):
         from webgui.services import core, scan, compilation

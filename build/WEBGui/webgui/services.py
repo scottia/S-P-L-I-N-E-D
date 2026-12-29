@@ -3258,7 +3258,21 @@ class Services:
         with closing(self.catalog.connect()) as db:
             return directory.corroborates(db, track, embedded_track_artwork_bytes)
 
-    def _verified_comp_evidence(self, path, record):
+    def _verified_comp_edit(self, path, original, recording, artists):
+        """Only carry independent credits across an edit of the same verified front."""
+        if not original:
+            return False
+        with closing(self.runtime.database.connect()) as db:
+            saved = db.execute(
+                "SELECT artist_mbid FROM compilation_track_artwork "
+                "WHERE track_path=? AND artwork_sha256=? AND lower(recording_mbid)=? "
+                "AND outcome IN ('embedded-existing','embedded-replaced') "
+                "AND source_kind NOT IN ('operator-accepted-existing-artwork','navidrome-existing-artwork')",
+                (str(path), hashlib.sha256(original).hexdigest(), recording),
+            ).fetchone()
+        return saved is not None and compilation._mbids(saved["artist_mbid"]) == artists
+
+    def _verified_comp_evidence(self, path, record, *, original=None):
         """Keep the IDs we actually checked, without rewriting the Navidrome import."""
         try:
             track = core.read_track(Path(path))
@@ -3285,7 +3299,8 @@ class Services:
                 credits = json.loads(source["participants"])["roles"]["artist"]
                 if any(compilation._mbids(c.get("mbzArtistId")) - artists for c in credits):
                     return None
-            if not self._navidrome_comp_match(track):
+            if not (self._verified_comp_edit(path, original, recording, artists)
+                    or self._navidrome_comp_match(track)):
                 options = core.compilation_credential_options(self.runtime.config_file, self.runtime.cfg)
                 resolution = core.compilation_resolve_interactive_identity(
                     core.Http(), self.runtime.config_file, self.runtime.cfg, track, options,
@@ -3805,7 +3820,7 @@ class Services:
         )
         refreshed = refreshed_rows[0] if refreshed_rows else record
         with provider_requests.musicbrainz_lookup() as lookup:
-            evidence = refreshed if matched else self._verified_comp_evidence(path, refreshed)
+            evidence = refreshed if matched else self._verified_comp_evidence(path, refreshed, original=original)
         completed = self._record_comp_track_artwork(
             row,
             evidence or refreshed,
