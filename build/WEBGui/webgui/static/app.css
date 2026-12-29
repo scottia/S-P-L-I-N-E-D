@@ -365,8 +365,10 @@ html[data-theme=light] .classification-neutral{background:#5f6670}
 .preset-rows{display:grid;gap:5px}.preset-row{display:grid;grid-template-columns:104px minmax(180px,30%) minmax(0,1fr);gap:10px;align-items:center}
 .preset-choice{display:flex;align-items:center;gap:6px;cursor:pointer}.preset-choice input{accent-color:var(--green)}.preset-row>small{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.preset-row>input{width:100%;min-width:0;padding:5px;border:1px solid var(--line);border-radius:4px;background:var(--card);color:var(--text)}
 .enhancement-preset-actions{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0}.enhancement-preset-actions .operation-button{margin:0}
-.enhancement-compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));height:150px;margin:8px 0;border:1px solid var(--line);border-radius:5px;overflow:hidden;background:#020913}
+.enhancement-compare{position:sticky;top:0;z-index:2;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));height:clamp(115px,22dvh,245px);margin:8px 0;border:1px solid var(--line);border-radius:5px;overflow:hidden;background:#020913}
 .enhancement-preview{position:relative;min-height:0;color:#fff;font-weight:900;font-size:11px;background:#071323}.enhancement-preview img{width:100%;height:100%;object-fit:contain}.enhancement-preview span{position:absolute;top:8px;left:8px}.enhancement-preview.current{border-right:2px solid var(--cyan)}
+.enhancement-default-sliders>h4{grid-column:1/-1;margin:10px 0 0}
+.enhancement-default-slider{scroll-margin-top:26dvh}
 .enhancement-default-sliders{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
 .enhancement-default-slider{display:grid;grid-template-rows:22px auto;gap:4px;padding:7px;border:1px solid var(--line);border-radius:4px;background:var(--card)}.enhancement-default-slider>div{display:flex;align-items:center;gap:5px;color:var(--muted);font-size:11px}.enhancement-default-slider label{margin-right:auto}.enhancement-default-slider b{color:var(--cyan)}
 .enhancement-default-slider input[type=range]{width:100%;accent-color:var(--cyan)}.enhancement-default-slider input[type=color]{width:26px;height:19px;padding:0;border:1px solid var(--line);border-radius:3px;background:var(--card);cursor:pointer}

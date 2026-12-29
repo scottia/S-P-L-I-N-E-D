@@ -2308,6 +2308,55 @@ class Postgres(unittest.TestCase):
                 self.assertGreater(thumb.getpixel((300, 300))[0], 110)
             before = track.read_bytes()
 
+    def test_combined_preset_settings_render_and_saved_comp_pixels(self):
+        from webgui import imaging
+        service, _, keys, first, *_ = self.preferred_album_library()
+        client = self.preferred_client
+        config = client.get("/api/settings").json()["config"]
+        output = config["output"]
+        output.update(upscale_below_ideal=True, upscale_sharpen_percent=9, upscale_softness_percent=0,
+                      upscale_contrast_percent=13, upscale_tint_percent=16, upscale_tint_color="#7228BA")
+        values, tint = imaging.enhancement_output_values(output)
+        filters = {"Clarity": 31, "Warm/Cool Color": -12, "Vivid Color": 42}
+        preset = dict(name="Portrait Contrast 04", saved=True, active=True, filters=filters,
+                      values=values, tint_color=tint)
+        slots = [dict(name="Default", saved=True, values=values, tint_color=tint), preset] + [
+            dict(name="Custom " + key, saved=False, values=[0]*11) for key in "BCD"]
+        config.setdefault("webgui_ui", {}).setdefault("enhancement", {})["adjustment_presets"] = slots
+        response = client.post("/api/settings", json={"config": config})
+        self.assertEqual(response.status_code, 200, response.text[:180])
+        saved = client.get("/api/settings").json()["config"]["webgui_ui"]["enhancement"]
+        self.assertEqual(saved["adjustment_presets"][1], preset)
+        preview = client.post("/api/settings/enhancement-preview", json=dict(output, filters=filters))
+        self.assertEqual(preview.status_code, 200, preview.text[:160])
+        self.assertTrue(preview.json()["image"].startswith("data:image/png;base64,"))
+        service = client.app.state.context.require()
+        service.runtime.cfg["mode"] = "write"
+        service.runtime.cfg["output"]["embedded_thumbnail_size"] = 720
+        with Image.open(Path(imaging.__file__).parent / "static/assets/enhancement-band.jpg") as sample:
+            source = sample.convert("RGBA").resize((432, 432))
+        data = imaging.encode(source)
+        fx = dict(zip(imaging.DETAIL_FIELDS, values), **filters, _profile=True, _tint=tint)
+        expected = imaging.apply_enhancement_defaults(source, output, filters)
+        self.assertNotEqual(expected.tobytes(), imaging.apply_enhancement_defaults(source, output).tobytes())
+        self.assertEqual(expected.tobytes(), imaging.adjusted(data, fx).tobytes())
+        track = dict(album_id="nd:house:1:Compilations", track_key=keys[0],
+                     image=service.catalog.image(data), upscale=True)
+        for kind in ("cover", "artist", "banner", "comp"):
+            with self.subTest(kind=kind):
+                default = service.preview(dict(track, kind=kind), publish=False)["_body"]
+                explicit = service.preview(dict(track, kind=kind, adjustments=fx), publish=False)["_body"]
+                self.assertEqual(hashlib.sha256(default).digest(), hashlib.sha256(explicit).digest())
+        track.update(adjustments=fx)
+        prepared = client.post("/api/comp/thumbnail-preview", json=track).json()
+        result = client.post("/api/comp/embed", json=dict(track, prepared_id=prepared["prepared_id"],
+                                                           prepared_sha256=prepared["sha256"]))
+        self.assertEqual(result.status_code, 200, result.text[:180])
+        body = ID3(first).getall("APIC")[0].data
+        self.assertEqual(hashlib.sha256(body).hexdigest(), prepared["sha256"])
+        with Image.open(BytesIO(body)) as saved_image:
+            self.assertEqual(saved_image.size, (720, 720))
+
     def test_comp_existing_cover_reedit_embeds_last_filtered_and_detailed_pixels(self):
         service, _, keys, first, _, _, _, _ = self.preferred_album_library()
         client = self.preferred_client

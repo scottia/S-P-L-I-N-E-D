@@ -1013,6 +1013,25 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   &[data-split=true][data-phone=false]:is([data-subject=artist],[data-task=album]) #liveArtwork:has(#fitControls:not([hidden])) #review .selected-frame-shell {
     max-width:min(100%,32dvh);
   }
+  & #taskEditor :is(#liveArtwork,#taskChoices) { overflow-anchor:none; }
+  &[data-split=true][data-phone=false] #taskEditor #liveArtwork:has(#artFit #fitControls:not([hidden])) {
+    & #fitSplitter {
+      display:grid; position:relative; inset:auto; width:100%; height:18px; cursor:row-resize;
+      &::after { width:48px; height:5px; }
+    }
+    & #review {
+      flex:none; position:static; height:clamp(160px,var(--fit-size,46%),100% - 130px);
+      min-height:0; overflow:auto; scrollbar-width:thin;
+    }
+    & #review #coverSpace { display:grid; place-items:center; flex:1 0 84px; min-height:84px; container-type:size; }
+    & #review #coverSpace .selected-frame-shell {
+      --limit:100cqh; width:min(100cqw,calc(100cqh * var(--fit-ratio,1)));
+      max-width:100%; max-height:100cqh;
+    }
+    & #artFit { flex:1 0 120px; min-height:0; overflow:auto; scrollbar-width:thin; }
+    & #toggleFit { position:sticky; top:0; background:var(--studio); z-index:1; }
+  }
+  &:is([data-subject=package],[data-subject=banner]) #coverSpace { --fit-ratio:var(--banner-ratio,2.333); }
   & #fileSizes strong { color:var(--ink); font-weight:500; margin-right:5px; }
   & #individualFiles { margin-top:16px; border-top:1px solid var(--hair); padding-top:12px; }
   & #fileLinks { display:flex; gap:15px; margin:8px 0; }
@@ -1164,6 +1183,15 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & .effect-name { font-size:12px; line-height:1.13; text-align:center; overflow-wrap:anywhere; }
   & .effect-rail [aria-pressed=true] .effect-thumb { outline:2px solid var(--accent); outline-offset:3px; }
   & .effect-rail [aria-pressed=true] .effect-name { color:var(--accent); }
+  & .art-presets { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0; }
+  & #taskEditor #effectPanel .art-presets button {
+    max-width:100%; overflow-wrap:anywhere; white-space:normal; color:var(--ink); margin:0;
+    padding:6px 12px; min-height:38px; font-size:14px; border-radius:18px;
+    border:1px solid var(--hair); background:var(--soft);
+    &[aria-pressed=true] { color:var(--accent); border-color:currentColor; }
+    &:hover { border-color:var(--accent); }
+  }
+  & #effectPanel .editor-tint { width:34px; height:28px; margin-top:22px; }
   & #effectPanel .effect-line { display:flex; align-items:start; gap:17px; position:relative; margin:16px 0 5px; }
   & .effect-line .art-range { flex:1; display:grid; grid-template-columns:1fr auto; }
   & .effect-line output { margin-right:64px; }
@@ -1175,7 +1203,6 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & :is(#taskChoices,#fitControls) .art-range input { flex:1; padding:0; margin:0; min-width:0; width:100%; appearance:none; border:0; background:linear-gradient(to right,var(--accent) var(--fill),#353943 var(--fill)) center/100% 4px no-repeat; height:38px; }
   & .art-range input::-webkit-slider-thumb { appearance:none; width:20px; height:20px; background:#fbfbff; border-radius:50%; box-shadow:0 1px 4px #0007; }
   & #taskChoices #effectPanel > button { margin-right:18px; }
-  & #taskChoices #effectPanel .preset-settings { color:var(--sub); font-size:12px; }
   & .file-preview { display:block; width:100%; max-height:62dvh; object-fit:contain; }
   &[data-split=true] {
     & #taskEditor {
@@ -1370,6 +1397,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   /* Keep navigation, review and write actions in separate grid cells. */
   & :is(#taskOverview,#artistList) { overflow-anchor:none; }
   & #albumReviewList { display:none; }
+  & #taskBody { --album-list-size:clamp(220px,var(--albums-width,clamp(245px,24%,360px)),100% - 560px); }
   & #albumEvidence { color:var(--green); font-size:13px; font-weight:600; }
   & #previewLine #saveState[data-status="Ready to save"] { color:var(--green); }
   & #taskEditor #taskCommit #saveAlbum {
@@ -1378,11 +1406,11 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   }
   @container (min-width:960px) {
     & #albumReviewList:not([hidden]) {
-      display:flex; flex-direction:column; width:clamp(245px,24%,360px); position:absolute; inset:0 auto 0 0;
+      display:flex; flex-direction:column; width:var(--album-list-size); position:absolute; inset:0 auto 0 0;
       border-right:1px solid var(--hair); background:var(--studio); color:var(--ink);
     }
     & #albumReviewList:not([hidden]) ~ #taskEditor {
-      margin-inline-start:clamp(245px,24%,360px);
+      margin-inline-start:var(--album-list-size);
     }
     &[data-split=true] #albumReviewList:not([hidden]) ~ #taskEditor {
       grid-template-columns:minmax(0,1fr) min(var(--tablet-review),55%);
@@ -1412,7 +1440,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #taskReport {
     display:grid; height:100%; min-width:0; min-height:0; overflow:hidden;
     grid-template:"head head" auto "feedback feedback" auto "list work" minmax(0,1fr) "list footer" auto
-      / clamp(234px,26%,340px) minmax(0,1fr);
+      / clamp(220px,var(--tracks-width,clamp(234px,26%,340px)),max(220px,100% - 560px)) minmax(0,1fr);
   }
   & #reportHeading {
     grid-area:head; display:flex; align-items:center; flex-wrap:wrap; padding:12px var(--pad);
@@ -1454,7 +1482,17 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     grid-area:feedback; font-size:13px; color:var(--danger); padding:7px var(--pad); max-height:12dvh;
     background:color-mix(in srgb,var(--danger) 10%,var(--studio)); overflow:auto; overflow-wrap:anywhere;
   }
+  & .edit-divider {
+    display:none; cursor:col-resize; touch-action:none; position:absolute; inset:0 -10px 0 auto;
+    width:20px; z-index:4; place-items:center;
+    &::after { content:""; background:var(--sub); width:5px; height:48px; border-radius:6px; }
+    &:is(:hover,:focus-visible,.dragging)::after { background:var(--accent); }
+  }
+  @container (min-width:891px) {
+    & #tracksSplitter, & #albumsSplitter { display:grid; }
+  }
   & #trackList {
+    position:relative;
     grid-area:list; display:flex; flex-direction:column; min-height:0; min-width:0;
     background:var(--studio); padding:12px 8px 0; border-right:1px solid var(--hair);
   }
