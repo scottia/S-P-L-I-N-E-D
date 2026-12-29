@@ -161,7 +161,7 @@ const workspaceTheme = (() => {
     setColor("--line", active ? custom.frame : "");
     if (quick.value !== mode) quick.value = mode;
     backdrop.style.setProperty("--backdrop-brightness", String((100 - custom.dimming) / 100));
-    artworkBackground(active && custom.background === "artwork");
+    artworkBackground(active && custom.background === "artwork" && custom.dimming < 100);
   }
   function save() {
     if (inputFrame) cancelAnimationFrame(inputFrame);

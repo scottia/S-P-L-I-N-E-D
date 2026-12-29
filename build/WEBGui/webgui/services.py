@@ -4098,7 +4098,7 @@ class Services:
         if (not files or len(files) != row["track_count"]
                 or any(file.parent != folder or file.is_symlink() or not file.is_file()
                        for file in files)):
-            raise ValueError("The Album track inventory changed. Review the Album and apply IDs again.")
+            raise ValueError("The Album track inventory changed. Review the Album and stage it again.")
         scope = [row["album_key"], row["path"], row["album_name"], release_id,
                  sorted(file.name for file in files)]
         return hashlib.sha256(json.dumps(scope).encode()).hexdigest()
@@ -4129,7 +4129,11 @@ class Services:
                       "applied_inventory": self._manual_album_inventory(row, files, album_mbid)}
         else:
             album_mbid = self.catalog.album_release_id(row, files)
-        if not album_mbid:
+        if not album_mbid and payload.get("owner_selected") is True:
+            # Explicit EMBED Batch can target a local album without claiming
+            # a MusicBrainz identity. Bind it to the files selected at staging.
+            manual = {"owner_inventory": self._manual_album_inventory(row, files, "")}
+        elif not album_mbid:
             raise ValueError(
                 "Album Track Embedding requires a valid MusicBrainz Release ID in the indexed Album"
             )
@@ -4240,6 +4244,36 @@ class Services:
                 "Album job and use track-scoped COMP work"
             )
         files = self.album_files(row)
+        if "owner_inventory" in payload:
+            if (payload.get("album_mbid") != "" or "applied_release" in payload
+                    or "applied_inventory" in payload or payload.get("artist") != row["artist_name"]
+                    or payload.get("tracks") != len(files)
+                    or payload["owner_inventory"] != self._manual_album_inventory(row, files, "")):
+                raise ValueError("The selected Album inventory changed. Review the Album and stage it again.")
+        else:
+            self._validate_staged_release(payload, row, files)
+        if payload.get("album_path") != row["path"]:
+            raise ValueError(
+                "The staged Album location changed; restore it or stage the relocated Album again"
+            )
+        if not files:
+            raise ValueError("The staged Album no longer has supported tracks")
+        _, source = self._staged_artwork_bytes(payload, "prepared_file", "sha256")
+        side = int(payload.get("embedded_side") or 0)
+        if not 300 <= side <= 4000:
+            raise ValueError("The staged embedded-thumbnail preference is invalid")
+        if payload.get("prepared_kind") == "thumbnail-v1":
+            try:
+                with Image.open(BytesIO(source)) as opened:
+                    if opened.size != (side, side):
+                        raise ValueError(
+                            "Staged artwork does not match its preferred embedded size"
+                        )
+            except OSError as error:
+                raise ValueError("Staged artwork is unreadable") from error
+        return row, files, source
+
+    def _validate_staged_release(self, payload, row, files):
         if "applied_release" in payload or "applied_inventory" in payload:
             current_mbid = core.valid_mbid(str(payload.get("applied_release", "")))
             if (not current_mbid or payload.get("name") != row["album_name"]
@@ -4262,26 +4296,6 @@ class Services:
             raise ValueError(
                 "The staged Album identity changed; remove it and stage the current Album"
             )
-        if payload.get("album_path") != row["path"]:
-            raise ValueError(
-                "The staged Album location changed; restore it or stage the relocated Album again"
-            )
-        if not files:
-            raise ValueError("The staged Album no longer has supported tracks")
-        _, source = self._staged_artwork_bytes(payload, "prepared_file", "sha256")
-        side = int(payload.get("embedded_side") or 0)
-        if not 300 <= side <= 4000:
-            raise ValueError("The staged embedded-thumbnail preference is invalid")
-        if payload.get("prepared_kind") == "thumbnail-v1":
-            try:
-                with Image.open(BytesIO(source)) as opened:
-                    if opened.size != (side, side):
-                        raise ValueError(
-                            "Staged artwork does not match its preferred embedded size"
-                        )
-            except OSError as error:
-                raise ValueError("Staged artwork is unreadable") from error
-        return row, files, source
 
     def staged_album_status(self, payload):
         projected = dict(payload)

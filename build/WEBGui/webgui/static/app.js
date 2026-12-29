@@ -4908,13 +4908,29 @@ function renderPanes() {
   }
 }
 function selectedImage() {
-  const frame = $("selectedFrame"); clear(frame);
+  const frame = $("selectedFrame");
+  // A status update or another render of the same edit should leave
+  // the decoded image mounted, including Safari's still-image URL.
+  let squareVisible = false;
+  function showSquare(src, alt) {
+    const current = frame.firstElementChild;
+    squareVisible = true;
+    if (current?.className === "selected-image" && current.getAttribute("src") === imageSource(src)) {
+      current.alt = alt;
+      return;
+    }
+    const img = criticalImage(src, "selected-image", alt);
+    frame.replaceChildren(img);
+    return img;
+  }
   let candidate = null, url = null, type = "Current artwork", source = "Local", quality = "Current";
   let packageParts = null;
   let upscale = artistArtworkSelection() ? null : state.upscalePreview;
   const preparedComp = activeCompPrepared();
   const decision = activeArtworkDecision();
   const queuedComp = decision?.jobKind === "comp";
+  const square = queuedComp || state.editorMode === "album" || state.editorMode === "fallback" || state.compReportVisible;
+  if (!square) clear(frame);
   function releaseArtwork(option) {
     return {
       image: musicBrainzArtworkSource(option), source: "MusicBrainz / Cover Art Archive", name: option.title || "MusicBrainz release",
@@ -4932,7 +4948,7 @@ function selectedImage() {
     type = "Embedded Thumb";
     source = state.pendingCompWrite ? "Verified COMP write pending refresh" : "Prepared COMP thumbnail";
     quality = state.pendingCompWrite ? "Embedding…" : "Thumb Ready";
-    if (url) frame.append(criticalImage(url, "selected-image", "Prepared COMP thumbnail"));
+    if (url) showSquare(imageSource(url, true), "Prepared COMP thumbnail");
   } else if (musicBrainzPreviewOption(decision) && !decision.selected?.uploaded) {
     const option = musicBrainzPreviewOption(decision);
     candidate = releaseArtwork(option);
@@ -4942,19 +4958,21 @@ function selectedImage() {
     type = "MusicBrainz Release Cover"; source = "MusicBrainz / Cover Art Archive";
     quality = upscale ? "Upscale Preview" : "Release Preview";
     if (url) {
-      const preview = criticalImage(url, "selected-image", candidateCaption(candidate).description);
-      if (!upscale) preview.addEventListener("load", () => {
+      const preview = showSquare(imageSource(url, queuedComp), candidateCaption(candidate).description);
+      if (!upscale) preview?.addEventListener("load", () => {
         if (!preview.naturalWidth || !preview.naturalHeight) return;
         const measured = `${preview.naturalWidth} × ${preview.naturalHeight}`;
         if (option.resolution === measured || musicBrainzPreviewOption() !== option) return;
         option.resolution = measured;
         renderReview();
       }, {once: true});
-      preview.addEventListener("error", () => preview.remove(), {once: true});
-      frame.append(preview);
-    } else frame.append(node("p", "empty-copy", option.artwork_preview_loading
-      ? "Loading MusicBrainz release artwork…"
-      : option.artwork_preview_error || "MusicBrainz artwork unavailable for this release"));
+      preview?.addEventListener("error", () => preview.remove(), {once: true});
+    } else {
+      frame.replaceChildren(node("p", "empty-copy", option.artwork_preview_loading
+        ? "Loading MusicBrainz release artwork…"
+        : option.artwork_preview_error || "MusicBrainz artwork unavailable for this release"));
+      squareVisible = true;
+    }
   } else if (musicBrainzExistingCandidate(decision)) {
     candidate = musicBrainzExistingCandidate(decision);
     if (upscale?.sourceImage && upscale.sourceImage !== candidate.image) upscale = null;
@@ -4962,32 +4980,30 @@ function selectedImage() {
       || upscale?.image || candidate.image;
     type = candidate.source === "Embedded matching track" ? "Existing Embedded Cover" : "Existing Album Cover";
     source = candidate.source; quality = upscale ? "Upscale Preview" : "SELECT EXISTING";
-    if (url) frame.append(criticalImage(decision.jobKind === "comp" ? imageSource(url, true) : url,
-      "selected-image", candidateCaption(candidate).description));
+    if (url) showSquare(imageSource(url, queuedComp), candidateCaption(candidate).description);
   } else if (decision?.selected || (typeof uploadedCompArtwork === "function" && uploadedCompArtwork())) {
     candidate = decision?.selected || uploadedCompArtwork();
     const compCandidate = !decision || decision.jobKind === "comp";
     url = state.renderedPreview[compCandidate ? "comp" : "album"]?.image || state.upscalePreview?.image || candidate.image;
     type = compCandidate ? "COMP Track Candidate" : "Queued Cover Candidate"; source = state.upscalePreview ? "Upscale preview" : candidate.source || "Queued review"; quality = state.upscalePreview ? "Upscale Preview" : "Preview";
-    if (url) frame.append(criticalImage(compCandidate ? imageSource(url, true) : url,
-      "selected-image", candidateCaption(candidate).description));
+    if (url) showSquare(imageSource(url, compCandidate), candidateCaption(candidate).description);
   } else if (state.editorMode === "album" && !state.reviewCleared) {
     candidate = state.selectedCover; url = state.renderedPreview.album?.image || state.upscalePreview?.image || candidate?.image || state.album?.cover;
     type = candidate ? "Front Cover" : "Current Cover"; source = state.upscalePreview ? "Upscale preview" : candidate?.source || (url ? "Local" : "—");
     quality = state.upscalePreview ? "Upscale Preview" : candidate ? "Preview" : "Current";
-    if (url) frame.append(criticalImage(url, "selected-image", state.album?.name + " cover"));
+    if (url) showSquare(url, state.album?.name + " cover");
   } else if (state.editorMode === "fallback") {
     url = state.renderedPreview.comp?.image || state.upscalePreview?.image
       || (state.fallbackPreviewMode ? state.fallbackTrack?.image : "");
     type = state.fallbackTrack ? "COMP Track" : "Current Cover";
     source = state.upscalePreview ? "Upscale preview" : state.fallbackPreviewMode && state.fallbackTrack ? "Embedded track" : "Choose MusicBrainz artwork";
     quality = state.upscalePreview ? "Upscale Preview" : state.fallbackPreviewMode ? "Current" : "Review";
-    if (url) frame.append(criticalImage(imageSource(url, true), "selected-image", state.fallbackTrack?.file + " embedded artwork"));
+    if (url) showSquare(imageSource(url, true), state.fallbackTrack?.file + " embedded artwork");
   } else if (!queuedComp && state.editorMode === "artist" && state.compReportVisible && state.compPreviewMode && state.compTrack) {
     url = state.renderedPreview.comp?.image || state.upscalePreview?.image || state.compTrack.image;
     type = "COMP Track"; source = state.upscalePreview ? "Upscale preview" : "Embedded track";
     quality = state.upscalePreview ? "Upscale Preview" : "Existing";
-    if (url) frame.append(criticalImage(imageSource(url, true), "selected-image", state.compTrack.file + " embedded artwork"));
+    if (url) showSquare(imageSource(url, true), state.compTrack.file + " embedded artwork");
   } else if (queuedComp) {
     type = "COMP Track"; source = "Loading selected track"; quality = "Loading";
   } else if ((state.workspace === "enhance" && state.radioCurrent) || (!state.radioCurrent && state.radioArtist && state.radioBanner)) {
@@ -5012,6 +5028,7 @@ function selectedImage() {
     if (url && bannerOnly) frame.append(criticalImage(url, "selected-image", type));
     else if (url) { const mask = node("span", "portrait-viewport"); mask.append(criticalImage(url, "selected-image portrait", type)); frame.append(mask); }
   }
+  if (square && !squareVisible) clear(frame);
   // The current Track is evidence, never a submitted choice.
   if (!frame.childElementCount && typeof displayProfiles !== "undefined" && displayProfiles.adaptive()
       && (state.editorMode === "fallback" || state.compReportVisible)) {

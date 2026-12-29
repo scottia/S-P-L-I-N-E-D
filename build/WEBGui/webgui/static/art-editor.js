@@ -305,7 +305,12 @@ const artEditor = (() => {
       const tile = toolButton("", () => {
         focus = focused[group] = label;
         refresh();
-        line.scrollIntoView({block:"nearest", inline:"nearest"});
+        if (active()) line.scrollIntoView({block:"nearest", inline:"nearest"});
+        else {
+          const pane = $("taskChoices");
+          const bounds = pane.getBoundingClientRect(), control = line.getBoundingClientRect();
+          pane.scrollTop += Math.min(0, control.top - bounds.top) || Math.max(0, control.bottom - bounds.bottom);
+        }
       });
       tile.dataset.effect = label;
       tile.setAttribute("aria-label", label);
@@ -443,8 +448,8 @@ const artEditor = (() => {
       frame.dataset.fit = key;
       state.renderedPreview[kind] = null;
       if (kind === "comp" && !activeCompPrepared()) invalidateCompThumbnail();
-      if (source && !activeCompPrepared() && !state.upscalePreview)
-        restoreArtistPreviewSource("#selectedFrame .selected-image", source);
+      if (source && !activeCompPrepared() && (!state.upscalePreview || edited))
+        restoreArtistPreviewSource("#selectedFrame .selected-image", imageSource(source, kind === "comp"));
     }
   }
   function fitment(host, kind) {
@@ -681,7 +686,7 @@ const artEditor = (() => {
     $("effectPanel").hidden = tool === "images";
     $("adjustArt").textContent = tool === "images" ? "Adjust" : "Done";
     const selected = art ? roles.map(source) : [editableArtworkSource()];
-    const coverImage = cover && (state.renderedPreview.album?.image || state.upscalePreview?.image || cover);
+    const coverImage = tool === "images" && cover && (state.renderedPreview.album?.image || state.upscalePreview?.image || cover);
     const picked = album && (activeArtworkDecision()?.selected || state.selectedCover);
     const signature = JSON.stringify([key, tool, part, component, selected, coverImage, picked?.source,
       state.themedPackaging, activeArtworkDecision()?.nonce]);

@@ -578,19 +578,8 @@ function compTargetScope() {
   return {artist_id: "", album_id: String(state.album?.id || ""), track_key: String(state.fallbackTrack?.key || "")};
 }
 function compCandidateSource() {
-  const decision = activeArtworkDecision();
-  const uploaded = decision?.selected?.uploaded ? decision.selected : uploadedCompArtwork();
-  if (uploaded?.image) return uploaded.image;
-  const musicBrainz = musicBrainzPreviewOption(decision);
-  const existing = musicBrainzExistingPreview(decision);
-  return decision?.jobKind === "comp" && musicBrainzArtworkSource(musicBrainz)
-    ? musicBrainzArtworkSource(musicBrainz)
-    : decision?.jobKind === "comp" && existing?.image
-      ? existing.image
-    : decision?.jobKind === "comp" && decision.selected
-      ? decision.selected.image
-    : state.editorMode === "fallback" ? (state.fallbackPreviewMode ? state.fallbackTrack?.image : "")
-    : state.compPreviewMode ? state.compTrack?.image : "";
+  // Hover is display-only. Prepare and embed the same explicit selection.
+  return compContextActive() ? editableArtworkSource() : "";
 }
 function compThumbnailOwner() {
   const decision = activeArtworkDecision();
@@ -707,6 +696,14 @@ async function writeReviewedCover(decision) {
 }
 async function writeArtwork() {
   if (!artistArtworkSelection() && state.pendingCompWrite?.jobId) return;
+  if (compContextActive() && artEditor.squareEdited("comp") && !activeCompPrepared()) {
+    // An edit may still be waiting for its debounced preview. Bind this
+    // write to the final fitted, adjusted thumbnail for this exact track.
+    cancelArtworkPreviewRender();
+    const prepared = await prepareCompThumbnail({announce:false});
+    if (!prepared || prepared !== activeCompPrepared())
+      throw new Error("COMP artwork changed. Review the current Track before embedding.");
+  }
   const decision = activeArtworkDecision();
   if (decision) {
     // An alternate release's candidates have no numeric index in the waiting
@@ -950,7 +947,7 @@ renderReview = function () {
   $("embedBatchButton").classList.remove("action-cyan");
   $("embedBatchButton").disabled = compContext || state.writePending
     || !writable || state.editorMode !== "album"
-    || !(albumEmbeddingEligible(state.album) || appliedAlbumChoice()) || !editableArtworkSource();
+    || !(Number(state.album?.tracks) > 0) || !editableArtworkSource();
   $("embedBatchButton").classList.toggle("staged", staged);
   $("embedBatchButton").title = compContext ? "Album EMBED Batch is unavailable for track-scoped COMP artwork"
     : staged ? "Already staged; press again to confirm the existing queue entry" : "Write the cover and stage track embedding";
@@ -2031,6 +2028,7 @@ async function stageAlbum() {
       && job.progress?.prompt?.nonce === scanReview.nonce);
   setStatus("Staging cover and Album embedding…", "busy");
   const payload = coverPayload();
+  payload.owner_selected = true;
   const choice = appliedAlbumChoice();
   if (payload.fit) await artEditor.fitCover(payload);
   if (choice) {
@@ -5518,11 +5516,18 @@ applyPreviewEffects=function () {
     return;
   }
   artistPreviewSignature = "";
-  quickPreview();
   const payload = squarePreviewPayload();
   if (!payload || !state.server?.authenticated ||
       !document.querySelector("#selectedFrame .selected-image,#albumPane img")) {
     cancelArtworkPreviewRender();
+    const target = activeFxTarget();
+    if (!payload && (target === "comp" || target === "album") && state.renderedPreview[target]
+        && editableArtworkSource() && !artEditor.squareEdited(target)) {
+      state.renderedPreview[target] = null;
+      showSquarePreview({image:editableArtworkSource()});
+      return;
+    }
+    quickPreview();
     return;
   }
   const key = squareRenderKey(payload);
@@ -5533,6 +5538,10 @@ applyPreviewEffects=function () {
     showSquarePreview(ready);
     return;
   }
+  // CSS feedback applies only to original pixels. Applying it to the last
+  // server render would double the filter and displacement until it settles.
+  const displayed = $("selectedFrame").querySelector(".selected-image")?.getAttribute("src");
+  if (displayed === imageSource(payload.image, target === "comp")) quickPreview();
   // Rebuilding the editor must neither re-arm the timer nor duplicate an
   // in-flight conversion. A new owner or edit invalidates the old response.
   if (pendingSquareKey === key) return;
@@ -5549,6 +5558,8 @@ applyPreviewEffects=function () {
       if (!current()) return;
       const result = await postPreview("/api/preview/render", payload, controller.signal);
       if (!current()) return;
+      await criticalImage(imageSource(result.image, target === "comp")).decode();
+      if (!current()) return;
       state.renderedPreview[target] = {...result, renderKey: key};
       showSquarePreview(result);
     } catch (error) {
@@ -5563,8 +5574,9 @@ applyPreviewEffects=function () {
 };
 
 function showSquarePreview(result) {
+  const url = imageSource(result.image, compContextActive());
   for (const image of document.querySelectorAll("#selectedFrame .selected-image,#albumPane img")) {
-    if (image.getAttribute("src") !== result.image) image.src = result.image;
+    if (image.getAttribute("src") !== url) image.src = url;
     image.style.filter = "none";
     image.style.transform = "none";
   }
@@ -5583,18 +5595,18 @@ function squarePreviewPayload() {
   const upscale = !!state.upscalePreview;
   const comp = source => source && componentPayload("comp", source, {upscale});
   if (decision?.jobKind === "comp") {
-    const edited = decision.kind === "musicbrainz-results" && $("artFit") &&
-      editableArtworkSource() && compCandidateSource() === editableArtworkSource() && artEditor.squareEdited("comp");
-    if (edited) return comp(editableArtworkSource());
+    const source = editableArtworkSource();
+    if (decision.kind === "musicbrainz-results" && $("artFit") && source && artEditor.squareEdited("comp"))
+      return comp(source);
     // The selected MusicBrainz release or existing cover owns its preview.
     if (musicBrainzPreviewOption(decision) || musicBrainzExistingCandidate(decision)) return null;
     if (decision.selected) return comp(decision.selected.image);
   }
   if (!decision?.jobKind && (state.editorMode === "fallback" && state.fallbackPreviewMode ||
-      state.editorMode === "artist" && state.compReportVisible && state.compPreviewMode)) {
+      state.editorMode === "artist" && state.compReportVisible && state.compPreviewMode || uploadedCompArtwork())) {
     // The read endpoint already returned the embedded original. Only render edits.
     if (!artEditor.squareEdited("comp")) return null;
-    return comp(state.editorMode === "fallback" ? state.fallbackTrack?.image : state.compTrack?.image);
+    return comp(editableArtworkSource());
   }
   if (state.editorMode === "album") {
     const source = editableArtworkSource();

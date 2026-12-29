@@ -437,13 +437,20 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     background:color-mix(in srgb,currentColor 13%,var(--studio));
   }
   & .workspace #workspaceControls #displayStop { color:#ff8585; }
-  & .workspace #workspaceControls #albumMusicBrainzRetry { color:var(--accent); }
-  & .musicbrainz-identity .mb-retry { align-self:flex-start; margin-top:6px; }
+  & .workspace #workspaceControls #albumMusicBrainzRetry,
+  & .workspace #musicbrainzReview .musicbrainz-identity .mb-retry {
+    color:#ff8585; font-size:17px; font-weight:700; text-align:left;
+    justify-content:flex-start; justify-self:start; width:fit-content; max-width:100%;
+    min-height:44px; padding:6px 14px; border:1px solid currentColor;
+    background:color-mix(in srgb,currentColor 10%,var(--studio));
+  }
+  & .musicbrainz-identity .mb-retry { margin-top:6px; }
   & .workspace #workspaceControls #searchStatus {
     color:#ffad58;
     @media (prefers-reduced-motion:no-preference) { animation:searching-art 1.4s ease-in-out infinite; }
   }
-  &[data-theme=light] .workspace #workspaceControls #displayStop { color:#ae2334; }
+  &[data-theme=light] .workspace #workspaceControls :is(#displayStop,#albumMusicBrainzRetry),
+  &[data-theme=light] .workspace #musicbrainzReview .musicbrainz-identity .mb-retry { color:#ae2334; }
   &[data-theme=light] .workspace #workspaceControls #searchStatus { color:#984400; }
   & .workspace #searchButton.stop-in-nav,
   & .workspace:has(#displayStop:not([hidden])) :is(.fallback-launch,.musicbrainz-review-actions .stop-process) { display:none !important; }

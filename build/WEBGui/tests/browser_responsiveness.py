@@ -15,6 +15,9 @@ def serve(route):
     name = route.request.url.split("?")[0].split("/")[-1] or "index.html"
     if name in FILES:
         return route.fulfill(path=STATIC / name)
+    if name == "fresh":
+        return route.fulfill(content_type="image/svg+xml",
+                             body='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>')
     return route.fulfill(json={"authenticated": False})
 
 
@@ -76,7 +79,90 @@ def check_comp_album_colors(browser):
     page.close()
 
 
+def check_edited_artwork(browser):
+    page = browser.new_page(viewport={"width": 1600, "height": 1168}, has_touch=True)
+    page.route("**/*", serve)
+    page.add_init_script("""localStorage.setItem("splined.browser-preview.theme","custom");
+        localStorage.setItem("splined.browser-preview.custom-theme.v1",
+          JSON.stringify({background:"artwork", dimming:100, layout:"expanded"}))""")
+    page.goto("http://localhost/")
+    page.wait_for_function("() => typeof applyPreviewEffects === 'function' && !!state.server")
+    page.evaluate("""() => {
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write",animate_webp_preview:true,
+        comp_report_policy:{classification:{track_rows:{green:{},blue:{},purple:{}}}}};
+      state.editorMode=state.libraryMode="fallback";
+      state.album={id:"chart",name:"Chart",tracks:1};
+      const image=document.createElement("canvas").toDataURL();
+      state.fallbackTrack={key:"blue",file:"Blue.mp3",title:"Blue",status:"green",image};
+      state.fallbackTracks=[state.fallbackTrack];
+      state.fallbackReportExpanded=true;
+      state.queuedDecision={jobId:204,nonce:"prompt",jobKind:"comp",kind:"musicbrainz-results",
+        payload:{album_id:"chart",track_keys:["blue"]},context:{album_id:"chart",track_key:"blue",
+          musicbrainz_retry:{message:"MusicBrainz returned HTTP 503"}},options:[],selectedExisting:0,
+        existingArtwork:[{image,kind:"embedded-track",title:"Chart"}]};
+      renderCompWorkspace(); renderMusicBrainzWorkspace(); renderReview(); displayProfiles.sync();
+      window.preparations=[];
+      postPreview=async (url,body)=>{
+        if(url.includes("thumbnail-preview")) preparations.push(structuredClone(body));
+        return {image,width:768,height:768,prepared_id:"edit-"+preparations.length,sha256:"digest"};
+      };
+      submitQueuedDecision=async value=>{window.written=JSON.parse(value)};
+    }""")
+    retry = page.locator(".musicbrainz-identity .mb-retry")
+    assert retry.inner_text() == "MusicBrainz Retry"
+    style = retry.evaluate("""e=>{const s=getComputedStyle(e);
+      return [s.color,parseFloat(s.fontSize),s.justifySelf,s.textAlign]}""")
+    assert style[0] == "rgb(255, 133, 133)" and style[1] >= 17 and style[2:] == ["start", "left"], style
+    assert page.evaluate("""async () => {
+      await prepareCompThumbnail({announce:false});
+      const img=$("selectedFrame").firstElementChild;
+      renderReview();
+      return img===$("selectedFrame").firstElementChild && !$("themeBackdrop");
+    }""")
+    # Edit after a previous preparation, then embed before the debounce expires.
+    page.evaluate("""async () => {
+      $("adjustArt").click();
+      for(const [key,value] of [["Clarity",27],["Exposure",-14]]) {
+        const tile=document.querySelector('#effectPanel [data-effect="'+key+'"]');
+        tile.click();
+        const range=tile.closest("section").querySelector("input[type=range]");
+        range.value=value;
+        range.dispatchEvent(new Event("input"));
+      }
+      await writeArtworkOnce();
+    }""")
+    edited = {"Clarity": 27, "Exposure": -14}
+    assert page.evaluate("preparations.map(p=>p.adjustments)") == [{}, edited]
+    assert page.evaluate("written.action") == "webgui-embed-existing"
+    assert page.evaluate("written.artwork.prepared_id") == "edit-2"
+    assert page.evaluate("written.artwork.adjustments") == edited
+    assert page.evaluate("""async () => {
+      state.queuedDecision=state.pendingCompWrite=state.fallbackTrack=null;
+      clearCompDerivedPreview();
+      state.editorMode="album"; state.libraryMode="artists";
+      state.album={id:"solo",name:"Local",tracks:1,album_mbid:""};
+      state.selectedCover={image:"/api/image/upload",uploaded:true};
+      renderReview();
+      if($("embedBatchButton").disabled || albumEmbeddingEligible(state.album)) return false;
+      let staged;
+      window.fetch=async (url,options)=>{
+        if(url==="/api/jobs" && options?.method==="POST"){
+          staged=JSON.parse(options.body);
+          return Response.json({already_queued:true});
+        }
+        return Response.json([]);
+      };
+      await stageAlbumOnce();
+      return staged.kind==="embed-album" && staged.payload.owner_selected === true &&
+        staged.payload.image==="/api/image/upload" && !$("themeBackdrop");
+    }""")
+    page.close()
+
+
 def exercise(browser):
+    check_edited_artwork(browser)
     check_comp_album_colors(browser)
     page = browser.new_page(viewport={"width": 1280, "height": 960})
     errors = []

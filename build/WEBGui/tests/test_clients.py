@@ -2168,6 +2168,82 @@ class Postgres(unittest.TestCase):
         self.preferred_client = client
         return service, store, keys, first, duplicate, another, unrelated, cover
 
+    def test_owner_batch_without_release_uses_selected_album_and_configured_size(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        track = music / "Record/track.mp3"
+        tags = ID3(track)
+        tags.delall("TXXX")
+        tags.delall("UFID")
+        tags.save()
+        store = setup(root/"v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        rows = navidrome_api(self, store)
+        rows[0].update(mbzRecordingID="", albumArtistId="A")
+        app = create_app(store, token=TOKEN, start_worker=False)
+        client = self.enterContext(TestClient(app))
+        enroll(client)
+        app.state.context.navidrome_imports.refresh(manual=True)
+        service = app.state.context.require()
+        service.runtime.cfg["mode"] = "write"
+        output = service.runtime.cfg["output"]
+        output.update(embedded_thumbnail_size=768, upscale_below_ideal=False)
+        request = dict(album_id="nd:house:1:Record", adjustments={"Clarity":25, "Brightness":40})
+        before = track.read_bytes()
+        for size in (512, 1260):
+            pixels = BytesIO()
+            Image.new("RGB", (size, size), (100, 60, 20)).save(pixels, "PNG")
+            request["image"] = service.catalog.image(pixels.getvalue())
+            with self.assertRaisesRegex(ValueError, "Release ID"):
+                service.stage_album(request)
+            with self.assertRaisesRegex(ValueError, "Apply IDs"):
+                service.stage_album(dict(request, owner_selected=True, album_choice={}))
+            staged = service.stage_album(dict(request, owner_selected=True))
+            self.assertEqual(staged["album_mbid"], "")
+            self.assertEqual(track.read_bytes(), before)
+            renamed = track.rename(track.with_name("different.mp3"))
+            with self.assertRaisesRegex(ValueError, "inventory changed"):
+                service.validate_staged_album(staged)
+            renamed.rename(track)
+            self.assertTrue(service.embed_album(staged)["verified"])
+            saved = ID3(track)
+            front, = saved.getall("APIC")
+            self.assertEqual(set(saved.keys()), {"TIT2", "TPE1", front.HashKey})
+            self.assertEqual((str(saved["TIT2"]), str(saved["TPE1"])), ("Song", "Artist"))
+            self.assertEqual(hashlib.sha256(front.data).hexdigest(), staged["sha256"])
+            with Image.open(BytesIO(front.data)) as thumb:
+                self.assertEqual(thumb.size, (768, 768))
+                self.assertGreater(thumb.getpixel((300, 300))[0], 110)
+            before = track.read_bytes()
+
+    def test_comp_existing_cover_reedit_embeds_last_filtered_and_detailed_pixels(self):
+        service, _, keys, first, _, _, _, _ = self.preferred_album_library()
+        client = self.preferred_client
+        service.runtime.cfg["output"].update(embedded_thumbnail_size=720, upscale_below_ideal=True)
+        pixels = BytesIO()
+        Image.new("RGB", (640, 640), (110, 50, 45)).save(pixels, "PNG")
+        track = dict(album_id="nd:house:1:Compilations", track_key=keys[0],
+                     image=service.catalog.image(pixels.getvalue()))
+        def post(endpoint, **payload):
+            response = client.post("/api/comp/"+endpoint, json=payload)
+            self.assertEqual(response.status_code, 200, response.text[:200])
+            return response.json()
+        old = post("thumbnail-preview", **track)
+        for exposure in (40, -50, 25):
+            changes = dict(track, upscale=True, adjustments={"Vivid Color":-85, "Exposure":exposure})
+            prepared = post("thumbnail-preview", **changes)
+            self.assertNotEqual(prepared["sha256"], old["sha256"])
+            post("embed", **changes, prepared_id=prepared["prepared_id"], prepared_sha256=prepared["sha256"])
+            body = ID3(first).getall("APIC")[0].data
+            self.assertEqual(hashlib.sha256(body).hexdigest(), prepared["sha256"])
+            with Image.open(BytesIO(body)) as result:
+                self.assertEqual(result.size, (720, 720))
+                red, green, _ = result.getpixel((320, 320))
+                self.assertLess(red - green, 30)
+            old = prepared
+            track["image"] = service.catalog.image(body)
+
     def test_caa_mpo_cover_writes_and_comp_thumbnail(self):
         import requests
         from webgui.services import core
