@@ -5,6 +5,7 @@ from webgui import source_root
 
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
 from io import BytesIO
@@ -24,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 import splined as core
 from interaction.status import use_adapter
 from splined_artist_separator import parse as parse_artist_separator, warning as separator_warning
-from webgui.catalog import ASSETS, ArtistProjectionPending
+from webgui.catalog import ASSETS, AlbumThumbnailMissing, ArtistProjectionPending, comp_preview_jpeg
 from webgui.workspace_database import Database, deployment_database_url
 from webgui.runtime import Runtime
 from webgui.settings_archive import export_archive, reset_archive, restore_archive
@@ -35,7 +36,7 @@ from webgui.auth import AdminAuth
 from webgui.browser_sessions import BrowserSessionStore, SESSION_MAX_AGE_SECONDS
 from webgui.audit import sanitize, sanitize_text, utc_now
 from webgui.storage import configured_storage, installation_storage
-from webgui import imaging
+from webgui import imaging, provider_requests
 from webgui import index_coordinator as indexer
 from webgui.media_state_policy import (
     database_media_state_policy,
@@ -332,10 +333,7 @@ def create_app(storage=None, *, token=None, start_worker=True):
 
     @contextmanager
     def observe_album_search(request, payload):
-        search_id = str(payload.get("search_id") or "")[:100]
-        if not search_id:
-            yield
-            return
+        search_id = str(payload.get("search_id") or uuid4().hex)[:100]
         activity = AlbumSearchActivity()
         key = (request.state.session["csrf"], search_id)
         with album_searches_lock:
@@ -343,8 +341,16 @@ def create_app(storage=None, *, token=None, start_worker=True):
                 raise ValueError("This Album search is already running")
             album_searches[key] = activity
         try:
-            with use_adapter(activity):
-                yield
+            with use_adapter(activity), provider_requests.musicbrainz_lookup(payload.get("musicbrainz_retry")) as lookup:
+                try:
+                    yield lookup
+                    if activity.cancelled():
+                        raise core.InteractionCancelled()
+                except (core.MusicBrainzUnavailable, ValueError):
+                    request.state.musicbrainz_retry = lookup.retry_info()
+                    raise
+        except core.InteractionCancelled:
+            raise HTTPException(status_code=409, detail="Search stopped") from None
         finally:
             with album_searches_lock:
                 album_searches.pop(key)
@@ -656,9 +662,10 @@ def create_app(storage=None, *, token=None, start_worker=True):
                 )
             except Exception:
                 pass
-        return JSONResponse(
-            {"error": message or "Operation failed"}, status_code=status
-        )
+        body = {"error": message or "Operation failed"}
+        if retry := getattr(request.state, "musicbrainz_retry", None):
+            body["musicbrainz_retry"] = retry
+        return JSONResponse(body, status_code=status)
 
     @app.get("/api/health")
     async def health():
@@ -1168,10 +1175,20 @@ def create_app(storage=None, *, token=None, start_worker=True):
 
     @app.get("/api/album/thumbnail")
     def album_thumbnail(id: str):
-        return FileResponse(
-            context.require().catalog.album_thumbnail(id),
-            headers={"Cache-Control": "private, max-age=300"},
-        )
+        catalog = context.require().catalog
+        try:
+            cover = catalog.album_thumbnail(id)
+        except AlbumThumbnailMissing as missing:
+            # A stale card or a COMP album with no static cover is an
+            # expected miss. Keep the browser's placeholder and allow a
+            # subsequent refresh to fetch a newly indexed or saved cover.
+            core.debug_log(
+                f"album.thumbnail.missing album={sanitize_text(id, limit=150)!r} "
+                f"reason={missing.args[0]!r}"
+            )
+            return JSONResponse({"error": missing.args[0]}, status_code=404,
+                                headers={"Cache-Control": "no-store"})
+        return FileResponse(cover, headers={"Cache-Control": "private, max-age=300"})
 
     @app.get("/api/library/changes")
     def library_changes():
@@ -1324,9 +1341,12 @@ def create_app(storage=None, *, token=None, start_worker=True):
         return context.require().catalog.artist_comp_albums(id)
 
     @app.get("/api/album")
-    def album(id: str):
+    def album(id: str, part: Literal["full", "preview", "embedded"] = "full"):
         services = context.require()
-        return services.catalog.album(id)
+        started = time.perf_counter()
+        result = services.catalog.album(id, part=part)
+        core.debug_log(f"album.open part={part} elapsed_ms={round((time.perf_counter() - started) * 1000)}")
+        return result
 
     @app.get("/api/album/rating")
     def read_album_rating(id: str):
@@ -1390,9 +1410,23 @@ def create_app(storage=None, *, token=None, start_worker=True):
             raise ValueError("Choose verified embedded artwork from the COMP report")
         return artist_id, tracks
 
+    @app.post("/api/comp/local-matches")
+    def comp_local_matches(payload: dict):
+        artist_id = payload.get("artist_id", "")
+        tracks = payload.get("tracks")
+        if (not isinstance(artist_id, str) or not isinstance(tracks, list) or not tracks
+                or any(not isinstance(t, dict) or any(not isinstance(t.get(k), str) or not t[k]
+                       for k in ("album_id", "track_key")) for t in tracks)
+                or (not artist_id and len({t["album_id"] for t in tracks}) != 1)):
+            raise ValueError("Choose indexed tracks from one COMP report")
+        return context.require().comp_local_matches(artist_id, tracks)
+
     @app.post("/api/fallback/save-existing-artwork")
     def save_existing_comp_artwork(payload: dict):
-        return context.require().save_existing_comp_artwork(*comp_artwork_selection(payload))
+        return context.require().save_existing_comp_artwork(
+            *comp_artwork_selection(payload), retry=payload.get("musicbrainz_retry") is True,
+            accept_existing=payload.get("accept_existing") is True,
+        )
 
     @app.post("/api/fallback/reset-cover-matches")
     def reset_cover_matches(payload: dict):
@@ -1425,9 +1459,19 @@ def create_app(storage=None, *, token=None, start_worker=True):
             headers={"Cache-Control": "private, max-age=300"},
         )
 
+    # Limit simultaneous full-size decodes as a large COMP review scrolls.
+    comp_preview_slots = threading.BoundedSemaphore(2)
+
     @app.get("/api/image/{image_id}")
-    def image(image_id: str, still: bool = False):
+    def image(image_id: str, still: bool = False, comp_preview: Literal["thumb", "large"] | None = None):
         source = context.require().catalog.image_source("/api/image/" + image_id)
+        if comp_preview:
+            with comp_preview_slots:
+                data = comp_preview_jpeg(source, 160 if comp_preview == "thumb" else 1200)
+            if not data:
+                # Never fall through to the animated original on a decode error.
+                raise HTTPException(status_code=404, detail="COMP preview unavailable")
+            return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
         if still:
             try:
                 with Image.open(source if isinstance(source, Path) else BytesIO(source)) as opened:
@@ -1487,8 +1531,12 @@ def create_app(storage=None, *, token=None, start_worker=True):
     def search_album(request: Request, payload: dict):
         services = context.require()
         album_id = str(payload.get("id", ""))
-        with observe_album_search(request, payload):
-            result = services.search_album(album_id, payload.get("release_id"))
+        release_id = payload.get("release_id")
+        with observe_album_search(request, payload) as lookup:
+            result = services.search_album(
+                album_id, release_id, interactive_lookup=None if release_id else lookup,
+                session=request.state.session["csrf"], retry=lookup.retry,
+            )
         services.audit(
             "artwork-provider-outcome",
             "Album search",
@@ -1498,6 +1546,17 @@ def create_app(storage=None, *, token=None, start_worker=True):
             request_status="completed-with-warnings" if result.get("warnings") else "completed",
         )
         return result
+
+    @app.post("/api/search/album/cancel")
+    async def cancel_album_search(request: Request, payload: dict):
+        search_id = str(payload.get("search_id") or "")
+        if not search_id or len(search_id) > 100:
+            raise ValueError("Choose an active search")
+        with album_searches_lock:
+            activity = album_searches.get((request.state.session["csrf"], search_id))
+            if activity:
+                activity.stop_event.set()
+            return {"cancelled": activity is not None}
 
     @app.get("/api/search/album/progress")
     def album_search_progress(request: Request, search_id: str = Query(max_length=100)):
@@ -1517,8 +1576,7 @@ def create_app(storage=None, *, token=None, start_worker=True):
         with observe_album_search(request, payload):
             result = services.musicbrainz(
                 album_id, value.get("artist"), value.get("title"),
-                **({"advanced": advanced, "session": request.state.session["csrf"]}
-                   if advanced is not None else {}),
+                advanced=advanced, session=request.state.session["csrf"],
             )
         services.audit(
             "musicbrainz-outcome",
@@ -1531,8 +1589,9 @@ def create_app(storage=None, *, token=None, start_worker=True):
         return result
 
     @app.post("/api/musicbrainz/artwork-preview")
-    def musicbrainz_artwork_preview(payload: dict):
-        return context.require().musicbrainz_artwork_preview(payload)
+    def musicbrainz_artwork_preview(request: Request, payload: dict):
+        with observe_album_search(request, payload):
+            return context.require().musicbrainz_artwork_preview(payload)
 
     @app.post("/api/preview/render")
     def preview(payload: dict):
@@ -1609,7 +1668,20 @@ def create_app(storage=None, *, token=None, start_worker=True):
     @app.get("/api/jobs")
     def jobs():
         context.require()
-        return context.jobs.list() if context.jobs else []
+        # PostgreSQL job payloads are JSONB and JobQueue.list normalizes both
+        # timestamps. Encode this snapshot once in the sync worker. Returning
+        # a list sends every nested history entry through jsonable_encoder on
+        # the event loop, the stack in both fatal crash reports.
+        queue = context.jobs
+        stage = "snapshot"
+        try:
+            snapshot = queue.list() if queue else []
+            stage = "encode"
+            return JSONResponse(snapshot)
+        except Exception as exc:
+            # No job payload, decision or path belongs in a polling error.
+            core.runtime_log("error", f"webgui.jobs.failed stage={stage} error={type(exc).__name__}")
+            raise
 
     @app.get("/api/jobs/control-state")
     def job_control_state():
@@ -1698,6 +1770,7 @@ def create_app(storage=None, *, token=None, start_worker=True):
                 "artist_id": artist_id,
                 "album_id": group.get("album_id"),
                 "track_keys": group.get("track_keys"),
+                **({"local_matches": group["local_matches"]} if "local_matches" in group else {}),
             })
             job["_audit"] = audit_context
             jobs.append(job)

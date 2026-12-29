@@ -15,6 +15,7 @@ import re
 from PIL import Image, ImageOps
 import requests
 import splined as core
+from webgui import provider_requests
 
 
 MUSICBRAINZ_API = "https://musicbrainz.org/ws/2"
@@ -32,16 +33,27 @@ def _plain_text(value: object) -> str:
 
 
 def _musicbrainz_artist_match(
-    artist: str, artist_mbid: str, http: requests.Session
+    artist: str, artist_mbid: str, http: requests.Session, settings, musicbrainz_headers=None
 ) -> tuple[str, str]:
     try:
         return artist, str(UUID(artist_mbid.strip()))
     except (ValueError, AttributeError):
         pass
-    response = http.get(
-        f"{MUSICBRAINZ_API}/artist",
+    # Biography enrichment can use the name alone when MusicBrainz is disabled.
+    if settings is None:
+        return artist, ""
+    try:
+        policy = settings()
+        if policy is None or not policy.retry_max:
+            return artist, ""
+        # This session is reused for Last.fm. Attach OAuth only to the MB request.
+        headers = musicbrainz_headers() if musicbrainz_headers else {}
+    except core.SplinedError as exc:
+        core.debug_log(f"artist.profile MusicBrainz unavailable: {exc}")
+        return artist, ""
+    response = core.musicbrainz_request(
+        http, f"{MUSICBRAINZ_API}/artist", headers=headers, options=policy,
         params={"query": f'artist:"{artist}"', "fmt": "json", "limit": "10"},
-        timeout=15,
     )
     response.raise_for_status()
     payload = response.json()
@@ -78,6 +90,8 @@ def discover_artist_profile(
     credential_dir: Path,
     *,
     http: requests.Session | None = None,
+    musicbrainz_settings=None,
+    musicbrainz_headers=None,
 ) -> dict[str, str] | None:
     """Resolve MusicBrainz identity, then obtain biography text from Last.fm."""
     path = credential_dir / "lastfm.json"
@@ -89,7 +103,9 @@ def discover_artist_profile(
         return None
     session = http or requests.Session()
     session.headers.update({"User-Agent": core.USER_AGENT})
-    matched_name, matched_id = _musicbrainz_artist_match(artist.strip(), artist_mbid, session)
+    matched_name, matched_id = _musicbrainz_artist_match(
+        artist.strip(), artist_mbid, session, musicbrainz_settings, musicbrainz_headers
+    )
     parameters = {
         "method": "artist.getinfo",
         "api_key": api_key,
@@ -240,15 +256,7 @@ def _fanart_references(artist_mbid: str, credential_dir: Path, http: requests.Se
 
 
 def _deezer_references(artist: str, http: requests.Session) -> list[tuple[str, str]]:
-    response = http.get(
-        "https://api.deezer.com/search/artist",
-        params={"q": artist, "limit": 15}, timeout=15,
-    )
-    response.raise_for_status()
-    payload = response.json()
-    values = payload.get("data", []) if isinstance(payload, dict) else []
-    if not isinstance(values, list):
-        return []
+    values = provider_requests.deezer_search(http, "artist", artist, 15)
     references: list[tuple[str, str]] = []
     seen_ids: set[int] = set()
     for item in values:
@@ -459,6 +467,9 @@ def discover_artist_images(
             continue
         try:
             references.extend(search())
+        except (provider_requests.ProviderRejected, provider_requests.ProviderDeferred) as error:
+            core.debug_log(f"artist.provider source={source_key} reason={error}")
+            warnings.append(str(error))
         except (OSError, ValueError, requests.RequestException) as error:
             warnings.append(f"{source}: request failed ({type(error).__name__})")
     downloads: list[tuple[str, str]] = []

@@ -30,15 +30,16 @@ from pathlib import Path
 from typing import Any, Callable
 
 import requests
+from webgui import provider_requests
 from mutagen import File as MutagenFile
 from mutagen.flac import FLAC
 from mutagen.id3 import ID3
 from mutagen.mp4 import MP4
-from PIL import Image
+from PIL import Image, ImageOps
 
 from interaction.status import active as ui_active
 from interaction.status import cancelled as ui_cancelled
-from interaction.status import emit as emit_ui, scan_preview
+from interaction.status import emit as emit_ui, provider_worker, scan_preview, search_stop_event
 from interaction.status import read_input
 from interaction.picker_index import (
     should_ignore as picker_should_ignore,
@@ -100,6 +101,14 @@ _NAVIDROME_NEXT_SESSION = 1
 
 class SplinedError(RuntimeError):
     pass
+
+
+class MusicBrainzUnavailable(SplinedError):
+    """A temporary provider failure leaves the affected album pending."""
+
+
+class MusicBrainzRefreshUnavailable(MusicBrainzUnavailable):
+    """One temporary sign-in failure affects every remote album in this batch."""
 
 
 class InteractionCancelled(RuntimeError):
@@ -1925,23 +1934,52 @@ def debug_log(message: str) -> None:
 
 
 
+# Reuse public-service connections across lookups, never session cookies,
+# credentials or request headers. The provider policy still controls each send.
+_artwork_transport = requests.adapters.HTTPAdapter(pool_connections=16)
+
+
+class _SearchSession(requests.Session):
+    def __init__(self, stop_event):
+        super().__init__()
+        self.stop_event = stop_event
+        self.headers.update({"User-Agent": USER_AGENT})
+
+    def get_adapter(self, url):
+        # Include the archive hosts that serve the actual bytes after a redirect.
+        parsed = urlsplit(url)
+        host = parsed.hostname or ""
+        if parsed.scheme == "https" and (host in {"musicbrainz.org", "coverartarchive.org", "archive.org"}
+                                         or host.endswith(".archive.org")):
+            return _artwork_transport
+        return super().get_adapter(url)
+
+    def send(self, request, **kwargs):
+        # Includes follow-up calls and each redirect inside requests.
+        if self.stop_event is None:
+            _check_request_cancelled()
+        elif self.stop_event.is_set():
+            raise InteractionCancelled()
+        return super().send(request, **kwargs)
+
+
 class Http:
     def __init__(self):
-        self.s = requests.Session()
-        self.s.headers.update({"User-Agent": USER_AGENT})
+        self.stop_event = search_stop_event()
+        self.s = _SearchSession(self.stop_event)
         self._owner_thread = threading.get_ident()
         self._thread_local = threading.local()
-        self.last_mb_request: float | None = None
 
     def get(self, url: str, **kwargs: Any) -> requests.Response:
+        if self.stop_event is not None and self.stop_event.is_set():
+            raise InteractionCancelled()
         kwargs.setdefault("timeout", REQUEST_TIMEOUT)
         if threading.get_ident() == self._owner_thread:
             session = self.s
         else:
             session = getattr(self._thread_local, "session", None)
             if session is None:
-                session = requests.Session()
-                session.headers.update({"User-Agent": USER_AGENT})
+                session = _SearchSession(self.stop_event)
                 self._thread_local.session = session
         return session.get(url, **kwargs)
 
@@ -2157,60 +2195,17 @@ def _pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
-def musicbrainz_settings(config_file: Path, cfg: dict[str, Any]) -> dict[str, Any]:
-    policy = source_policy(cfg, "musicbrainz")
+def musicbrainz_settings(config_file: Path, cfg: dict[str, Any]) -> provider_requests.MusicBrainzOptions | None:
+    """Use the same JSON options for every MusicBrainz metadata request."""
+    if not source_policy(cfg, "musicbrainz")["enabled"]:
+        return None
     path = credential_file(config_file, cfg, "musicbrainz")
-    credential: dict[str, Any] = {}
-    if path.exists():
-        credential = load_json(path, "MusicBrainz")
-
-    settings: dict[str, Any] = {
-        "enabled": policy["enabled"],
-        "source_override": (
-            policy["source_override"] and not policy["strict_override"]
-        ),
-        "retry_max": 4,
-        "mb_min_delay": 1.05,
-        "mb_recording_timeout": 7.0,
-        "oauth": bool(
-            credential.get("oauth_enabled", False)
-            or str(credential.get("access_token") or "").strip()
-        ),
-        "client_id": str(credential.get("client_id") or "").strip(),
-        "callback_uri": str(
-            credential.get("callback_uri") or "urn:ietf:wg:oauth:2.0:oob"
-        ).strip(),
-        "scope": str(credential.get("oauth_scope") or "profile").strip(),
-        "credential": credential,
-        "credential_path": path,
-    }
-
-    if policy["source_override"] and not policy["strict_override"]:
-        options = credential.get("options", {})
-        if not isinstance(options, dict):
-            raise SplinedError("MusicBrainz credential options must be a JSON object.")
-        retry_max = options.get("retry_max", 4)
-        min_delay = options.get("min_delay", 1.05)
-        recording_timeout = options.get("recording_timeout", 7)
-        if isinstance(retry_max, bool):
-            raise SplinedError("MusicBrainz retry_max must be between 0 and 20.")
-        try:
-            retry_max = int(retry_max)
-            min_delay = float(min_delay)
-            recording_timeout = float(recording_timeout)
-        except (TypeError, ValueError) as exc:
-            raise SplinedError("MusicBrainz runtime options contain invalid numeric values.") from exc
-        if not 0 <= retry_max <= 20:
-            raise SplinedError("MusicBrainz retry_max must be between 0 and 20.")
-        if not min_delay > 0:
-            raise SplinedError("MusicBrainz min_delay must be greater than 0.")
-        if not recording_timeout > 0:
-            raise SplinedError("MusicBrainz recording_timeout must be greater than 0.")
-        settings["retry_max"] = retry_max
-        settings["mb_min_delay"] = min_delay
-        settings["mb_recording_timeout"] = recording_timeout
-
-    return settings
+    if not path.is_file():
+        raise SplinedError("MusicBrainz lookup requires musicbrainz.json with retry_max, min_delay and recording_timeout")
+    try:
+        return provider_requests.MusicBrainzOptions.from_credentials(load_json(path, "MusicBrainz"))
+    except ValueError as exc:
+        raise SplinedError(str(exc)) from exc
 
 
 def _mb_refresh_token(config_file: Path, cfg: dict[str, Any], cred: dict[str, Any]) -> dict[str, Any]:
@@ -2234,7 +2229,14 @@ def _mb_refresh_token(config_file: Path, cfg: dict[str, Any], cred: dict[str, An
         )
 
     try:
-        response = requests.post(
+        options = provider_requests.MusicBrainzOptions.from_credentials(cred)
+    except ValueError as exc:
+        raise SplinedError(str(exc)) from exc
+    started = time.perf_counter()
+    emit_ui("activity", category="authority", state="retry", source="musicbrainz",
+            message="Renewing MusicBrainz sign-in…")
+    try:
+        response = provider_requests.musicbrainz.renew(
             MB_OAUTH_ENDPOINT,
             data={
                 "grant_type": "refresh_token",
@@ -2243,13 +2245,19 @@ def _mb_refresh_token(config_file: Path, cfg: dict[str, Any], cred: dict[str, An
                 "client_secret": client_secret,
             },
             headers={"User-Agent": USER_AGENT},
-            timeout=REQUEST_TIMEOUT,
+            options=options, check_cancelled=_check_request_cancelled,
+            timing=_mb_timing("renewal", options, "refresh"),
         )
+    except provider_requests.ProviderDeferred as exc:
+        debug_log(f"musicbrainz.renewal elapsed_ms={round((time.perf_counter() - started) * 1000)} reason={exc}")
+        error = MusicBrainzRefreshUnavailable if exc.transient else SplinedError
+        raise error(str(exc)) from exc
     except requests.RequestException as exc:
         raise SplinedError(
             "MusicBrainz OAuth refresh request failed. Check network connectivity, "
             "then run Settings > Provider Credentials > Test Connection again."
         ) from exc
+    debug_log(f"musicbrainz.renewal elapsed_ms={round((time.perf_counter() - started) * 1000)} status={response.status_code}")
     if not response.ok:
         raise SplinedError(
             f"MusicBrainz OAuth refresh was rejected with HTTP {response.status_code}. "
@@ -2290,6 +2298,8 @@ def _mb_refresh_token(config_file: Path, cfg: dict[str, Any], cred: dict[str, An
     updated["expires_at_unix"] = now + expires_in
     path = credential_file(config_file, cfg, "musicbrainz")
     save_json_atomic(path, updated)
+    emit_ui("activity", category="authority", state="renewed", source="musicbrainz",
+            message="MusicBrainz sign-in renewed")
     return updated
 
 
@@ -2299,15 +2309,20 @@ def mb_headers(
     *,
     force_refresh: bool = False,
 ) -> tuple[dict[str, str], str]:
-    mb = musicbrainz_settings(config_file, cfg)
-    if not bool(mb.get("enabled", True)):
+    if not source_policy(cfg, "musicbrainz")["enabled"]:
         return {}, "Disabled"
-    if not bool(mb.get("oauth", False)):
-        return {}, "Anonymous"
+    # Read inside the lock so a waiter uses any newly saved token. Keep the
+    # provider request lock free until a renewal is actually required.
+    with provider_requests.musicbrainz.refresh_lock:
+        return _mb_headers_locked(config_file, cfg, force_refresh)
 
+
+def _mb_headers_locked(config_file, cfg, force_refresh):
     path = credential_file(config_file, cfg, "musicbrainz")
-    cred = load_json(path, "MusicBrainz")
+    cred = load_json(path, "MusicBrainz") if path.is_file() else {}
     token = str(cred.get("access_token") or "").strip()
+    if not cred.get("oauth_enabled") and not token:
+        return {}, "Anonymous"
     if force_refresh:
         cred = _mb_refresh_token(config_file, cfg, cred)
         token = str(cred.get("access_token") or "").strip()
@@ -2357,23 +2372,80 @@ def lastfm_signature(params: dict[str, str], secret: str) -> str:
 
 
 
-def report_musicbrainz_retry(operation, attempt, retry_max, reason):
-    debug_log(f"musicbrainz.{operation}.retry attempt={attempt + 1}/{retry_max + 1} reason={reason}")
-    emit_ui(
-        "activity", category="authority", state="retry", source="musicbrainz",
-        message=f"MusicBrainz retry {attempt + 2}/{retry_max + 1}",
+def _check_request_cancelled():
+    if ui_cancelled():
+        raise InteractionCancelled()
+
+
+def _mb_timing(endpoint, options, auth):
+    def record(interval, elapsed, response):
+        # Runtime diagnostics only. Do not create a UI or database event per request.
+        gap = "first" if interval is None else f"{interval * 1000:.2f}"
+        status = response.status_code if response is not None else "transport-error"
+        pause = provider_requests.retry_after(response) if response is not None else 0
+        runtime_log("debug", f"musicbrainz.timing endpoint={endpoint} status={status} "
+                    f"start_gap_ms={gap} elapsed_ms={elapsed * 1000:.2f} min_delay={options.min_delay:g} "
+                    f"recording_timeout={options.recording_timeout:g} retry_max={options.retry_max} "
+                    f"retry_after={pause:g} auth={auth}")
+    return record
+
+
+def musicbrainz_request(http, url, *, params, headers, options):
+    # Log only the entity type. Paths, query strings and OAuth headers are private.
+    entity = url.removeprefix(MB_BASE + "/").split("/", 1)[0]
+    if entity not in {"artist", "recording", "release", "work"}:
+        entity = "userinfo" if url == "https://musicbrainz.org/oauth2/userinfo" else "other"
+
+    def report(attempt, limit, reason, wait, cooldown=0):
+        debug_log(
+            f"musicbrainz.request endpoint={entity} attempt={attempt}/{limit} "
+            f"reason={reason} retry_seconds={wait:g} cooldown_seconds={cooldown:g}"
+        )
+        if attempt < limit and not cooldown:
+            delay = f" in {wait:g}s" if wait else ""
+            emit_ui(
+                "activity", category="authority", state="retry", source="musicbrainz",
+                message=f"MusicBrainz retry {attempt + 1}/{limit}{delay}",
+            )
+
+    return provider_requests.musicbrainz.get(
+        http, url, params=params, headers=headers, options=options,
+        report=report, check_cancelled=_check_request_cancelled,
+        timing=_mb_timing(entity + ("-search" if "query" in params else ""), options,
+                          "bearer" if headers.get("Authorization", "").startswith("Bearer ") else "anonymous"),
     )
+
+
+def _mb_get(http, url, params, headers, settings, operation):
+    try:
+        response = musicbrainz_request(
+            http, url, params=params, headers=headers, options=settings,
+        )
+    except provider_requests.ProviderDeferred as exc:
+        error = MusicBrainzUnavailable if exc.transient else SplinedError
+        raise error(str(exc)) from exc
+    except requests.RequestException as exc:
+        error = MusicBrainzUnavailable if isinstance(exc, (requests.Timeout, requests.ConnectionError)) else SplinedError
+        raise error(f"MusicBrainz {operation} failed: {type(exc).__name__}") from exc
+    if response.status_code == 429 or 500 <= response.status_code <= 599:
+        raise MusicBrainzUnavailable(f"MusicBrainz {operation.replace('_', ' ')} returned HTTP {response.status_code}")
+    if response.status_code == 401:
+        raise SplinedError("MusicBrainz OAuth authentication was rejected.")
+    if response.status_code == 404 and operation == "lookup":
+        raise SplinedError(f"MusicBrainz release not found: {url.rsplit('/', 1)[-1]}")
+    if response.status_code != 200:
+        raise SplinedError(f"MusicBrainz {operation.replace('_', ' ')} returned HTTP {response.status_code}")
+    return response
 
 
 def lookup_release(http: Http, config_file: Path, cfg: dict[str, Any], mbid: str) -> Release:
     lookup_started = time.perf_counter()
-    headers, _ = mb_headers(config_file, cfg)
     mbcfg = musicbrainz_settings(config_file, cfg)
-    if not mbcfg["enabled"]:
+    if mbcfg is None:
         raise SplinedError("MusicBrainz is disabled by [source_policies.musicbrainz].")
-    timeout = float(mbcfg.get("mb_recording_timeout", 7.0))
-    retry_max = int(mbcfg.get("retry_max", 2))
-    min_delay = max(0.0, float(mbcfg.get("mb_min_delay", 1.05)))
+    if not mbcfg.retry_max:
+        raise SplinedError("MusicBrainz attempt budget is zero")
+    headers, _ = mb_headers(config_file, cfg)
     url = f"{MB_BASE}/release/{mbid}"
 
     emit_ui(
@@ -2384,117 +2456,80 @@ def lookup_release(http: Http, config_file: Path, cfg: dict[str, Any], mbid: str
         message=f"MusicBrainz authority lookup started · {mbid}",
     )
 
-    for attempt in range(retry_max + 1):
-        if http.last_mb_request is not None:
-            wait = min_delay - (time.monotonic() - http.last_mb_request)
-            if wait > 0:
-                time.sleep(wait)
+    r = _mb_get(http, url, {"inc": "artist-credits+release-groups+media+url-rels", "fmt": "json"},
+                headers, mbcfg, "lookup")
+    try:
+        d = r.json()
+    except ValueError as exc:
+        raise SplinedError(f"Invalid MusicBrainz JSON for release {mbid}: {exc}") from exc
 
-        attempt_started = time.perf_counter()
-        try:
-            http.last_mb_request = time.monotonic()
-            r = http.get(
-                url,
-                params={"inc": "artist-credits+release-groups+media+url-rels", "fmt": "json"},
-                headers=headers,
-                timeout=timeout,
-            )
-        except requests.RequestException as exc:
-            if attempt < retry_max:
-                report_musicbrainz_retry("lookup", attempt, retry_max, type(exc).__name__)
+    parts: list[str] = []
+    for item in d.get("artist-credit", []):
+        if isinstance(item, str):
+            parts.append(item)
+        elif isinstance(item, dict):
+            parts.append(str(item.get("name") or (item.get("artist") or {}).get("name") or ""))
+            parts.append(str(item.get("joinphrase") or ""))
+
+    media = d.get("media") or []
+    track_count = 0
+    found_count = False
+    if isinstance(media, list):
+        for m in media:
+            if not isinstance(m, dict):
                 continue
-            raise SplinedError(
-                f"Unable to query MusicBrainz release {mbid} after {attempt + 1} attempt(s): {exc}"
-            ) from exc
-
-        if r.status_code == 404:
-            raise SplinedError(f"MusicBrainz release not found: {mbid}")
-        if r.status_code == 401:
-            raise SplinedError("MusicBrainz OAuth authentication was rejected.")
-        if (r.status_code == 429 or 500 <= r.status_code <= 599) and attempt < retry_max:
-            report_musicbrainz_retry("lookup", attempt, retry_max, f"HTTP {r.status_code}")
-            continue
-        if r.status_code != 200:
-            raise SplinedError(
-                f"MusicBrainz release {mbid} returned HTTP {r.status_code} after {attempt + 1} attempt(s)"
-            )
-
-        try:
-            d = r.json()
-        except ValueError as exc:
-            raise SplinedError(f"Invalid MusicBrainz JSON for release {mbid}: {exc}") from exc
-
-        parts: list[str] = []
-        for item in d.get("artist-credit", []):
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, dict):
-                parts.append(str(item.get("name") or (item.get("artist") or {}).get("name") or ""))
-                parts.append(str(item.get("joinphrase") or ""))
-
-        media = d.get("media") or []
-        track_count = 0
-        found_count = False
-        if isinstance(media, list):
-            for m in media:
-                if not isinstance(m, dict):
-                    continue
-                value = m.get("track-count")
-                if value is None:
-                    tracks = m.get("tracks")
-                    if isinstance(tracks, list):
-                        track_count += len(tracks)
-                        found_count = True
-                    continue
-                try:
-                    track_count += int(value)
+            value = m.get("track-count")
+            if value is None:
+                tracks = m.get("tracks")
+                if isinstance(tracks, list):
+                    track_count += len(tracks)
                     found_count = True
-                except (TypeError, ValueError):
-                    continue
-
-        rg = d.get("release-group") or {}
-        external_urls: list[str] = []
-        for relation in d.get("relations", []) or []:
-            if not isinstance(relation, dict):
                 continue
-            url_data = relation.get("url")
-            if not isinstance(url_data, dict):
+            try:
+                track_count += int(value)
+                found_count = True
+            except (TypeError, ValueError):
                 continue
-            resource = str(url_data.get("resource") or "").strip()
-            if resource and resource not in external_urls:
-                external_urls.append(resource)
 
-        release = Release(
-            mbid=mbid,
-            title=str(d.get("title") or "").strip(),
-            artist_credit="".join(parts).strip(),
-            release_group_id=str(rg.get("id") or "").strip() or None,
-            release_group_title=str(rg.get("title") or "").strip() or None,
-            track_count=track_count if found_count else None,
-            external_urls=external_urls,
-            asin=str(d.get("asin") or "").strip().upper() or None,
-        )
-        attempt_elapsed = time.perf_counter() - attempt_started
-        total_elapsed = time.perf_counter() - lookup_started
-        debug_log(
-            "musicbrainz.lookup.done "
-            f"mbid={mbid} attempt={attempt + 1}/{retry_max + 1} "
-            f"attempt_elapsed={attempt_elapsed:.3f}s "
-            f"total_elapsed={total_elapsed:.3f}s"
-        )
-        emit_ui(
-            "activity",
-            category="authority",
-            state="done",
-            source="musicbrainz",
-            message=(
-                f"Authority resolved in {total_elapsed:.2f}s · "
-                f"{release.artist_credit} · {release.title}"
-            ),
-        )
-        return release
+    rg = d.get("release-group") or {}
+    external_urls: list[str] = []
+    for relation in d.get("relations", []) or []:
+        if not isinstance(relation, dict):
+            continue
+        url_data = relation.get("url")
+        if not isinstance(url_data, dict):
+            continue
+        resource = str(url_data.get("resource") or "").strip()
+        if resource and resource not in external_urls:
+            external_urls.append(resource)
 
-    raise SplinedError(f"MusicBrainz release lookup failed: {mbid}")
+    release = Release(
+        mbid=mbid,
+        title=str(d.get("title") or "").strip(),
+        artist_credit="".join(parts).strip(),
+        release_group_id=str(rg.get("id") or "").strip() or None,
+        release_group_title=str(rg.get("title") or "").strip() or None,
+        track_count=track_count if found_count else None,
+        external_urls=external_urls,
+        asin=str(d.get("asin") or "").strip().upper() or None,
+    )
+    total_elapsed = time.perf_counter() - lookup_started
+    debug_log(
+        "musicbrainz.lookup.done "
+        f"mbid={mbid} "
+        f"total_elapsed={total_elapsed:.3f}s"
+    )
+    emit_ui(
+        "activity",
+        category="authority",
+        state="done",
+        source="musicbrainz",
+        message=(
+            f"Authority resolved in {total_elapsed:.2f}s · "
+            f"{release.artist_credit} · {release.title}"
+        ),
+    )
+    return release
 
 
 def norm_provider(v: str) -> str: return "".join(c.lower() for c in v if c.isalnum())
@@ -2509,9 +2544,7 @@ def discover_deezer(http: Http, rel: Release) -> list[Ref]:
     refs: list[Ref] = []; seen: set[str] = set()
     for album in titles:
         for q in (f'artist:"{rel.artist_credit}" album:"{album}"', f"{rel.artist_credit} {album}", album):
-            r = http.get("https://api.deezer.com/search/album", params={"q": q, "limit": 25})
-            if r.status_code != 200: raise SplinedError(f"Deezer returned HTTP {r.status_code}")
-            for item in r.json().get("data", []):
+            for item in provider_requests.deezer_search(http, "album", q, 25):
                 iid = str(item.get("id") or "")
                 if not iid or iid in seen: continue
                 if not same_text(str((item.get("artist") or {}).get("name") or ""), rel.artist_credit): continue
@@ -2592,68 +2625,32 @@ def _mb_release_group_apple_ids(
     if not rel.release_group_id:
         return []
 
-    headers, _ = mb_headers(config_file, cfg)
     mbcfg = musicbrainz_settings(config_file, cfg)
-    if not mbcfg["enabled"]:
+    if mbcfg is None or not mbcfg.retry_max:
         return []
-    timeout = float(mbcfg.get("mb_recording_timeout", 7.0))
-    retry_max = int(mbcfg.get("retry_max", 2))
-    min_delay = max(0.0, float(mbcfg.get("mb_min_delay", 1.05)))
+    headers, _ = mb_headers(config_file, cfg)
 
     url = f"{MB_BASE}/release"
-    for attempt in range(retry_max + 1):
-        if http.last_mb_request is not None:
-            wait = min_delay - (time.monotonic() - http.last_mb_request)
-            if wait > 0:
-                time.sleep(wait)
-
-        try:
-            http.last_mb_request = time.monotonic()
-            response = http.get(
-                url,
-                params={
-                    "release-group": rel.release_group_id,
-                    "inc": "url-rels",
-                    "limit": 100,
-                    "fmt": "json",
-                },
-                headers=headers,
-                timeout=timeout,
-            )
-        except requests.RequestException as exc:
-            if attempt < retry_max:
-                continue
-            raise SplinedError(
-                f"MusicBrainz release-group URL lookup failed after {attempt + 1} attempt(s): {exc}"
-            ) from exc
-
-        if response.status_code == 401:
-            raise SplinedError("MusicBrainz OAuth authentication was rejected.")
-        if (response.status_code == 429 or 500 <= response.status_code <= 599) and attempt < retry_max:
+    response = _mb_get(
+        http, url, {"release-group": rel.release_group_id, "inc": "url-rels", "limit": 100, "fmt": "json"},
+        headers, mbcfg, "release_group",
+    )
+    ids: list[str] = []
+    data = response.json()
+    releases = data.get("releases", []) if isinstance(data, dict) else []
+    for sibling in releases if isinstance(releases, list) else []:
+        if not isinstance(sibling, dict):
             continue
-        if response.status_code != 200:
-            raise SplinedError(
-                f"MusicBrainz release-group URL lookup returned HTTP {response.status_code}"
-            )
-
-        ids: list[str] = []
-        data = response.json()
-        releases = data.get("releases", []) if isinstance(data, dict) else []
-        for sibling in releases if isinstance(releases, list) else []:
-            if not isinstance(sibling, dict):
+        for relation in sibling.get("relations", []) or []:
+            if not isinstance(relation, dict):
                 continue
-            for relation in sibling.get("relations", []) or []:
-                if not isinstance(relation, dict):
-                    continue
-                url_data = relation.get("url")
-                if not isinstance(url_data, dict):
-                    continue
-                apple_id = apple_album_id_from_url(str(url_data.get("resource") or ""))
-                if apple_id and apple_id not in ids:
-                    ids.append(apple_id)
-        return ids
-
-    return []
+            url_data = relation.get("url")
+            if not isinstance(url_data, dict):
+                continue
+            apple_id = apple_album_id_from_url(str(url_data.get("resource") or ""))
+            if apple_id and apple_id not in ids:
+                ids.append(apple_id)
+    return ids
 
 
 def _itunes_refs_from_ids(
@@ -3415,7 +3412,9 @@ def discover_fallback(
         and (source != "musicbrainz" or bool(release_mbid))
     ]
 
+    @provider_worker
     def work(source: str) -> tuple[list[Ref], str | None]:
+        _check_request_cancelled()
         started = time.perf_counter()
         emit_ui(
             "activity",
@@ -3454,6 +3453,8 @@ def discover_fallback(
                 message=f"{provider_label(source)} returned {len(found)} reference(s) in {elapsed:.2f}s",
             )
             return found, None
+        except InteractionCancelled:
+            raise
         except Exception as exc:
             elapsed = time.perf_counter() - started
             emit_ui(
@@ -3494,7 +3495,9 @@ def discover_all(
 ) -> tuple[list[Ref], list[tuple[str, str]]]:
     preview = scan_preview()
 
+    @provider_worker
     def work(source: str) -> tuple[list[Ref], str | None]:
+        _check_request_cancelled()
         if preview is not None:
             preview.start(provider_label(source))
         started = time.perf_counter()
@@ -3546,10 +3549,13 @@ def discover_all(
                 message=f"{provider_label(source)} returned {len(found)} reference(s) in {elapsed:.2f}s",
             )
             return found, None
+        except InteractionCancelled:
+            raise
         except Exception as exc:
             elapsed = time.perf_counter() - started
+            event = "deferred" if isinstance(exc, provider_requests.ProviderDeferred) else "error"
             debug_log(
-                f"provider.error source={source} "
+                f"provider.{event} source={source} "
                 f"error={type(exc).__name__}: {exc}"
             )
             emit_ui(
@@ -3583,6 +3589,20 @@ def discover_all(
                 diag.append((source, error))
     return refs, diag
 
+
+
+def musicbrainz_still_png(image: Image.Image) -> tuple[bytes, tuple[int, int]]:
+    """Keep the first CAA picture lossless until the configured output step."""
+    validate_image_dimensions(*image.size)
+    still = ImageOps.exif_transpose(image)
+    pixels = still.convert("RGBA" if still.has_transparency_data else "RGB")
+    # Keep color information but drop the MPO index of secondary pictures.
+    pixels.info.pop("mp", None)
+    encoded = io.BytesIO()
+    pixels.save(encoded, "PNG")
+    if encoded.tell() > MAX_DOWNLOAD_BYTES:
+        raise SplinedError("Prepared MusicBrainz artwork exceeds the 25 MiB limit")
+    return encoded.getvalue(), pixels.size
 
 
 def image_format(image: Image.Image) -> str:
@@ -3831,7 +3851,7 @@ def is_discogs_placeholder(ref: Ref) -> bool:
     return url.endswith("/images/spacer.gif") or url.endswith("/spacer.gif")
 
 
-def read_bounded_artwork_response(response: requests.Response) -> bytes:
+def read_bounded_artwork_response(response: requests.Response, *, stop=None) -> bytes:
     raw_length = str(response.headers.get("Content-Length") or "").strip()
     if raw_length:
         try:
@@ -3847,6 +3867,8 @@ def read_bounded_artwork_response(response: requests.Response) -> bytes:
     chunks: list[bytes] = []
     total = 0
     for chunk in response.iter_content(chunk_size=DOWNLOAD_CHUNK_BYTES):
+        if stop is not None and stop.is_set():
+            raise InteractionCancelled()
         if not chunk:
             continue
         total += len(chunk)
@@ -3971,8 +3993,11 @@ def download_candidates(
         scheduled_refs.append(ref)
 
     preview = scan_preview()
+    stop = search_stop_event()
 
+    @provider_worker
     def work(ref: Ref) -> tuple[Candidate | None, str | None]:
+        _check_request_cancelled()
         candidate = None
         if preview is not None:
             preview.start(provider_label(ref.source))
@@ -3999,12 +4024,17 @@ def download_candidates(
                 resolved_url = str(getattr(response, "url", "") or ref.url).strip()
                 if resolved_url and not ref.url.startswith(NAVIDROME_INTERNAL_SCHEME):
                     ref.browser_url = resolved_url
-                artwork = read_bounded_artwork_response(response)
+                artwork = read_bounded_artwork_response(response, stop=stop)
+            _check_request_cancelled()
             with Image.open(io.BytesIO(artwork)) as im:
-                fmt = image_format(im)
-                width, height = im.size
-                validate_image_dimensions(width, height)
-                im.verify()
+                if ref.source in {"musicbrainz", "coverartarchive"} and im.format == "MPO":
+                    artwork, (width, height) = musicbrainz_still_png(im)
+                    fmt = "png"
+                else:
+                    fmt = image_format(im)
+                    width, height = im.size
+                    validate_image_dimensions(width, height)
+                    im.verify()
             digest = hashlib.sha256((ref.source + "\0" + ref.url).encode()).hexdigest()[:24]
             path = cache / f"splined-candidate-{digest}.{cache_extension_from_format(fmt)}"
             path.write_bytes(artwork)
@@ -4025,6 +4055,8 @@ def download_candidates(
                 message=f"{provider_label(ref.source)} {width}×{height} downloaded in {elapsed:.2f}s",
             )
             return candidate, None
+        except InteractionCancelled:
+            raise
         except Exception as exc:
             elapsed = time.perf_counter() - started
             debug_log(
@@ -4203,94 +4235,66 @@ def musicbrainz_search_releases(
     *,
     query: str = "",
 ) -> list[dict[str, str]]:
-    headers, _ = mb_headers(config_file, cfg)
     mbcfg = musicbrainz_settings(config_file, cfg)
-    if not mbcfg["enabled"]:
+    if mbcfg is None or not mbcfg.retry_max:
         return []
-    timeout = float(mbcfg.get("mb_recording_timeout", 7.0))
-    retry_max = int(mbcfg.get("retry_max", 2))
-    min_delay = max(0.0, float(mbcfg.get("mb_min_delay", 1.05)))
+    headers, _ = mb_headers(config_file, cfg)
     advanced = bool(query)
     query = query or f'artist:"{artist}" AND release:"{album}"'
 
-    for attempt in range(retry_max + 1):
-        if http.last_mb_request is not None:
-            wait = min_delay - (time.monotonic() - http.last_mb_request)
-            if wait > 0:
-                time.sleep(wait)
-        try:
-            http.last_mb_request = time.monotonic()
-            response = http.get(
-                f"{MB_BASE}/release/",
-                # One bounded request supplies the flat deterministic match
-                # list without paging the MusicBrainz API.
-                params={"query": query, "fmt": "json", "limit": 99},
-                headers=headers,
-                timeout=timeout,
-            )
-        except requests.RequestException as exc:
-            if attempt < retry_max:
-                report_musicbrainz_retry("release_search", attempt, retry_max, type(exc).__name__)
-                continue
-            raise SplinedError(f"MusicBrainz release search failed after {attempt + 1} attempt(s): {exc}") from exc
-
-        if (response.status_code == 429 or 500 <= response.status_code <= 599) and attempt < retry_max:
-            report_musicbrainz_retry("release_search", attempt, retry_max, f"HTTP {response.status_code}")
+    response = _mb_get(
+        http, f"{MB_BASE}/release/", {"query": query, "fmt": "json", "limit": 99},
+        headers, mbcfg, "release_search",
+    )
+    out: list[dict[str, str]] = []
+    for item in response.json().get("releases", []):
+        if not isinstance(item, dict):
             continue
-        if response.status_code != 200:
-            raise SplinedError(f"MusicBrainz release search returned HTTP {response.status_code}")
-
-        out: list[dict[str, str]] = []
-        for item in response.json().get("releases", []):
-            if not isinstance(item, dict):
-                continue
-            mbid = valid_mbid(str(item.get("id") or ""))
-            if not mbid:
-                continue
-            artist_parts: list[str] = []
-            for credit in item.get("artist-credit", []) or []:
-                if isinstance(credit, str):
-                    artist_parts.append(credit)
-                elif isinstance(credit, dict):
-                    artist_parts.append(str(credit.get("name") or (credit.get("artist") or {}).get("name") or ""))
-                    artist_parts.append(str(credit.get("joinphrase") or ""))
-            release_group = item.get("release-group") or {}
-            secondary_types = [
-                str(value).strip()
-                for value in release_group.get("secondary-types", []) or []
-                if str(value).strip()
-            ]
-            secondary_lookup = {value.casefold(): value for value in secondary_types}
-            release_class = next(
-                (
-                    secondary_lookup[key]
-                    for key in ("compilation", "soundtrack")
-                    if key in secondary_lookup
-                ),
-                str(release_group.get("primary-type") or "").strip()
-                or next(iter(secondary_types), "Release"),
-            )
-            out.append({
-                "id": mbid,
-                "title": str(item.get("title") or "").strip(),
-                "artist": "".join(artist_parts).strip(),
-                "date": str(item.get("date") or "").strip(),
-                "country": str(item.get("country") or "").strip(),
-                "status": str(item.get("status") or "").strip(),
-                "release_class": release_class,
-                "release_group_id": str(release_group.get("id") or "").strip(),
-                "release_group_title": str(release_group.get("title") or "").strip(),
-            })
-            out[-1]["track"] = ""
-            if advanced and item.get("score") is not None:
-                out[-1]["score"] = str(item["score"])
-            out[-1]["group"] = (
-                f"{out[-1]['artist']} · "
-                f"{out[-1]['release_class'].title()}"
-            )
-        return out
-
-    return []
+        mbid = valid_mbid(str(item.get("id") or ""))
+        if not mbid:
+            continue
+        artist_parts: list[str] = []
+        for credit in item.get("artist-credit", []) or []:
+            if isinstance(credit, str):
+                artist_parts.append(credit)
+            elif isinstance(credit, dict):
+                artist_parts.append(str(credit.get("name") or (credit.get("artist") or {}).get("name") or ""))
+                artist_parts.append(str(credit.get("joinphrase") or ""))
+        release_group = item.get("release-group") or {}
+        secondary_types = [
+            str(value).strip()
+            for value in release_group.get("secondary-types", []) or []
+            if str(value).strip()
+        ]
+        secondary_lookup = {value.casefold(): value for value in secondary_types}
+        release_class = next(
+            (
+                secondary_lookup[key]
+                for key in ("compilation", "soundtrack")
+                if key in secondary_lookup
+            ),
+            str(release_group.get("primary-type") or "").strip()
+            or next(iter(secondary_types), "Release"),
+        )
+        out.append({
+            "id": mbid,
+            "title": str(item.get("title") or "").strip(),
+            "artist": "".join(artist_parts).strip(),
+            "date": str(item.get("date") or "").strip(),
+            "country": str(item.get("country") or "").strip(),
+            "status": str(item.get("status") or "").strip(),
+            "release_class": release_class,
+            "release_group_id": str(release_group.get("id") or "").strip(),
+            "release_group_title": str(release_group.get("title") or "").strip(),
+        })
+        out[-1]["track"] = ""
+        if advanced and item.get("score") is not None:
+            out[-1]["score"] = str(item["score"])
+        out[-1]["group"] = (
+            f"{out[-1]['artist']} · "
+            f"{out[-1]['release_class'].title()}"
+        )
+    return out
 
 
 def musicbrainz_result_decade(item: dict[str, Any]) -> str:

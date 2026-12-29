@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from hashlib import sha256
 import json
+import os
 import logging
 import re
 import threading
@@ -44,7 +45,9 @@ class Directory:
         self.track_locations = {}
         self.comp = set()
         self.primary = set()
+        credit_ids = defaultdict(set)
         pending = defaultdict(set)
+        self.comp_song = {}
         for t in tracks:
             self.track_locations[t.source_track] = (t.album_key, t.path)
             data = json.loads(t.participants)
@@ -52,6 +55,18 @@ class Directory:
             primary = data.get("artist_id")
             if not primary or primary not in self.artists or t.credits != [c["id"] for c in roles["artist"]]:
                 raise ValueError("Invalid Navidrome track credits")
+            # Some servers supply the artist MBID only on song credits.
+            # Never assign a multi-artist tag to one of its participants.
+            for credit in roles["artist"]:
+                key = credit["id"]
+                if self.identities.get(key) != key:
+                    continue
+                values = [credit.get("mbzArtistId")]
+                if len(t.credits) == 1 and key == primary:
+                    values.append(data.get("mbz_artist_id"))
+                for value in values:
+                    if isinstance(value, str) and (mbid := library.mbid(value)):
+                        credit_ids[key].add(mbid)
             self.primary.add(primary)
             if t.song_key:
                 self.song_keys[_review_title(t.title)].add(t.song_key)
@@ -74,9 +89,19 @@ class Directory:
                 self.appearances[credit][t.album_key].append(t.path)
             if t.compilation:
                 self.comp.add(t.album_key)
-                if t.song_key and not t.release_id:
-                    pending[self._song_identity(t)].add(t.source_track)
-        # Only retain intersections. A report click never scans the library.
+        # Resolve once after seeing the whole import, so conflicting credits
+        # cannot join distinct artist rows or depend on track order.
+        for key, ids in credit_ids.items():
+            if len(ids) == 1:
+                self.identities[key] = next(iter(ids))
+        for t in tracks:
+            if t.compilation and t.song_key and not t.release_id:
+                song = self._song_identity(t)
+                pending[song].add(t.source_track)
+                self.comp_song[t.source_track] = (song, _review_title(t.title))
+        # Artist albums can supply several songs. A verified embedded cover
+        # can only supply the same song and artist credits in another COMP.
+        self.comp_by_song = pending
         self.comp_by_album = defaultdict(set)
         for t in tracks:
             if t.song_key and (not t.compilation or t.release_id):
@@ -143,9 +168,62 @@ class Directory:
                                portrait=catalog.artist_thumbnail_url(key), projection_pending=self.restoring_artwork))
         return sorted(result, key=lambda row: (row["name"].casefold(), row["id"])), len(self.primary)
 
+    @staticmethod
+    def matches_import(track, row):
+        from .backend.splined_compilation_authority_policy import _mbids
+        artists = _mbids(json.loads(row["participants"]).get("mbz_artist_id"))
+        return (library.song_title(track.title or "") == library.song_title(row["title"])
+                and (not row["recording"] or row["recording"] == str(track.recording_mbid or "").lower())
+                and (artists == _mbids(getattr(track, "artist_mbid", "")) if artists else
+                     _credit_text(track.artist) == _credit_text(row["artist"])))
+
+    @staticmethod
+    def _song_sources(connection, keys, exclude_album=""):
+        return connection.raw.execute("""
+            SELECT s.*, a.artwork_sha256, a.release_mbid AS saved_release
+            FROM public.tracks s
+            LEFT JOIN splined_workspace.tracks t ON t.track_key=s.source_track
+            LEFT JOIN splined_workspace.compilation_track_artwork a
+              ON a.track_path=t.path AND a.outcome IN ('embedded-existing','embedded-replaced')
+              AND a.source_kind <> 'operator-accepted-existing-artwork'
+              AND (s.recording='' OR lower(a.recording_mbid)=s.recording)
+            WHERE s.song_key=ANY(%s) AND s.album_key<>%s
+            ORDER BY s.compilation, s.album_key, s.path
+        """, (sorted(keys), exclude_album)).fetchall()
+
+    def report_sources(self, connection, targets):
+        """One indexed read of candidate songs, with no provider or audio requests."""
+        wanted = dict(self.comp_song[k] for k in targets if k in self.comp_song)
+        keys = {key for title in wanted.values() for key in self.song_keys[title]}
+        if not keys:
+            return
+        rows = self._song_sources(connection, keys)
+        missing = verified = 0
+        for source in rows:
+            data = json.loads(source["participants"])
+            credits = frozenset(self.identities[c["id"]] for c in data["roles"]["artist"])
+            song = (library.song_title(source["title"]), credits)
+            if song not in wanted:
+                continue
+            matched = {k for k in self.comp_by_song[song] if k in targets
+                       and self.track_locations[k][0] != source["album_key"]}
+            if not matched:
+                continue
+            if source["compilation"]:
+                if source["release_id"] and self._collection(source["path"], data.get("album_artist_id"), credits):
+                    source = dict(source, compilation=0)
+                elif len(source["artwork_sha256"] or "") != 64:
+                    missing += 1
+                    continue
+                else:
+                    verified += 1
+            yield source, matched
+        if missing or verified:
+            core.debug_log(f"comp.local.sources indexed_comp={verified + missing} "
+                           f"eligible_evidence={verified} no_eligible_evidence={missing}")
+
     def song_matches(self, connection, track, *, review=False):
         """Look up this imported song, with artist albums before saved COMP fronts."""
-        from .backend.splined_compilation_authority_policy import _mbids
         path = Path(track.path)
         dest = connection.raw.execute(
             "SELECT title, artist, recording, album_key, participants, song_key FROM public.tracks "
@@ -159,27 +237,12 @@ class Directory:
             return None
         # Check the target against its own import. A different source recording
         # is fine, but never use another file's identity to bless a retagged one.
-        artist_ids = _mbids(meta.get("mbz_artist_id"))
-        current = _mbids(getattr(track, "artist_mbid", ""))
-        if (library.song_title(track.title or "") != library.song_title(dest["title"])
-                or (dest["recording"] and dest["recording"] != str(track.recording_mbid or "").lower())
-                or (artist_ids and artist_ids != current)
-                or (not artist_ids and _credit_text(track.artist) != _credit_text(dest["artist"]))):
+        if not self.matches_import(track, dest):
             return []
         title = library.song_title(dest["title"])
         credits = {self.identities[c["id"]] for c in meta["roles"]["artist"]}
         keys = self.song_keys.get(_review_title(dest["title"]), {key})
-        rows = connection.raw.execute("""
-            SELECT s.*, a.artwork_sha256, a.release_mbid AS saved_release
-            FROM public.tracks s
-            LEFT JOIN splined_workspace.tracks t ON t.track_key=s.source_track
-            LEFT JOIN splined_workspace.compilation_track_artwork a
-              ON a.track_path=t.path AND a.outcome IN ('embedded-existing','embedded-replaced')
-              AND a.source_kind <> 'operator-accepted-existing-artwork'
-              AND (s.recording='' OR lower(a.recording_mbid)=s.recording)
-            WHERE s.song_key=ANY(%s) AND s.album_key<>%s
-            ORDER BY s.compilation, s.album_key, s.path
-        """, (list(keys), dest["album_key"]))
+        rows = self._song_sources(connection, keys, dest["album_key"])
         albums, collections, verified, related = [], [], [], []
         for row in rows:
             source = json.loads(row["participants"])
@@ -191,8 +254,11 @@ class Directory:
             collection = (row["compilation"] and row["release_id"]
                           and self._collection(row["path"], source.get("album_artist_id"), artists))
             if row["compilation"] and not collection:
-                if same_credits and same_title and len(row["artwork_sha256"] or "") == 64:
-                    verified.append(row)
+                if same_credits and same_title:
+                    eligible = len(row["artwork_sha256"] or "") == 64
+                    core.debug_log(f"comp.local.source track={row['source_track']!r} eligible_evidence={eligible}")
+                    if eligible:
+                        verified.append(row)
                 continue
             if collection:
                 row = dict(row, compilation=0)
@@ -247,9 +313,14 @@ class Directory:
             if source["compilation"]:
                 if release and source["saved_release"] != release:
                     continue
+                credits = json.loads(source["participants"])["roles"]["artist"]
+                song = (library.song_title(source["title"]), frozenset(self.identities[c["id"]] for c in credits))
+                keys = self.comp_by_song.get(song, ())
                 results.append(dict(track_path=str(path), track_title=source["title"],
                     track_artist=source["artist"], album_path=str(path.parent), album_name=source["album"],
                     album_artist=source["artist"], musicbrainz_albumid=source["saved_release"] or "",
+                    source_album_key=source["album_key"], source_track_key=source["source_track"],
+                    match_keys=sorted(k for k in keys if self.track_locations[k][0] != source["album_key"]),
                     embedded_track=True, artwork_sha256=source["artwork_sha256"], comp_match="navidrome"))
                 continue
             if release and source["release_id"] != release:
@@ -258,7 +329,13 @@ class Directory:
             # between imports, so look in this specific album folder now.
             folder = Path(source["path"]).parent
             cover = None
-            for name in library.COVERS:
+            try:
+                with os.scandir(path.parent) as files:
+                    names = [f.name for f in files if f.name.casefold() in library.COVERS
+                             and f.is_file(follow_symlinks=False)]
+            except OSError:
+                names = []
+            for name in sorted(names, key=lambda n: (library.COVERS.index(n.casefold()), n != n.casefold(), n)):
                 try:
                     candidate = library.media({"music": self.music}, (folder / name).as_posix())
                     if candidate.parent == path.parent and candidate.is_file():

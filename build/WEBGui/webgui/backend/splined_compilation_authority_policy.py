@@ -11,12 +11,11 @@ from __future__ import annotations
 import base64
 from collections import Counter
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from functools import partial
 import hashlib
 import itertools
-import math
 import os
 from pathlib import Path
 import re
@@ -33,6 +32,8 @@ from mutagen.flac import FLAC, Picture
 from mutagen.id3 import APIC, ID3, ID3NoHeaderError
 from mutagen.mp4 import MP4, MP4Cover
 import requests
+from webgui import provider_requests
+from webgui.provider_requests import MusicBrainzOptions
 from catalog_access import connect_catalog
 
 from splined_audio_integrity import assert_artwork_only
@@ -54,13 +55,6 @@ _MUSICBRAINZ_EMBEDDED_RELEASE_LIMIT = 25
 _ADVANCED_EDITIONS_PER_FAMILY = 20
 _ADVANCED_EDITION_LIMIT = 100
 _INSTALLED = False
-
-
-@dataclass(frozen=True)
-class MusicBrainzOptions:
-    retry_max: int
-    min_delay: float
-    recording_timeout: float
 
 
 @dataclass(frozen=True)
@@ -105,6 +99,7 @@ class DiscoveryCandidate:
     score: int
     release_group_title: str = ""
     match_basis: str = "exact-recording"
+    artist_album: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -122,6 +117,10 @@ class DiscoveryResolution:
     friendly_title: str = ""
     focused_artist_mbid: str = ""
     used_fuzzy_search: bool = False
+    # Only incomplete discovery carries these inputs into the next Retry.
+    # They never become authority for an artwork write.
+    retry_artists: tuple[tuple[str, str, int], ...] = field(default=(), repr=False)
+    retry_recording: dict[str, Any] | None = field(default=None, repr=False, compare=False)
 
 
 def _truthy(value: Any) -> bool:
@@ -166,44 +165,10 @@ def credential_options(
     cfg: dict[str, Any],
 ) -> MusicBrainzOptions:
     """Read the exact credential JSON option names without fallback aliases."""
-    path = core.credential_file(config_file, cfg, "musicbrainz")
-    credential = core.load_json(path, "MusicBrainz")
-    options = credential.get("options")
-    if not isinstance(options, dict):
-        raise core.SplinedError(
-            "MusicBrainz credential options must be a JSON object."
-        )
-    names = ("retry_max", "min_delay", "recording_timeout")
-    missing = [name for name in names if name not in options]
-    if missing:
-        raise core.SplinedError(
-            "MusicBrainz credential options are missing: " + ", ".join(missing)
-        )
-    if isinstance(options["retry_max"], bool):
-        raise core.SplinedError(
-            "MusicBrainz credential option retry_max must be an integer."
-        )
-    try:
-        retry_max = int(options["retry_max"])
-        min_delay = float(options["min_delay"])
-        recording_timeout = float(options["recording_timeout"])
-    except (TypeError, ValueError) as exc:
-        raise core.SplinedError(
-            "MusicBrainz credential options contain invalid numeric values."
-        ) from exc
-    if retry_max < 0:
-        raise core.SplinedError(
-            "MusicBrainz credential option retry_max cannot be negative."
-        )
-    if not math.isfinite(min_delay) or min_delay <= 0:
-        raise core.SplinedError(
-            "MusicBrainz credential option min_delay must be finite and greater than 0."
-        )
-    if not math.isfinite(recording_timeout) or recording_timeout <= 0:
-        raise core.SplinedError(
-            "MusicBrainz credential option recording_timeout must be finite and greater than 0."
-        )
-    return MusicBrainzOptions(retry_max, min_delay, recording_timeout)
+    options = core.musicbrainz_settings(config_file, cfg)
+    if options is None:
+        raise core.SplinedError("MusicBrainz is disabled by [source_policies.musicbrainz].")
+    return options
 
 
 def _database_path(core: Any, config_file: Path, cfg: dict[str, Any]) -> Path:
@@ -703,46 +668,40 @@ def _request_musicbrainz_entity(
     options: MusicBrainzOptions,
     entity: str,
 ) -> tuple[dict[str, Any] | None, str]:
-    last_error = ""
-    for attempt in range(options.retry_max):
-        last_request = getattr(http, "last_mb_request", None)
-        if last_request is not None:
-            wait = options.min_delay - (time.monotonic() - float(last_request))
-            if wait > 0:
-                time.sleep(wait)
-        try:
-            http.last_mb_request = time.monotonic()
-            response = http.get(
-                url,
-                params=params,
-                headers=headers,
-                timeout=options.recording_timeout,
-            )
-        except requests.RequestException as exc:
-            last_error = f"MusicBrainz transport failure: {type(exc).__name__}"
-            if attempt + 1 < options.retry_max:
-                continue
-            break
-        status = int(response.status_code)
-        if status == 404:
-            return None, f"MusicBrainz {entity} ID was not found"
-        if status in {401, 403}:
-            return None, "MusicBrainz authentication was rejected"
-        if status == 429 or 500 <= status <= 599:
-            last_error = f"MusicBrainz returned HTTP {status}"
-            if attempt + 1 < options.retry_max:
-                continue
-            break
-        if status != 200:
-            return None, f"MusicBrainz returned HTTP {status}"
-        try:
-            payload = response.json()
-        except ValueError:
-            return None, "MusicBrainz returned invalid JSON"
-        if not isinstance(payload, dict):
-            return None, f"MusicBrainz returned invalid {entity} data"
-        return payload, ""
-    return None, last_error or "MusicBrainz attempt budget exhausted"
+    from splined import musicbrainz_request
+
+    try:
+        response = musicbrainz_request(
+            http, url, params=params, headers=headers, options=options,
+        )
+    except provider_requests.ProviderDeferred as exc:
+        return None, str(exc)
+    except requests.RequestException as exc:
+        return None, f"MusicBrainz transport failure: {type(exc).__name__}"
+    status = int(response.status_code)
+    if status == 404:
+        return None, f"MusicBrainz {entity} ID was not found"
+    if status in {401, 403}:
+        return None, "MusicBrainz authentication was rejected"
+    if status != 200:
+        return None, f"MusicBrainz returned HTTP {status}"
+    try:
+        payload = response.json()
+    except ValueError:
+        return None, "MusicBrainz returned invalid JSON"
+    if not isinstance(payload, dict):
+        return None, f"MusicBrainz returned invalid {entity} data"
+    requested = provider_requests.recording_url_id(url)
+    if requested:
+        # Bind the JSON to the actual endpoint. A different ID in a 200
+        # response alone is never proof that MusicBrainz merged a recording.
+        history = getattr(response, "history", None)
+        endpoint = requested
+        if isinstance(history, list) and history:
+            endpoint = provider_requests.recording_url_id(response.url)
+        if not endpoint or str(payload.get("id") or "").casefold() != endpoint:
+            return None, "MusicBrainz returned a different Recording ID"
+    return payload, ""
 
 
 def lookup_recording_artist_ids(
@@ -753,11 +712,13 @@ def lookup_recording_artist_ids(
     recording_mbid: str,
 ) -> set[str]:
     """Read direct recording credits for an already selected embedded cover."""
+    if not _MBID_PATTERN.fullmatch(recording_mbid):
+        return set()
     recording, _ = _request_musicbrainz_entity(
         http, f"{core.MB_BASE}/recording/{recording_mbid}",
         {"fmt": "json", "inc": "artist-credits"}, headers, options, "Recording",
     )
-    if not recording or str(recording.get("id") or "").casefold() != recording_mbid:
+    if not recording:
         return set()
     return _credit_mbids(recording.get("artist-credit"))
 
@@ -977,122 +938,90 @@ def discover_recording_releases(
 
     query = f'recording:"{title}" AND artist:"{artist}" AND status:official'
     url = f"{core.MB_BASE}/recording/"
-    last_error = ""
-    for attempt in range(options.retry_max):
-        last_request = getattr(http, "last_mb_request", None)
-        if last_request is not None:
-            wait = options.min_delay - (time.monotonic() - float(last_request))
-            if wait > 0:
-                time.sleep(wait)
-        try:
-            http.last_mb_request = time.monotonic()
-            response = http.get(
-                url,
-                params={"query": query, "fmt": "json"},
-                headers=headers,
-                timeout=options.recording_timeout,
-            )
-        except requests.RequestException as exc:
-            last_error = f"MusicBrainz transport failure: {type(exc).__name__}"
-            if attempt + 1 < options.retry_max:
-                continue
-            break
-        status = int(response.status_code)
-        if status in {401, 403}:
-            return (), "MusicBrainz authentication was rejected"
-        if status == 429 or 500 <= status <= 599:
-            last_error = f"MusicBrainz returned HTTP {status}"
-            if attempt + 1 < options.retry_max:
-                continue
-            break
-        if status != 200:
-            return (), f"MusicBrainz returned HTTP {status}"
-        try:
-            payload = response.json()
-        except ValueError:
-            return (), "MusicBrainz returned invalid JSON"
-        if not isinstance(payload, dict):
-            return (), "MusicBrainz returned invalid Recording search data"
+    payload, error = _request_musicbrainz_entity(
+        http, url, {"query": query, "fmt": "json"}, headers, options, "Recording search",
+    )
+    if payload is None:
+        return (), error
 
-        found: list[DiscoveryCandidate] = []
-        seen: set[tuple[str, str]] = set()
-        for recording in payload.get("recordings", []):
-            if not isinstance(recording, dict):
+    found: list[DiscoveryCandidate] = []
+    seen: set[tuple[str, str]] = set()
+    for recording in payload.get("recordings", []):
+        if not isinstance(recording, dict):
+            continue
+        recording_ids = _mbids(recording.get("id"))
+        artist_ids = _credit_mbids(recording.get("artist-credit"))
+        if len(recording_ids) != 1 or not artist_ids:
+            continue
+        recording_id = next(iter(recording_ids))
+        recording_artist = _credit_text(recording.get("artist-credit"))
+        artist_key = _artist_key(artist_ids)
+        try:
+            score = int(recording.get("score") or 0)
+        except (TypeError, ValueError):
+            score = 0
+        for release in recording.get("releases", []):
+            if not isinstance(release, dict):
                 continue
-            recording_ids = _mbids(recording.get("id"))
-            artist_ids = _credit_mbids(recording.get("artist-credit"))
-            if len(recording_ids) != 1 or not artist_ids:
+            release_ids = _mbids(release.get("id"))
+            classification = _release_class(release)
+            if (
+                len(release_ids) != 1
+                or classification is None
+                or str(release.get("status") or "").strip().casefold()
+                != "official"
+            ):
                 continue
-            recording_id = next(iter(recording_ids))
-            recording_artist = _credit_text(recording.get("artist-credit"))
-            artist_key = _artist_key(artist_ids)
-            try:
-                score = int(recording.get("score") or 0)
-            except (TypeError, ValueError):
-                score = 0
-            for release in recording.get("releases", []):
-                if not isinstance(release, dict):
-                    continue
-                release_ids = _mbids(release.get("id"))
-                classification = _release_class(release)
-                if (
-                    len(release_ids) != 1
-                    or classification is None
-                    or str(release.get("status") or "").strip().casefold()
-                    != "official"
-                ):
-                    continue
-                release_id = next(iter(release_ids))
-                identity = (recording_id, release_id)
-                if identity in seen:
-                    continue
-                seen.add(identity)
-                release_class, class_rank = classification
-                group = release.get("release-group")
-                group = group if isinstance(group, dict) else {}
-                release_artist = _credit_text(release.get("artist-credit"))
-                found.append(
-                    DiscoveryCandidate(
-                        recording_id,
-                        str(recording.get("title") or "").strip(),
-                        recording_artist,
-                        artist_key,
-                        release_id,
-                        next(iter(_mbids(group.get("id"))), ""),
-                        release_class,
-                        class_rank,
-                        str(release.get("title") or "").strip(),
-                        release_artist or recording_artist,
-                        str(release.get("date") or "").strip(),
-                        str(release.get("country") or "").strip(),
-                        score,
-                        str(group.get("title") or "").strip(),
-                        (
-                            "exact-recording"
-                            if recording_id in tagged_recordings
-                            else "same-artist-title"
-                        ),
-                    )
+            release_id = next(iter(release_ids))
+            identity = (recording_id, release_id)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            release_class, class_rank = classification
+            group = release.get("release-group")
+            group = group if isinstance(group, dict) else {}
+            release_artist = _credit_text(release.get("artist-credit"))
+            found.append(
+                DiscoveryCandidate(
+                    recording_id,
+                    str(recording.get("title") or "").strip(),
+                    recording_artist,
+                    artist_key,
+                    release_id,
+                    next(iter(_mbids(group.get("id"))), ""),
+                    release_class,
+                    class_rank,
+                    str(release.get("title") or "").strip(),
+                    release_artist or recording_artist,
+                    str(release.get("date") or "").strip(),
+                    str(release.get("country") or "").strip(),
+                    score,
+                    str(group.get("title") or "").strip(),
+                    (
+                        "exact-recording"
+                        if recording_id in tagged_recordings
+                        else "same-artist-title"
+                    ),
                 )
-        found.sort(
-            key=lambda item: (
-                item.recording_artist.casefold(),
-                (item.release_date[:3] + "0s")
-                if len(item.release_date) >= 4 and item.release_date[:4].isdigit()
-                else "Unknown",
-                item.class_rank,
-                item.release_date or "9999-99-99",
-                -item.score,
-                item.release_title.casefold(),
-                item.release_mbid,
             )
+    found.sort(
+        key=lambda item: (
+            item.recording_artist.casefold(),
+            (item.release_date[:3] + "0s")
+            if len(item.release_date) >= 4 and item.release_date[:4].isdigit()
+            else "Unknown",
+            item.class_rank,
+            item.release_date or "9999-99-99",
+            -item.score,
+            item.release_title.casefold(),
+            item.release_mbid,
         )
-        if not found:
-            return (), (
-                "No Official Album, Soundtrack, or Compilation match was found"
-            )
-        return tuple(found), ""
-    return (), last_error or "MusicBrainz attempt budget exhausted"
+    )
+    if not found:
+        return (), (
+            "No Official Album, Soundtrack, or Compilation match was found"
+        )
+    return tuple(found), ""
 
 
 def _artist_name_key(value: Any) -> str:
@@ -1210,8 +1139,10 @@ def _project_discovery_candidates(
     recording: dict[str, Any],
     *,
     score: int,
+    focused_artist_mbid: str = "",
     match_basis: str = "exact-recording",
     comp_release_only: bool = False,
+    artist_releases_only: bool = False,
 ) -> list[DiscoveryCandidate]:
     recording_ids = _mbids(recording.get("id"))
     artist_ids = _credit_mbids(recording.get("artist-credit"))
@@ -1234,6 +1165,23 @@ def _project_discovery_candidates(
         release_class, class_rank = classification
         group = release.get("release-group")
         group = group if isinstance(group, dict) else {}
+        credit = release.get("artist-credit") or group.get("artist-credit")
+        credited_name = _credit_text(credit)
+        release_artist = credited_name or recording_artist
+        release_artists = _credit_mbids(credit)
+        # A recording credit alone does not make a compilation an artist
+        # album. Prefer release IDs when present, including for aliases.
+        same_artist = (
+            focused_artist_mbid in release_artists
+            if focused_artist_mbid and release_artists
+            else _artist_names_compatible(recording_artist, release_artist)
+        )
+        artist_album = release_class == "album" and same_artist
+        # A compilation needs its own Artist credit. Keep its classification
+        # and leave the preferred Album rank exclusively for actual albums.
+        if artist_releases_only and not artist_album:
+            if not same_artist or not (release_artists or credited_name):
+                continue
         projected.append(
             DiscoveryCandidate(
                 recording_mbid=recording_mbid,
@@ -1245,10 +1193,8 @@ def _project_discovery_candidates(
                 release_class=release_class,
                 class_rank=class_rank,
                 release_title=str(release.get("title") or "").strip(),
-                release_artist=(
-                    _credit_text(release.get("artist-credit"))
-                    or recording_artist
-                ),
+                release_artist=release_artist,
+                artist_album=artist_album,
                 release_date=str(release.get("date") or "").strip(),
                 country=str(release.get("country") or "").strip(),
                 score=max(0, min(100, int(score))),
@@ -1343,9 +1289,13 @@ def limit_advanced_results(items, *, score, family):
 
 
 def _advanced_discovery_candidates(candidates):
+    # Preserve an exact result for an explicit recording ID. Give artist
+    # albums first choice of the remaining slots before the edition limit.
+    ranked = _finalize_discovery_candidates(candidates)
+    exact = next((item for item in ranked if item.match_basis == "exact-recording"), None)
     return _finalize_discovery_candidates(limit_advanced_results(
-        _finalize_discovery_candidates(candidates),
-        score=lambda item: item.score, family=_discovery_family_id,
+        ranked, score=lambda item: (item is exact, bool(item.artist_album), item.score),
+        family=_discovery_family_id,
     ))
 
 
@@ -1359,6 +1309,10 @@ def _search_recording_candidates(
     artist_mbid: str,
     tagged_recording_mbid: str,
     rank_by_search_score: bool = False,
+    has_tagged_releases: bool = False,
+    automatic_artist_search: bool = False,
+    checked_details: set[tuple[str, str]] | None = None,
+    tagged_details: dict[str, Any] | None = None,
 ) -> tuple[list[DiscoveryCandidate], str]:
     payload, error = _request_musicbrainz_entity(
         http,
@@ -1376,10 +1330,12 @@ def _search_recording_candidates(
         return [], error
     found: list[DiscoveryCandidate] = []
     detailed = 0
+    if checked_details is None:
+        checked_details = set()
     recording_policy = comp_report_policy()["recording_search"]
-    for hit in payload.get("recordings", []):
-        if not isinstance(hit, dict):
-            continue
+    # Inspect all supplied releases before requesting any missing details.
+    hits = (hit for hit in payload.get("recordings", []) if isinstance(hit, dict))
+    for hit in sorted(hits, key=lambda item: not item.get("releases")):
         if artist_mbid and artist_mbid not in _credit_mbids(hit.get("artist-credit")):
             continue
         try:
@@ -1394,30 +1350,46 @@ def _search_recording_candidates(
         if not rank_by_search_score and recording_id != tagged_recording_mbid:
             score = min(score, int(recording_policy["maximum_non_exact_score"]))
         recording = hit
-        if not hit.get("releases") and detailed < int(recording_policy["detail_lookup_limit"]):
-            detailed += 1
-            details, lookup_error = _request_musicbrainz_entity(
-                http,
-                f"{core.MB_BASE}/recording/{recording_id}",
-                {
-                    "inc": "artist-credits+releases+release-groups",
-                    "fmt": "json",
-                },
-                headers,
-                options,
-                "Recording",
-            )
-            if details is not None:
-                recording = dict(details)
-                recording["releases"] = [
-                    *(hit.get("releases") or []), *(details.get("releases") or [])
-                ]
-            elif not hit.get("releases"):
-                error = lookup_error or error
+        if not hit.get("releases"):
+            if detailed >= int(recording_policy["detail_lookup_limit"]):
                 continue
+            if automatic_artist_search:
+                # The tagged Recording was just read in full. Other sparse
+                # hits can still supply an Album even after a compilation hit.
+                if has_tagged_releases and recording_id == tagged_recording_mbid:
+                    continue
+                if any(item.artist_album for item in found):
+                    continue
+            elif has_tagged_releases or found:
+                continue
+            # Each variant already projects complete hits. A sparse hit
+            # with the same credit cannot add another edition by rereading it.
+            key = (artist_mbid, recording_id)
+            if key in checked_details:
+                continue
+            checked_details.add(key)
+            if tagged_details and recording_id == tagged_details["id"].casefold():
+                # Re-project the tagged data under the search's release rules
+                # (e.g. an Official Single can still be an artwork suggestion).
+                details = tagged_details
+            else:
+                detailed += 1
+                details, lookup_error = _request_musicbrainz_entity(
+                    http, f"{core.MB_BASE}/recording/{recording_id}",
+                    {"inc": "artist-credits+releases+release-groups", "fmt": "json"},
+                    headers, options, "Recording",
+                )
+                if details is None:
+                    error = lookup_error or error
+                    continue
+            if automatic_artist_search and artist_mbid not in _credit_mbids(details.get("artist-credit")):
+                continue
+            recording = dict(details, releases=details.get("releases") or [])
         found.extend(_project_discovery_candidates(
             recording,
             score=score,
+            focused_artist_mbid=artist_mbid,
+            artist_releases_only=automatic_artist_search and has_tagged_releases,
             match_basis=(
                 "exact-recording"
                 if recording_id == tagged_recording_mbid
@@ -1425,6 +1397,28 @@ def _search_recording_candidates(
             ),
         ))
     return found, error
+
+
+def _compilation_artist_albums(
+    core, http, headers, options, candidates, artist_id, recording_id, title,
+    *, automatic=False, checked_details=None, tagged_details=None,
+) -> tuple[list[DiscoveryCandidate], str]:
+    """Run the artist/title search before spending retries on related recordings."""
+    if not (artist_id and recording_id and title):
+        return [], ""
+    if any(item.artist_album for item in candidates):
+        return [], ""
+    matches, error = _search_recording_candidates(
+        core, http, headers, options,
+        f"{_recording_title_clause(title)} AND arid:{artist_id}",
+        artist_mbid=artist_id, tagged_recording_mbid=recording_id,
+        has_tagged_releases=bool(candidates), automatic_artist_search=automatic,
+        checked_details=checked_details, tagged_details=tagged_details,
+    )
+    # Explicit Recording-ID searches retain their existing Album-only supplement.
+    if candidates and not automatic:
+        matches = [item for item in matches if item.artist_album]
+    return matches, error
 
 
 def advanced_musicbrainz_fields(payload: dict[str, Any]) -> dict[str, str]:
@@ -1537,6 +1531,7 @@ def resolve_advanced_interactive_matches(
     *,
     focused_artist_id: str = "",
     verified_artist_name: str = "",
+    resume: DiscoveryResolution | None = None,
 ) -> DiscoveryResolution:
     """Search for artwork release families without assigning track authority."""
     name = focused_artist_name(str(getattr(track, "artist", "") or ""))
@@ -1563,8 +1558,10 @@ def resolve_advanced_interactive_matches(
             candidates, error,
             identity_message="MusicBrainz link selected as the artwork source",
         )
+    artists = resume.retry_artists if resume else ()
     if not artist_id and name and (fields["artist"] or not recording_id):
-        artists, _ = _search_artist_candidates(core, http, headers, options, name)
+        if not artists:
+            artists, _ = _search_artist_candidates(core, http, headers, options, name)
         if artists:
             artist_id, name, _ = artists[0]
 
@@ -1581,40 +1578,69 @@ def resolve_advanced_interactive_matches(
         else _recording_title_clause(title) if title else ""
     )
 
+    checked_details = set()
+    recording = resume.retry_recording if resume else None
+
     def search(clause: str) -> tuple[list[DiscoveryCandidate], str]:
+        nonlocal recording
         candidates = []
         error = ""
+        resolved_id = recording_id
         if recording_id and not fields["artist"]:
-            recording, error = _request_musicbrainz_entity(
-                http, f"{core.MB_BASE}/recording/{recording_id}",
-                {"inc": "artist-credits+releases+release-groups", "fmt": "json"},
-                headers, options, "Recording",
-            )
+            if recording is None:
+                recording, error = _request_musicbrainz_entity(
+                    http, f"{core.MB_BASE}/recording/{recording_id}",
+                    {"inc": "artist-credits+releases+release-groups", "fmt": "json"},
+                    headers, options, "Recording",
+                )
             if recording and (not artist_id or artist_id in _credit_mbids(recording.get("artist-credit"))):
-                candidates = _project_discovery_candidates(recording, score=100)
+                checked_details.update((artist_id, key) for key in (recording_id, recording["id"].casefold()))
+                resolved_id = recording["id"].casefold()
+                candidates = _project_discovery_candidates(
+                    recording, score=100, focused_artist_mbid=artist_id,
+                )
         if not candidates or fields["album"]:
             indexed, lookup_error = _search_recording_candidates(
                 core, http, headers, options, " AND ".join(filter(None, (clause, *clauses))),
                 artist_mbid=artist_id, tagged_recording_mbid=recording_id,
-                rank_by_search_score=True,
+                rank_by_search_score=True, checked_details=checked_details,
             )
             candidates.extend(indexed)
             error = lookup_error or error
         album = fields["album"].casefold()
         return [
             item for item in candidates
-            if (not recording_id or item.recording_mbid == recording_id)
+            if (not resolved_id or item.recording_mbid == resolved_id)
             and (not album or album in item.release_title.casefold()
                  or album in item.release_group_title.casefold())
         ], error
 
     found, error = search(recording_clause)
+    warnings = []
+    if recording_id and found and not fields["album"]:
+        # A name/title search already retrieved the indexed releases. Only
+        # a recording-specific lookup needs the additional title search.
+        credits = _mbids(found[0].artist_mbids_key)
+        focus = artist_id or focused_artist_id
+        if not focus and len(credits) == 1:
+            focus = next(iter(credits))
+        if focus in credits:
+            albums, warning = _compilation_artist_albums(
+                core, http, headers, options, found, focus, found[0].recording_mbid,
+                fields["track"] or found[0].recording_title or title,
+                checked_details=checked_details,
+            )
+            found.extend(albums)
+            if warning:
+                warnings.append(warning)
     if not found and not error and not recording_id and (lazy := _lazy_recording_clause(title, allow_typos=bool(fields["track"]))):
         found, error = search(lazy)
     return DiscoveryResolution(
-        _advanced_discovery_candidates(found), error,
+        _advanced_discovery_candidates(found), error, warnings=tuple(warnings),
         identity_message=message, friendly_artist=name, friendly_title=title,
         focused_artist_mbid=artist_id, used_fuzzy_search=True,
+        retry_artists=tuple(artists) if error or warnings else (),
+        retry_recording=recording if error or warnings else None,
     )
 
 
@@ -1669,10 +1695,8 @@ def _interactive_work_candidates(
                 match_basis="related-work",
                 comp_release_only=True,
             ))
-            if len(lookup.get("releases") or []) >= 25 and found:
-                break
-        if found:
-            return found, ""
+            if found:
+                return found, ""
     return [], last_error
 
 
@@ -1696,7 +1720,6 @@ def _same_title_artist_album_candidates(core, http, headers, options, artist_mbi
         recording_id = next(iter(_mbids(hit.get("id"))), "")
         if not recording_id:
             continue
-        releases = []
         for offset in range(0, 500, 100):
             page, error = _request_musicbrainz_entity(
                 http, f"{core.MB_BASE}/release",
@@ -1707,16 +1730,18 @@ def _same_title_artist_album_candidates(core, http, headers, options, artist_mbi
             if page is None:
                 return matches, error
             rows = page.get("releases") or []
-            releases.extend(release for release in rows if
+            releases = [release for release in rows if
                 str((release.get("release-group") or {}).get("primary-type") or "").casefold() == "album"
-                and artist_mbid in _credit_mbids(release.get("artist-credit")))
+                and artist_mbid in _credit_mbids(release.get("artist-credit"))]
+            matches.extend(item for item in _project_discovery_candidates(
+                hit | {"releases": releases},
+                score=min(int(hit["score"]), policy["maximum_non_exact_score"]),
+                match_basis="same-artist-title", comp_release_only=True,
+            ) if _artist_names_compatible(artist_name, item.release_artist))
+            if matches:
+                return matches, ""
             if not rows or offset + len(rows) >= int(page.get("release-count", offset + len(rows))):
                 break
-        matches.extend(item for item in _project_discovery_candidates(
-            hit | {"releases": releases},
-            score=min(int(hit["score"]), policy["maximum_non_exact_score"]),
-            match_basis="same-artist-title", comp_release_only=True,
-        ) if _artist_names_compatible(artist_name, item.release_artist))
     return matches, ""
 
 
@@ -1727,6 +1752,9 @@ def resolve_interactive_identity_matches(
     cfg: dict[str, Any],
     track: Any,
     options: MusicBrainzOptions,
+    *,
+    include_artist_albums: bool = True,
+    resume: DiscoveryResolution | None = None,
 ) -> DiscoveryResolution:
     """Mirror the native Recording/Artist authority and release-family page."""
     tagged_artist_credit = str(getattr(track, "artist", "") or "").strip()
@@ -1768,20 +1796,46 @@ def resolve_interactive_identity_matches(
     friendly_artist = local_artist
     last_error = ""
     artist_resolved_but_mismatched = False
-    resolved_artists: list[tuple[str, str, int]] = []
+    resolved_artists = list(resume.retry_artists) if resume else []
+    if resolved_artists:
+        focused_artist_mbid, friendly_artist, _ = resolved_artists[0]
     warnings: list[str] = []
-    for artist_mbid in artist_mbids:
-        artist, error = _request_musicbrainz_entity(
-            http,
-            f"{core.MB_BASE}/artist/{artist_mbid}",
-            {"inc": "aliases", "fmt": "json"},
-            headers,
-            options,
-            "Artist",
+    tagged_recording_mbid = recording_mbids[0] if len(recording_mbids) == 1 else ""
+
+    def read_recording():
+        return _request_musicbrainz_entity(
+            http, f"{core.MB_BASE}/recording/{tagged_recording_mbid}",
+            {"inc": "artist-credits+releases+release-groups+work-rels", "fmt": "json"},
+            headers, options, "Recording",
         )
+
+    # The recording already includes canonical artist IDs and names. Reuse
+    # that response only for an unambiguous credit. Keep the alias lookup
+    # for incomplete credits, name changes and multi-artist decisions.
+    fetched = (resume.retry_recording, "") if resume and resume.retry_recording else None
+    credited_artist = None
+    if not resolved_artists and tagged_recording_mbid and len(artist_mbids) == 1:
+        fetched = read_recording()
+        credits = (fetched[0] or {}).get("artist-credit") or []
+        expected_name = _artist_name_key(tagged_artist_credit)
+        for credit in credits:
+            artist = credit.get("artist") if isinstance(credit, dict) else None
+            if (isinstance(artist, dict) and str(artist.get("id") or "").casefold() == artist_mbids[0]
+                    and expected_name and _artist_name_key(artist.get("name")) == expected_name):
+                credited_artist = artist
+                break
+    for artist_mbid in artist_mbids:
+        if resolved_artists:
+            break
+        artist = credited_artist
         if artist is None:
-            last_error = error
-            continue
+            artist, error = _request_musicbrainz_entity(
+                http, f"{core.MB_BASE}/artist/{artist_mbid}",
+                {"inc": "aliases", "fmt": "json"}, headers, options, "Artist",
+            )
+            if artist is None:
+                last_error = error
+                continue
         artist_name = str(artist.get("name") or "").strip()
         # A single verified Artist can own the whole credit, even when its
         # name contains a collaboration separator (for example, AC/DC).
@@ -1833,26 +1887,19 @@ def resolve_interactive_identity_matches(
 
     candidates: list[DiscoveryCandidate] = []
     exact_valid = False
+    searched_title = False
+    artist_search_error = ""
     friendly_title = local_title
-    tagged_recording_mbid = recording_mbids[0] if len(recording_mbids) == 1 else ""
     recording_status = recording_input_status
     exact_error = (
         "The track has no MusicBrainz Recording ID."
         if recording_status == "missing"
         else "The track has an invalid MusicBrainz Recording ID."
     )
+    recording = None
+    checked_details = set()
     if tagged_recording_mbid:
-        recording, error = _request_musicbrainz_entity(
-            http,
-            f"{core.MB_BASE}/recording/{tagged_recording_mbid}",
-            {
-                "inc": "artist-credits+releases+release-groups+work-rels",
-                "fmt": "json",
-            },
-            headers,
-            options,
-            "Recording",
-        )
+        recording, error = fetched if fetched is not None else read_recording()
         if recording is None:
             exact_error = error
             recording_status = (
@@ -1866,32 +1913,40 @@ def resolve_interactive_identity_matches(
                 "Recording Artist ID does not match the local Artist ID"
             )
             recording_status = "invalid"
-            # A featured Artist may be absent from this Recording's direct
-            # credit. Windows also checks its Work for an independently
-            # verified Recording credited to the focused Artist.
-            work_candidates, work_error = _interactive_work_candidates(
-                core,
-                http,
-                headers,
-                options,
-                str(recording.get("id") or tagged_recording_mbid),
-                focused_artist_mbid,
-                _related_work_mbids(recording),
-            )
-            candidates.extend(work_candidates)
-            if work_error and not work_candidates:
-                warnings.append(work_error)
         else:
             exact_valid = True
+            if recording["id"].casefold() != tagged_recording_mbid:
+                checked_details.add((focused_artist_mbid, tagged_recording_mbid))
             recording_status = "valid"
             friendly_title = str(recording.get("title") or local_title).strip()
             candidates.extend(
                 _project_discovery_candidates(
                     recording, score=comp_report_policy()["recording_search"]["exact_recording_score"],
+                    focused_artist_mbid=focused_artist_mbid,
                     comp_release_only=True,
                 )
             )
-            if _discovery_family_count(candidates) <= 1:
+            exact_error = (
+                "The Recording and Artist IDs are valid, but no eligible "
+                "official release was found."
+            )
+
+        if recording is not None and include_artist_albums:
+            # An ineligible edition or a featured credit used to go straight
+            # to Work. The first related compilation could then end the search.
+            direct = bool(candidates)
+            if not any(item.artist_album for item in candidates):
+                searched_title = bool(local_title or friendly_title)
+                albums, artist_search_error = _compilation_artist_albums(
+                    core, http, headers, options, candidates, focused_artist_mbid,
+                    str(recording.get("id") or tagged_recording_mbid).casefold(), local_title or friendly_title,
+                    automatic=True, checked_details=checked_details,
+                    tagged_details=recording if exact_valid else None,
+                )
+                candidates.extend(albums)
+                if artist_search_error:
+                    warnings.append(artist_search_error)
+            if not direct and not any(item.artist_album for item in candidates):
                 work_candidates, work_error = _interactive_work_candidates(
                     core,
                     http,
@@ -1904,41 +1959,26 @@ def resolve_interactive_identity_matches(
                 candidates.extend(work_candidates)
                 if work_error and not work_candidates:
                     warnings.append(work_error)
-            exact_error = (
-                "The Recording and Artist IDs are valid, but no eligible "
-                "official release was found."
-            )
 
-    finalized_exact = _finalize_discovery_candidates(candidates)
-    needs_artist_album = not any(
-        item.release_class == "album"
-        and _artist_names_compatible(item.release_artist, friendly_artist)
-        for item in finalized_exact
-    )
-    should_search = (
-        not finalized_exact
-        or _discovery_family_count(finalized_exact) <= 1
-        or needs_artist_album
-    )
-    if should_search and local_title:
+    # Direct embed verification needs the identity, never release suggestions.
+    if include_artist_albums and not candidates and local_title:
         for candidate_artist_mbid, candidate_artist_name, _artist_score in resolved_artists:
             query = (
                 f"{_recording_title_clause(local_title)} "
                 f"AND arid:{candidate_artist_mbid}"
             )
-            suggestions, search_error = _search_recording_candidates(
-                core,
-                http,
-                headers,
-                options,
-                query,
-                artist_mbid=candidate_artist_mbid,
-                tagged_recording_mbid="",
-            )
+            suggestions, search_error = [], ""
+            if not searched_title or candidate_artist_mbid != focused_artist_mbid:
+                suggestions, search_error = _search_recording_candidates(
+                    core, http, headers, options, query,
+                    artist_mbid=candidate_artist_mbid, tagged_recording_mbid="",
+                    checked_details=checked_details, tagged_details=recording if exact_valid else None,
+                )
             if not candidates and not suggestions and not search_error and (lazy := _lazy_recording_clause(local_title)):
                 suggestions, search_error = _search_recording_candidates(
                     core, http, headers, options, f"{lazy} AND arid:{candidate_artist_mbid}",
                     artist_mbid=candidate_artist_mbid, tagged_recording_mbid="",
+                    checked_details=checked_details, tagged_details=recording if exact_valid else None,
                 )
             candidates.extend(suggestions)
             if search_error:
@@ -1947,7 +1987,10 @@ def resolve_interactive_identity_matches(
                     f"{candidate_artist_name}: {search_error}"
                 )
 
-    if exact_valid and finalized_exact and needs_artist_album and local_title:
+            if candidates:
+                break
+
+    if include_artist_albums and exact_valid and not candidates and local_title:
         albums, search_error = _same_title_artist_album_candidates(
             core, http, headers, options, focused_artist_mbid, friendly_artist, local_title,
         )
@@ -1981,6 +2024,8 @@ def resolve_interactive_identity_matches(
         )
         error = "" if finalized else exact_error
         status = recording_status
+    if artist_search_error:
+        identity_message += " · Artist album search incomplete."
     return DiscoveryResolution(
         candidates=finalized,
         error=error,
@@ -1993,6 +2038,8 @@ def resolve_interactive_identity_matches(
         friendly_title=friendly_title,
         focused_artist_mbid=focused_artist_mbid,
         used_fuzzy_search=used_fuzzy,
+        retry_artists=tuple(resolved_artists) if artist_search_error or error else (),
+        retry_recording=recording if exact_valid and (artist_search_error or error) else None,
     )
 
 
@@ -2045,130 +2092,86 @@ def resolve_release_by_id(
             f"{type(exc).__name__}",
         )
     url = f"{core.MB_BASE}/release/{release_id}"
-    last_error = ""
-    for attempt in range(options.retry_max):
-        last_request = getattr(http, "last_mb_request", None)
-        if last_request is not None:
-            wait = options.min_delay - (time.monotonic() - float(last_request))
-            if wait > 0:
-                time.sleep(wait)
-        try:
-            http.last_mb_request = time.monotonic()
-            response = http.get(
-                url,
-                params={
-                    "inc": "artist-credits+recordings+release-groups",
-                    "fmt": "json",
-                },
-                headers=headers,
-                timeout=options.recording_timeout,
-            )
-        except requests.RequestException as exc:
-            last_error = f"MusicBrainz transport failure: {type(exc).__name__}"
-            if attempt + 1 < options.retry_max:
-                continue
-            break
-        status = int(response.status_code)
-        if status == 404:
-            return ReleaseResolution(
-                (), "musicbrainz", "MusicBrainz Release ID was not found"
-            )
-        if status in {401, 403}:
-            return ReleaseResolution(
-                (), "musicbrainz", "MusicBrainz authentication was rejected"
-            )
-        if status == 429 or 500 <= status <= 599:
-            last_error = f"MusicBrainz returned HTTP {status}"
-            if attempt + 1 < options.retry_max:
-                continue
-            break
-        if status != 200:
-            return ReleaseResolution(
-                (), "musicbrainz", f"MusicBrainz returned HTTP {status}"
-            )
-        try:
-            payload = response.json()
-        except ValueError:
-            return ReleaseResolution(
-                (), "musicbrainz", "MusicBrainz returned invalid JSON"
-            )
-        if not isinstance(payload, dict):
-            return ReleaseResolution(
-                (), "musicbrainz", "MusicBrainz returned invalid Release data"
-            )
-        if str(payload.get("status") or "").strip().casefold() != "official":
-            return ReleaseResolution(
-                (),
-                "musicbrainz",
-                "Release is not Official",
-            )
-        matched_recording: dict[str, Any] | None = None
-        for medium in payload.get("media", []):
-            if not isinstance(medium, dict):
-                continue
-            for item in medium.get("tracks", []):
-                if not isinstance(item, dict):
-                    continue
-                recording = item.get("recording")
-                if (
-                    isinstance(recording, dict)
-                    and recording_id in _mbids(recording.get("id"))
-                ):
-                    matched_recording = recording
-                    break
-            if matched_recording is not None:
-                break
-        if matched_recording is None:
-            return ReleaseResolution(
-                (),
-                "musicbrainz",
-                "Release does not contain the selected Recording ID",
-            )
-        if not artists.issubset(
-            _credit_mbids(matched_recording.get("artist-credit"))
-        ):
-            return ReleaseResolution(
-                (),
-                "musicbrainz",
-                "Release recording Artist ID does not match the selected Artist ID",
-            )
-        group = payload.get("release-group")
-        group = group if isinstance(group, dict) else {}
-        classification = _release_class(payload)
-        if classification is not None:
-            release_class, class_rank = classification
-        else:
-            primary_type = (
-                str(group.get("primary-type") or "release")
-                .strip()
-                .casefold()
-            )
-            release_class = primary_type or "release"
-            class_rank = 3
-        candidate = ReleaseCandidate(
-            recording_id,
-            release_id,
-            next(iter(_mbids(group.get("id"))), ""),
-            release_class,
-            class_rank,
-            0,
-            str(payload.get("title") or "").strip(),
-            _credit_text(payload.get("artist-credit")),
-            artist_mbids_key,
-            str(payload.get("date") or ""),
-        )
+    payload, error = _request_musicbrainz_entity(
+        http, url, {"inc": "artist-credits+recordings+release-groups", "fmt": "json"},
+        headers, options, "Release",
+    )
+    if payload is None:
+        return ReleaseResolution((), "musicbrainz", error)
+    if str(payload.get("status") or "").strip().casefold() != "official":
         return ReleaseResolution(
-            (candidate,),
-            "musicbrainz-manual-release",
-            recording_title=str(matched_recording.get("title") or "").strip(),
-            recording_artist=_credit_text(
-                matched_recording.get("artist-credit")
-            ),
+            (),
+            "musicbrainz",
+            "Release is not Official",
         )
+    release_recordings = {}
+    for medium in payload.get("media", []):
+        if not isinstance(medium, dict):
+            continue
+        for item in medium.get("tracks", []):
+            if not isinstance(item, dict):
+                continue
+            recording = item.get("recording")
+            if isinstance(recording, dict):
+                release_recordings[str(recording.get("id") or "").casefold()] = recording
+    matched_recording = release_recordings.get(recording_id)
+    if matched_recording is None and release_recordings:
+        # Only a confirmed move of the tagged recording can prove that its
+        # successor on this release is the same recording. Check both credits.
+        canonical, error = _request_musicbrainz_entity(
+            http, f"{core.MB_BASE}/recording/{recording_id}",
+            {"fmt": "json", "inc": "artist-credits"}, headers, options, "Recording",
+        )
+        if error:
+            return ReleaseResolution((), "musicbrainz", error)
+        if canonical and artists.issubset(_credit_mbids(canonical.get("artist-credit"))):
+            matched_recording = release_recordings.get(canonical["id"].casefold())
+    if matched_recording is None:
+        return ReleaseResolution(
+            (),
+            "musicbrainz",
+            "Release does not contain the selected Recording ID",
+        )
+    if not artists.issubset(
+        _credit_mbids(matched_recording.get("artist-credit"))
+    ):
+        return ReleaseResolution(
+            (),
+            "musicbrainz",
+            "Release recording Artist ID does not match the selected Artist ID",
+        )
+    group = payload.get("release-group")
+    group = group if isinstance(group, dict) else {}
+    classification = _release_class(payload)
+    if classification is not None:
+        release_class, class_rank = classification
+    else:
+        primary_type = (
+            str(group.get("primary-type") or "release")
+            .strip()
+            .casefold()
+        )
+        release_class = primary_type or "release"
+        class_rank = 3
+    candidate = ReleaseCandidate(
+        recording_id,
+        release_id,
+        next(iter(_mbids(group.get("id"))), ""),
+        release_class,
+        class_rank,
+        0,
+        str(payload.get("title") or "").strip(),
+        _credit_text(payload.get("artist-credit")),
+        artist_mbids_key,
+        str(payload.get("date") or ""),
+    )
     return ReleaseResolution(
-        (),
-        "musicbrainz",
-        last_error or "MusicBrainz attempt budget exhausted",
+        (candidate,),
+        "musicbrainz-manual-release",
+        recording_title=str(matched_recording.get("title") or "").strip(),
+        recording_artist=_credit_text(
+            matched_recording.get("artist-credit")
+        ),
     )
 
 

@@ -1,0 +1,1041 @@
+"""Offline WebGUI regression. Run with Python Playwright and Chromium.
+
+Set SPLINED_TEST_BROWSER_CHANNEL to msedge or chrome to use an installed
+browser. Requests are intercepted locally. No media or database required.
+"""
+from pathlib import Path
+import os
+from playwright.sync_api import sync_playwright
+
+STATIC = Path(__file__).resolve().parents[1] / "webgui" / "static"
+FILES = {p.name for p in STATIC.iterdir() if p.is_file()}
+
+
+def serve(route):
+    name = route.request.url.split("?")[0].split("/")[-1] or "index.html"
+    if name in FILES:
+        return route.fulfill(path=STATIC / name)
+    if name == "fresh":
+        return route.fulfill(content_type="image/svg+xml",
+                             body='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>')
+    return route.fulfill(json={"authenticated": False})
+
+
+def check_comp_album_colors(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 960})
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("() => typeof renderCompWorkspace === 'function' && !!state.server")
+    page.evaluate("""() => {
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.libraryLoading=false;
+      state.libraryMode=state.editorMode="fallback";
+      state.server={authenticated:true, mode:"write",
+        comp_report_policy:{classification:{track_rows:{green:{},blue:{},purple:{}}}},
+        media_classification:{types:{artist_complete:"ARTIST",album_name_mismatched:"ALBUM"},
+          enabled:{artist_complete:true},ranks:{artist_complete:2,album_name_mismatched:4},
+          colors:{artist_complete:["#32DDA0"],album_name_mismatched:["#9834FF"]},disabled:{}}};
+      const album={id:"1960",name:"Billboard Hot 100 Singles of 1960",artist_name:"Various Artists",
+        tracks:100,library_group:"fallback",last_known_comp:{complete:true,mismatched:false}};
+      state.albumsIndex=[album,{...album,id:"misc",library_group:"misc-curated"},
+        {...album,id:"pending",last_known_comp:null},{...album,id:"issue",last_known_comp:{mismatched:true}}];
+      renderLibraryContents();
+    }""")
+    def color(selector):
+        return page.locator(selector).evaluate("e=>getComputedStyle(e).color")
+    row = '#artistList .album-row[data-album-id="1960"] strong'
+    green = "rgb(50, 221, 160)"
+    assert color(row) == green, color(row)
+    assert color('#artistList .album-row[data-album-id="misc"] strong') == green
+    assert color('#artistList .album-row[data-album-id="issue"] strong') == "rgb(152, 52, 255)"
+    assert color('#artistList .album-row[data-album-id="pending"] strong') != green
+    assert page.evaluate('mediaFilterProjection().counts.get("artist_complete")') == 2
+    page.evaluate("""() => {
+      state.album=state.albumsIndex[0];
+      state.fallbackTracks=Array.from({length:100},(_,i)=>({key:"k"+i,file:i+".mp3",
+        status:i===99?"blue":"green",completed:i!==99}));
+      renderLibraryContents(); renderCompWorkspace(); displayProfiles.sync();
+    }""")
+    heading = "#fallbackReport .fallback-report-album strong"
+    assert color(row) != green and color(heading) != green
+    page.evaluate("""() => {
+      const last=state.fallbackTracks[99];
+      applyCompTrackStatus(last,{status:"green",completed:true});
+      patchCompChecks([last]);
+    }""")
+    assert color(heading) == green
+    page.evaluate("()=>{renderCompWorkspace();renderLibraryContents();}")
+    assert color(row) == color("#reportName") == green
+    page.evaluate("""() => {
+      state.fallbackAlbumNameEvidence.set("1960",{tracks:state.fallbackTracks,trackCount:100});
+      state.album=null;state.fallbackTracks=[];state.albumsIndex[0].last_known_comp=null;
+      state.server.media_classification.colors.artist_complete=["#1B9DE5"];
+      renderLibraryContents();
+    }""")
+    assert color(row) == "rgb(27, 157, 229)"
+    page.evaluate("()=>{state.server.media_classification.disabled.key_name=true;renderLibraryContents()}")
+    assert color(row) != "rgb(27, 157, 229)"
+    page.close()
+
+
+def check_edited_artwork(browser):
+    page = browser.new_page(viewport={"width": 1600, "height": 1168}, has_touch=True)
+    page.route("**/*", serve)
+    page.add_init_script("""localStorage.setItem("splined.browser-preview.theme","custom");
+        localStorage.setItem("splined.browser-preview.custom-theme.v1",
+          JSON.stringify({background:"artwork", dimming:100, layout:"expanded"}))""")
+    page.goto("http://localhost/")
+    page.wait_for_function("() => typeof applyPreviewEffects === 'function' && !!state.server")
+    page.evaluate("""() => {
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write",animate_webp_preview:true,
+        comp_report_policy:{classification:{track_rows:{green:{},blue:{},purple:{}}}}};
+      state.editorMode=state.libraryMode="fallback";
+      state.album={id:"chart",name:"Chart",tracks:1};
+      const image=document.createElement("canvas").toDataURL();
+      state.fallbackTrack={key:"blue",file:"Blue.mp3",title:"Blue",status:"green",image};
+      state.fallbackTracks=[state.fallbackTrack];
+      state.fallbackReportExpanded=true;
+      state.queuedDecision={jobId:204,nonce:"prompt",jobKind:"comp",kind:"musicbrainz-results",
+        payload:{album_id:"chart",track_keys:["blue"]},context:{album_id:"chart",track_key:"blue",
+          musicbrainz_retry:{message:"MusicBrainz returned HTTP 503"}},options:[],selectedExisting:0,
+        existingArtwork:[{image,kind:"embedded-track",title:"Chart"}]};
+      renderCompWorkspace(); renderMusicBrainzWorkspace(); renderReview(); displayProfiles.sync();
+      window.preparations=[];
+      postPreview=async (url,body)=>{
+        if(url.includes("thumbnail-preview")) preparations.push(structuredClone(body));
+        return {image,width:768,height:768,prepared_id:"edit-"+preparations.length,sha256:"digest"};
+      };
+      submitQueuedDecision=async value=>{window.written=JSON.parse(value)};
+    }""")
+    retry = page.locator(".musicbrainz-identity .mb-retry")
+    assert retry.inner_text() == "MusicBrainz Retry"
+    style = retry.evaluate("""e=>{const s=getComputedStyle(e);
+      return [s.color,parseFloat(s.fontSize),s.justifySelf,s.textAlign]}""")
+    assert style[0] == "rgb(255, 133, 133)" and style[1] >= 17 and style[2:] == ["start", "left"], style
+    assert page.evaluate("""async () => {
+      await prepareCompThumbnail({announce:false});
+      const img=$("selectedFrame").firstElementChild;
+      renderReview();
+      return img===$("selectedFrame").firstElementChild && !$("themeBackdrop");
+    }""")
+    # Edit after a previous preparation, then embed before the debounce expires.
+    page.evaluate("""async () => {
+      $("adjustArt").click();
+      for(const [key,value] of [["Clarity",27],["Exposure",-14]]) {
+        const tile=document.querySelector('#effectPanel [data-effect="'+key+'"]');
+        tile.click();
+        const range=tile.closest("section").querySelector("input[type=range]");
+        range.value=value;
+        range.dispatchEvent(new Event("input"));
+      }
+      await writeArtworkOnce();
+    }""")
+    edited = {"Clarity": 27, "Exposure": -14}
+    assert page.evaluate("preparations.map(p=>p.adjustments)") == [{}, edited]
+    assert page.evaluate("written.action") == "webgui-embed-existing"
+    assert page.evaluate("written.artwork.prepared_id") == "edit-2"
+    assert page.evaluate("written.artwork.adjustments") == edited
+    assert page.evaluate("""async () => {
+      state.queuedDecision=state.pendingCompWrite=state.fallbackTrack=null;
+      clearCompDerivedPreview();
+      state.editorMode="album"; state.libraryMode="artists";
+      state.album={id:"solo",name:"Local",tracks:1,album_mbid:""};
+      state.selectedCover={image:"/api/image/upload",uploaded:true};
+      renderReview();
+      if($("embedBatchButton").disabled || albumEmbeddingEligible(state.album)) return false;
+      let staged;
+      window.fetch=async (url,options)=>{
+        if(url==="/api/jobs" && options?.method==="POST"){
+          staged=JSON.parse(options.body);
+          return Response.json({already_queued:true});
+        }
+        return Response.json([]);
+      };
+      await stageAlbumOnce();
+      return staged.kind==="embed-album" && staged.payload.owner_selected === true &&
+        staged.payload.image==="/api/image/upload" && !$("themeBackdrop");
+    }""")
+    page.close()
+
+
+def exercise(browser):
+    check_edited_artwork(browser)
+    check_comp_album_colors(browser)
+    page = browser.new_page(viewport={"width": 1280, "height": 960})
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("() => typeof applyPreviewEffects === 'function' && !!state.server")
+    page.evaluate("""() => {
+      document.body.className='authenticated';
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write",comp_report_policy:{classification:{track_rows:{green:{},blue:{},purple:{}}}}};
+      state.editorMode="fallback";
+      state.libraryMode="fallback";
+      state.album={id:"x",name:"Test compilation",tracks:994};
+      state.fallbackTracks=Array.from({length:994},(_,i)=>({key:"k"+i,title:"Song "+i,file:i+" - Song "+i+".mp3",status:"blue",checking:true}));
+      state.fallbackReportExpanded=true;
+      state.jobs=Array.from({length:200}, (_,i)=>({id:i,kind:"comp",state:"done"}));
+      document.documentElement.dataset.library="closed";
+      renderCompWorkspace();
+      renderProcessingStatus();displayProfiles.sync();
+    }""")
+
+    page.wait_for_selector("#trackSearch")
+    page.evaluate("""() => {
+      const list=$("fallbackReport");
+      list.scrollTop = 12500;
+      window.keep=list.children[270];
+      window.unchanged=list.children[401].firstElementChild;
+      window.oldScroll=list.scrollTop;
+      window.patch = (i,status,match=false) => {
+        const item=state.fallbackTracks[i];
+        applyCompTrackStatus(item,{status,completed:status==="green",cover_match_sha256:match?"digest":"",
+          artwork_present:true,album_cover_match:status==="blue"});
+        patchCompChecks([item]);
+      };
+      patch(1,"green",true);
+      patch(500,"green");
+      patch(6,"blue");
+    }""")
+    assert page.evaluate("""()=>keep===$("fallbackReport").children[270]
+      && unchanged===$("fallbackReport").children[401].firstElementChild
+      && oldScroll>0 && $("fallbackReport").scrollTop===oldScroll
+      && $("trackProgress").textContent==="2 of 994 verified"
+      && $("coverMatch").textContent.includes("(1)")""")
+    page.evaluate("""()=>{$("needsArt").click(); patch(99,"green",true)}""")
+    # Only the one checked placeholder belongs here, not 990 unchecked tracks.
+    assert page.locator(".fallback-track:not([hidden])").count() == 1
+    assert page.locator("#needsArt").inner_text().endswith("(1)")
+    page.evaluate("""()=>{$("coverMatch").click(); patch(54,"green",true)}""")
+    assert page.locator(".fallback-track:not([hidden])").all_text_contents()[1].find("Song 54") >= 0
+    page.evaluate("""()=>{ $("allTracks").click(); state.csrf="test";
+      window.metrics=[]; const priorFetch=window.fetch;
+      window.fetch=(url,opts)=>{
+        if(url==="/api/audit/events")metrics.push(JSON.parse(opts.body));
+        return priorFetch(url,opts);
+      }
+    }""")
+    page.locator("#trackSearch").fill("Song 83")
+    page.wait_for_function("""()=>compRowView.visible.length===11""")
+    assert page.locator(".fallback-track:not([hidden])").count() == 11
+    page.evaluate("""()=>{ $("fallbackReport").dispatchEvent(new Event("scroll")); }""")
+    page.evaluate("""()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      responsiveness.flush();resolve();
+    })))""")
+    assert page.evaluate("""()=>metrics.some(m=>m.action==="browser-responsiveness" &&
+        m.details.input.count && m.details.scroll.count && !JSON.stringify(m).includes("Song 83"))""")
+    page.evaluate("""() => {
+      $("trackSearch").value="";
+      renderCompWorkspace(true);
+    }""")
+
+    # The album family goes above both compilations even when the artist's
+    # collection sorts first by ID. Filtering must preserve the release index.
+    for advanced in (False, True):
+        page.evaluate("""advanced => {
+          state.fallbackTrack={...state.fallbackTracks[6]};
+          const base={recording_artist:"Mary Wells",release_artist:"Mary Wells",score:"100",
+            release_class:"Compilation"};
+          state.queuedDecision={
+            jobId:204,nonce:"prompt",jobKind:"comp",kind:"musicbrainz-results",
+            payload:{album_id:"x",track_keys:["k6"]},context:{track_key:"k6",advanced_search:advanced},
+            options:[
+              {...base,id:"a",title:"Early Classics"},
+              {...base,id:"b",title:"Love Songs",release_artist:"Various Artists",artist_album:"0"},
+              {...base,id:"c",title:"The One Who Really Loves You",release_class:"Album",
+                artist_album:"1",score:advanced?"100":"94"},
+            ],selectedResult:2,
+          };
+          renderMusicBrainzWorkspace();
+        }""", advanced)
+        results = page.locator("#musicbrainzReview .musicbrainz-release-row")
+        assert results.count() == 3 and results.first.get_attribute("data-release-index") == "2"
+        assert results.first.get_attribute("aria-pressed") == "true"
+        assert results.locator("strong").first.inner_text() == "The One Who Really Loves You"
+        page.locator("#musicbrainzReview .musicbrainz-filter select").last.select_option(label="Album")
+        assert results.count() == 1 and results.first.get_attribute("data-release-index") == "2"
+
+    # Hold a selected cover request open. A passing hover must not fetch,
+    # and neither clicking nor submitting Advanced IDs can race the preview.
+    page.evaluate("""() => {
+      window.beforePreview = window.fetch;
+      window.previewCalls = [];
+      window.fetch = (url,options) => {
+        if (url === "/api/musicbrainz/artwork-preview" || url === "/api/jobs/action") {
+          previewCalls.push(url);
+          return new Promise(resolve => {window.finishPreview = resolve});
+        }
+        return beforePreview(url,options);
+      };
+      state.queuedDecision.selectedResult=null;
+      state.queuedDecision.releaseTypeFilter="";
+      renderMusicBrainzWorkspace();
+      const rows=$("musicbrainzReview").querySelectorAll(".musicbrainz-release-row");
+      rows[1].dispatchEvent(new Event("pointerenter"));
+      rows[1].dispatchEvent(new Event("pointerleave"));
+    }""")
+    page.wait_for_timeout(250)
+    assert page.evaluate("previewCalls") == []
+    results.first.evaluate("row=>row.click()")
+    assert page.evaluate("""()=>processingBlocked() && $("processingPhase").textContent==="In process"
+      && $("processingDetail").textContent.includes("MusicBrainz cover")
+      && $("musicbrainzButton").getAttribute("aria-disabled")==="true" """)
+    page.evaluate("""()=>{
+      const form=$("musicbrainzReview").querySelector(".musicbrainz-authority-fields");
+      form.elements.artist.value="Artist";
+      form.elements.artist.dispatchEvent(new Event("input"));
+      form.requestSubmit();
+      $("musicbrainzButton").click();
+    }""")
+    assert page.evaluate("previewCalls") == ["/api/musicbrainz/artwork-preview"]
+    page.evaluate("""()=>{window.fetch=beforePreview; finishPreview(Response.json({image:""}))}""")
+    page.wait_for_function("()=>!processingBlocked()",timeout=3000)
+
+    # Leaving a row after its hover fetch started cancels precisely that
+    # preview. A late result cannot be used by the next selection.
+    page.evaluate("""()=>{
+      window.hoverRequests=[];
+      window.fetch=(url,opts)=>{
+        if (url==="/api/musicbrainz/artwork-preview") {
+          hoverRequests.push(JSON.parse(opts.body).search_id);
+          window.hoverSignal=opts.signal;
+          return new Promise((resolve,reject)=>opts.signal.addEventListener("abort",
+            ()=>reject(new DOMException("aborted","AbortError"))));
+        }
+        if (url==="/api/search/album/cancel") {
+          hoverRequests.push(JSON.parse(opts.body).search_id);
+          return Promise.resolve(Response.json({cancelled:true}));
+        }
+        return beforePreview(url,opts);
+      };
+      const decision=state.queuedDecision;
+      decision.selectedResult=null;
+      previewMusicBrainzResult(decision,1);
+      $("musicbrainzReview").querySelector('[data-release-index="1"]').dispatchEvent(new Event("pointerleave"));
+    }""")
+    page.wait_for_function("()=>hoverSignal.aborted && !coverActivity",timeout=3000)
+    assert page.evaluate("""()=>hoverRequests.length===2 && hoverRequests[0]===hoverRequests[1]
+      && !state.queuedDecision.options[1].artwork_preview_error""")
+    page.evaluate("()=>{window.fetch=beforePreview}")
+
+    # Album COMP reports have no focused artist. Exercise the actual cards
+    # and confirmation dialog before shortening the thousand-row fixture.
+    page.evaluate("""() => {
+      state.fallbackTrack={...state.fallbackTracks[6]};
+      state.queuedDecision={
+        jobId:204, nonce:"prompt", jobKind:"comp", kind:"musicbrainz-results",
+        payload:{album_id:"x",track_keys:["k6"]}, context:{local_first:true,track_key:"k6"},
+        options:[], existingArtwork:[
+          {kind:"artist-album-cover", title:"Local record", comp_match:"navidrome",album_ref:"one",
+           match_keys:["k6","k500","outside"]},
+          {kind:"embedded-track",title:"Verified song",verified_comp:true,comp_match:"navidrome",
+           album_ref:"two",match_keys:["k6"]},
+          {kind:"embedded-track",title:"Current embedded cover"},
+        ],
+      };
+      renderMusicBrainzWorkspace();
+    }""")
+    buttons = page.locator("#musicbrainzReview button").filter(has_text="Prefer for matches")
+    assert buttons.all_text_contents() == ["Prefer for matches (2)", "Prefer for matches (1)"]
+    for index, count in enumerate((2, 1)):
+        buttons.nth(index).evaluate("button => button.click()")
+        dialog = page.locator(".comp-match-dialog[open]")
+        dialog.wait_for()
+        checks = dialog.locator(".comp-match-list input")
+        assert checks.count() == count and checks.first.is_checked()
+        embed = dialog.locator(".album-category-save")
+        assert embed.inner_text() == "Embed matches (1)"
+        if count == 2:
+            assert not checks.last.is_checked()
+            checks.last.check()
+            assert embed.inner_text() == "Embed matches (2)"
+        dialog.get_by_text("Cancel", exact=True).click()
+        dialog.wait_for(state="detached")
+    page.evaluate("""() => {
+      state.queuedDecision=null;state.fallbackTrack=null;renderMusicBrainzWorkspace();
+    }""")
+
+    # A local scan is read-only. Apply sends only the selected report keys,
+    # and originals require a second selection and a separate confirmation.
+    page.evaluate("""() => {
+      window.savedFetch=fetch;window.savedReview=reviewJob;window.requests=[];
+      const local=[6,7,8,500].map((i,j)=>{
+        const size=[900,1200,1600,1200][j];
+        return Object.assign(state.fallbackTracks[i],{checking:false,width:size,height:size,artwork_present:true,
+          album_cover_match:i!==500,
+          thumbnail:"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/%3E"});
+      });
+      const artwork={image:local[0].thumbnail,width:1800,height:1800,side:1200,originals:[]};
+      window.previewReads=[];
+      window.fetch=async (url,options)=>{
+        if (String(url).startsWith("/api/fallback/track?")) {
+          previewReads.push(url);
+          return Response.json({image:artwork.image+"#large"});
+        }
+        if(options?.method!=="POST" || !["/api/jobs","/api/comp/local-matches"].includes(url))return savedFetch(url,options);
+        requests.push({url,payload:JSON.parse(options.body)});
+        if(url==="/api/comp/local-matches")return Response.json([
+          {...artwork,ref:"saved",title:"Radio",artist:"Solo",album_artist:"Various Artists",
+            keys:["k6"],verified_comp:true,preview_track:{album_id:"radio",key:"source6"}},
+          {...artwork,ref:"album",title:"Original album",artist:"Solo",keys:["k6"],
+            originals:[{key:"original",title:"Song 6",artist:"Solo",keys:["k6"]}]},
+          {...artwork,ref:"extra",title:"original  ALBUM",artist:"SOLO",keys:["k500"],width:900,height:900},
+          {...artwork,ref:"large",title:"Radio",artist:"Trio",album_artist:"Various Artists",
+            keys:["k8"],verified_comp:true,width:2100,height:2100},
+          {...artwork,ref:"second",title:"Second",artist:"Duo",keys:["k7"],width:800,height:800},
+          {...artwork,ref:"third",title:"Third",artist:"Trio",keys:["k8"]}
+        ]);
+        return Response.json({id:"apply"});
+      };
+      reviewJob=async id=>{if(id!=="apply")throw Error(id)};
+      window.localLaunch=launchFallback(null,"",local);
+    }""")
+    dialog = page.locator(".local-match-dialog[open]")
+    dialog.wait_for(timeout=4000)
+    assert page.evaluate("requests.map(r=>r.url)") == ["/api/comp/local-matches"]
+    selected = dialog.locator(".local-match-track input")
+
+    def checked():
+        return selected.evaluate_all("rows=>rows.map(r=>r.checked)")
+
+    assert checked() == [False, False, False, False]
+    grades = dialog.locator(".local-match-badge")
+    assert grades.evaluate_all("badges=>badges.map(b=>b.dataset.grade)") == ["below", "ready", "convert", "below"]
+    assert grades.last.inner_text() == "2 tracks · 1200 × 1200"
+    assert dialog.locator(".local-match-family").all_text_contents() == [
+        "Artist album families · 3", "Various artists & verified COMP · 1"]
+    assert grades.first.inner_text() == "2 tracks · 1200 × 1200"
+    pairs = dialog.locator(".local-match-pair")
+    assert pairs.nth(1).locator(".current").inner_text().endswith("1200 × 1200")
+    assert pairs.nth(1).locator(".chosen").inner_text().endswith("800 × 800")
+    assert pairs.nth(1).locator("img").count() == 2
+    albums = dialog.locator(".local-match-source input")
+    assert albums.count() == 4 and not page.evaluate("previewReads.length")
+    # Preview a source and a track without modifying checks or starting any jobs.
+    zoom = dialog.locator(".local-match-zoom[open]")
+    dialog.locator(".local-match-source button").first.click()
+    zoom.get_by_text("Close", exact=True).click()
+    assert not albums.first.is_checked()
+    pairs.first.locator(".current button").click()
+    zoom.locator("img[src$='#large']").wait_for(timeout=4000)
+    zoom.get_by_text("Close", exact=True).click()
+    assert page.evaluate("previewReads") == ["/api/fallback/track?id=x&key=k6"]
+    assert checked() == [False, False, False, False]
+    apply = dialog.locator(".local-match-apply")
+    matched = dialog.get_by_text("Select Matched", exact=True)
+    unmatch = dialog.get_by_text("Unmatch Select", exact=True)
+    select_all = dialog.get_by_text("Select All", exact=True)
+    matched.click()
+    assert checked() == [False, True, False, False] and select_all.is_visible()
+    unmatch.click()
+    assert checked() == [False, False, False, False] and matched.is_visible()
+    select_all.click()
+    assert checked() == [True, True, True, False] and apply.is_disabled()
+    covers = dialog.locator(".local-match-track select")
+    search = dialog.locator(".local-match-heading input")
+    search.fill("Song 7")
+    assert covers.first.is_hidden() and dialog.locator(".local-match-source:visible").count() == 1
+    dialog.locator(".local-match-resolve").click()
+    assert covers.first.evaluate("el=>el===document.activeElement") and search.input_value() == ""
+    select_all.click()
+    dialog.get_by_text("Clear selection", exact=True).click()
+    assert checked() == [False, False, False, False]
+
+    # Combined cards retain the correct reference per song, never the lead
+    # cover for all songs. Higher resolution wins before artist-family ties.
+    prefer = dialog.get_by_text("Select Preferred", exact=True)
+    clear = dialog.get_by_text("Unselect Preferred", exact=True)
+    prefer.click()
+    assert checked() == [True, True, True, False] and apply.is_enabled()
+    assert unmatch.is_visible() and select_all.is_visible()
+    assert covers.evaluate_all("items=>items.map(e=>e.value)") == ["album", "second", "large", "extra"]
+    assert albums.evaluate_all("items=>items.every(e=>e.checked)")
+    clear.click()
+    assert checked() == [False, False, False, False] and prefer.is_enabled()
+    assert covers.first.input_value() == ""
+    albums.last.check()
+    assert covers.first.input_value() == "saved" and covers.nth(2).input_value() == "large"
+    pairs.first.locator(".chosen button").click()
+    zoom.locator("img[src$='#large']").wait_for(timeout=4000)
+    zoom.get_by_text("Close", exact=True).click()
+    assert page.evaluate("previewReads.at(-1)") == "/api/fallback/track?id=radio&key=source6"
+    albums.first.check()
+    assert covers.first.input_value() == "album"
+    albums.first.uncheck()
+    assert covers.first.input_value() == "saved"
+    albums.last.uncheck()
+    assert checked() == [False, False, False, False]
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert dialog.evaluate("d=>d.scrollWidth<=d.clientWidth")
+    dialog.locator(".local-match-switch button").first.click()
+    album_search = dialog.locator(".local-match-tools input")
+    album_search.fill("dUO")
+    assert dialog.locator(".local-match-source:visible").count() == 1
+    album_search.fill("ORIGINAL album")
+    assert dialog.locator(".local-match-source:visible").count() == 1
+    prefer.click()
+    assert covers.first.is_visible() and covers.first.input_value() == "album"
+    assert dialog.locator(".local-match-track:visible").count() == 4
+    assert pairs.first.locator(".chosen").inner_text().endswith("1800 × 1800")
+    assert checked() == [True, False, False, False] and apply.is_enabled()
+    page.set_viewport_size({"width": 1280, "height": 960})
+    dialog.locator("summary").click()
+    original = dialog.locator(".local-match-originals input")
+    original.wait_for(timeout=4000)
+    assert original.count() == 1 and not original.is_checked()
+    original.check()
+    assert apply.inner_text() == "Apply Results (2)"
+    page.once("dialog", lambda d: d.dismiss())
+    apply.click()
+    assert dialog.is_visible() and page.evaluate("requests.length") == 1
+    page.once("dialog", lambda d: d.accept())
+    apply.click()
+    page.evaluate("() => localLaunch")
+    assert page.evaluate("requests[1]") == {"url": "/api/jobs", "payload": {"kind": "comp", "payload": {
+        "album_id": "x", "track_keys": ["k6"], "local_matches": [
+            {"ref": "album", "track_keys": ["k6"], "verified_keys": [],
+             "original_keys": ["original"], "confirm_originals": True}]}}}
+    page.evaluate("() => {window.fetch=savedFetch;reviewJob=savedReview}")
+
+    # All Tracks remains available for browsing. Only unfinished destinations
+    # can enter Local Matches, even if the search changed after the last render.
+    previews = []
+
+    def still(route):
+        previews.append(route.request.url)
+        route.fulfill(content_type="image/svg+xml", body='<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>')
+
+    page.route("**/api/image/animated*", still)
+    page.evaluate("""() => {
+      window.allRows=state.fallbackTracks;
+      state.fallbackTracks=[6,7,8,500].map(i=>allRows[i]);
+      state.server.animate_webp_preview=true;
+      state.compFilter="allTracks";
+      window.localRequests=[];
+      window.fetch=async (url,opts)=>{
+        if(url!=="/api/comp/local-matches")return savedFetch(url,opts);
+        localRequests.push(JSON.parse(opts.body).tracks.map(t=>t.track_key));
+        return Response.json([{ref:"saved",title:"Saved source",artist:"Solo",verified_comp:true,
+          image:"/api/image/animated",side:1200,width:1800,height:1800,originals:[],keys:["k6","k7","k8","k500"]}]);
+      };
+      renderCompWorkspace();
+    }""")
+    local_button = page.locator("#reportLocal")
+    assert not local_button.evaluate("b=>b.hidden")
+    local_button.evaluate("b=>b.click()")
+    dialog.wait_for(timeout=4000)
+    assert page.evaluate("localRequests[0].sort()") == ["k6", "k7", "k8"]
+    assert selected.count() == 3 and not dialog.get_by_text("Review individually").is_visible()
+    assert dialog.locator(".local-match-badge").all_text_contents() == ["3 tracks · 1200 × 1200"]
+    dialog.get_by_text("Select Preferred", exact=True).click()
+    assert apply.inner_text() == "Apply Results (3)"
+    dialog.locator(".local-match-source button img").first.wait_for(timeout=4000)
+    dialog.locator(".local-match-source button").first.click()
+    zoom.locator("img[src$='?comp_preview=large']").wait_for(timeout=4000)
+    zoom.get_by_text("Close", exact=True).click()
+    assert any(url.endswith("?comp_preview=thumb") for url in previews)
+    assert all("?comp_preview=" in url for url in previews)
+    assert page.evaluate("imageSource('/api/image/animated')") == "/api/image/animated"
+    dialog.get_by_text("Cancel", exact=True).click()
+    page.wait_for_function("()=>!state.launchActive")
+    page.locator("#trackSearch").fill("Song 7")
+    local_button.evaluate("b=>b.click()")
+    dialog.wait_for(timeout=4000)
+    assert page.evaluate("localRequests[1]") == ["k7"] and selected.count() == 1
+    dialog.get_by_text("Cancel", exact=True).click()
+    page.wait_for_function("()=>!state.launchActive")
+    page.evaluate("""async () => {
+      await reviewLocalMatches([allRows[500]], null, true);
+      state.fallbackTracks=allRows;
+      $("trackSearch").value="";
+      window.fetch=savedFetch;
+      renderCompWorkspace();
+    }""")
+    assert page.evaluate("localRequests.length") == 2
+
+    # Manual review includes unfinished individual fronts on All Tracks.
+    # Untouched tracks and reset covers are in Needs art. Never search a
+    # preferred-size picture awaiting verification or a cover in Cover Match.
+    page.evaluate("""async () => {
+      const check=(ok, msg)=>{if(!ok)throw Error(msg)};
+      const items=["Johnny Angel","The Loco-Motion","Hey Baby","The Wanderer","Missing","Saved"].map((title,i)=>({
+        title,key:"track"+i,file:i+".mp3",status:i===5?"green":"blue",completed:i===5,
+        side:1200,width:i===1||i===3?900:1200,height:i===1||i===3?900:1200,
+        artwork_present:i!==4,save_existing_sha256:i<2?"a".repeat(64):"",
+        album_cover_match:i===2||i===3,reapply_matching:i===2,cover_match_sha256:i===5||i===3?"digest":""
+      }));
+      const sent=[];
+      const review=reviewJob;
+      reviewJob=async()=>{};
+      window.fetch=async (url,opts)=>{
+        const data=JSON.parse(opts.body);
+        sent.push(url==="/api/comp/local-matches"?data.tracks.map(t=>t.track_key)
+          :url==="/api/jobs"?data.payload.track_keys:data.groups[0].track_keys);
+        return Response.json(url==="/api/comp/local-matches"?[]:{id:"test"});
+      };
+      try {
+        for(const artist of [false,true]){
+          state.fallbackTracks=items;
+          state.compReportVisible=artist;
+          state.artist=artist?{id:"artist"}:null;
+          state.compGroups=artist?[{id:"comp",name:"Billboard",tracks:items}]:[];
+          state.editorMode=artist?"artist":"fallback";
+          renderCompWorkspace();
+          state.compFilter="needsArt";
+          renderCompWorkspace();
+          check(compRowView.visible.map(r=>r.track.key).join()==="track0,track1,track2,track4","Needs art scope");
+          check(compRowLabel(items[2])==="Ready to rematch"&&compRowLabel(items[3])==="Cover Match","Reset label");
+          check($("reportSave").textContent==="Save COMP (2)" && compRowView.covers===2,"Separate counts");
+          if(artist)await launchArtistComp(); else await launchFallback();
+          check(sent.splice(0).map(keys=>keys.join()).join("|")==="track1,track2,track4|track1,track2,track4","Discovery scope");
+          state.compFilter="allTracks";
+          if(artist)await launchArtistComp(); else await launchFallback();
+          check(!sent.length,"All tracks cannot start Launch Review");
+          check(compSaveTargets(compReportGroups()).targets.map(t=>t.track_key).join()==="track0,track1","Save scope");
+        }
+      } finally {
+        window.fetch=savedFetch; reviewJob=review;
+        state.editorMode="fallback";state.artist=null;state.compReportVisible=false;state.compGroups=[];
+        state.fallbackTracks=allRows;
+        renderCompWorkspace();
+      }
+    }""")
+
+    # Billboard 1962. The old shared picture differs from cover.png.
+    # Click the real controls in both scopes, including a narrowed search.
+    page.evaluate("""async () => {
+      const check=(ok,msg)=>{if(!ok)throw Error(msg)};
+      const tracks=Array.from({length:100},(_,i)=>({
+        key:"t"+i, title:"Title "+i, file:i+".mp3", artist:"Artist "+i, side:1200,
+        width:i<69?1024:1200, height:i<69?1024:1200, artwork_present:true,
+        status:i<71?"blue":"green", completed:i>=71, album_cover_match:false,
+        save_existing_sha256:i<69?"a".repeat(64):i<71?"b".repeat(64):""
+      }));
+      const sent=[], review=reviewJob, priorAlbum=state.album, confirmReset=window.confirm;
+      window.confirm=()=>true;
+      reviewJob=async()=>{};
+      window.fetch=async(url,opts)=>{
+        if(!opts?.body)return savedFetch(url,opts);
+        const data=JSON.parse(opts.body);
+        if(url==="/api/audit/events")return Response.json({});
+        if(url==="/api/fallback/reset-cover-matches") {
+          check(data.confirmed&&data.tracks.every(t=>t.pending&&t.shared&&t.sha256==="a".repeat(64)),"Reset evidence");
+          sent.push(["reset",data.tracks.map(t=>t.track_key)]);
+          return Response.json({reopened:data.tracks.length,thumbnails:{}});
+        }
+        if(url==="/api/comp/local-matches") {
+          sent.push(["local",data.tracks.map(t=>t.track_key)]);
+          return Response.json([]);
+        }
+        if(url==="/api/jobs"||url==="/api/jobs/comp-batch") {
+          sent.push(["review",(data.payload||data.groups[0]).track_keys]);
+          return Response.json({id:"test"});
+        }
+        throw Error("Unexpected action "+url);
+      };
+      try {
+        for(const artist of [false,true]){
+          for(const t of tracks.slice(0,69))Object.assign(t,{reapply_matching:false,album_cover_match:false,
+            save_existing_sha256:"a".repeat(64),front_sha256:"a".repeat(64)});
+          state.fallbackTracks=tracks;
+          state.compReportVisible=artist;
+          state.album=artist?null:{id:"comp",name:"Charts",tracks:100};
+          state.artist=artist?{id:"artist",name:"Artist",albums:[]}:null;
+          state.compGroups=artist?[{id:"comp",name:"Charts",tracks}]:[];
+          state.editorMode=state.libraryMode=artist?"artist":"fallback";
+          state.compFilter="allTracks";
+          renderCompWorkspace();displayProfiles.sync();
+          check(!sent.length,"Opening a report must not launch work");
+          check($("reportLocal").hidden&&$("reportLaunch").hidden,"All tracks stays a browser");
+          check($("reportSave").textContent==="Save COMP (2)"&&compRowView.needsArt===2&&compRowView.covers===69&&
+            compRowView.visible.length===100&&compRowView.verified===29,"Hold shared covers for review");
+          check(compRowLabel(tracks[0])==="Shared artwork · Review","Shared front label");
+          $("coverMatch").click();
+          check(compRowView.visible.length===69&&!$("reportResetMatches").hidden,"Review all 69");
+          await $("reportResetMatches").onclick();
+          check(sent.length===1&&sent[0][0]==="reset"&&sent[0][1].length===69,"Explicit reset only");
+          sent.length=0;
+          check(state.compFilter==="needsArt"&&compRowView.needsArt===71&&compRowView.covers===0,"Reset switches tabs");
+          check(!$("reportLocal").hidden&&!$("reportLaunch").hidden,"Both manual controls after reset");
+          await $("reportLocal").onclick();
+          check(sent.length===1&&sent[0][0]==="local"&&sent[0][1].length===69&&
+            sent[0][1].every(key=>Number(key.slice(1))<69),"Local targets exclude verified tracks");
+          sent.length=0;
+          $("trackSearch").value="Title 67";searchCompRows();
+          await $("reportLaunch").onclick();
+          check(JSON.stringify(sent)===JSON.stringify([["local",["t67"]],["review",["t67"]]]),"Launch scope");
+          sent.length=0;
+          $("trackSearch").value="Title 99";searchCompRows();
+          check($("reportLocal").hidden&&$("reportLaunch").hidden,"No broadening a verified-only search");
+          $("trackSearch").value="";searchCompRows();
+        }
+        const copies=tracks.slice(0,2).map(t=>({...t,artist:"Solo",reapply_matching:false,
+          album_cover_match:false,save_existing_sha256:"a".repeat(64)}));
+        check(compSaveTargets([{tracks:copies}]).targets.length===2,"Same-artist artwork remains eligible");
+        check(compSaveTargets(copies.map((t,i)=>({tracks:[{...t,artist:String(i)}]}))).targets.length===2,"Album scope");
+        for(const side of [1200,1024]) {
+          const preferred=copies.map((t,i)=>({...t,artist:String(i),width:side,height:side,side}));
+          check(compSaveTargets([{tracks:preferred}]).targets.length===2,"Verify existing preferred artwork");
+          check(preferred.every(t=>compRowLabel(t)==="Ready to save"&&!compLocalTarget(t)&&!compReviewTarget(t)),
+            "Preferred-size fronts never enter bulk discovery");
+        }
+        // Matching size alone never puts an image into Cover Match.
+        // A previously saved matching image stays there after a size change.
+        const saved={...tracks[80],cover_match_sha256:"d".repeat(64)};
+        const oldSize={...saved,key:"old",status:"purple",width:1024,height:1024,album_cover_match:true};
+        const untouched={...oldSize,key:"pending",status:"blue",completed:false};
+        check(!compCoverMatch(tracks[81])&&compCoverMatch(untouched),"Match by picture");
+        for(const track of [saved,oldSize,untouched]) {
+          check(compCoverMatch(track)&&!compNeedsArt(track)&&!compReviewTarget(track),"Cover recovery");
+          applyCompTrackStatus(track,{status:"blue",completed:false,cover_match_sha256:"",album_cover_match:true,
+            reapply_matching:true,save_existing_sha256:""});
+          check(!compCoverMatch(track)&&compNeedsArt(track)&&compLocalTarget(track),"Reset moves to Needs art");
+        }
+      } finally {
+        window.fetch=savedFetch;reviewJob=review;state.album=priorAlbum;window.confirm=confirmReset;
+        state.editorMode=state.libraryMode="fallback";state.artist=null;state.compReportVisible=false;state.compGroups=[];
+        state.fallbackTracks=allRows;renderCompWorkspace();displayProfiles.sync();
+      }
+    }""")
+
+    # Mixed report. Verification removes three rows from Needs art while
+    # keeping the 432 reset tracks and one skipped song.
+    page.evaluate("""() => {
+      state.compFilter="needsArt";
+      state.fallbackTracks=allRows.map((t,i)=>({
+        key:t.key, title:t.title, file:t.file, status:i<558?"green":i===558?"purple":"blue",
+        completed:i<559, repairable:i===558, reapply_matching:i>=562, skipped:i===561,
+        artwork_present:true, album_cover_match:i>=562,
+        width:i===558?1800:i===559?1024:1200,height:i===558?1800:i===559?1024:1200,side:1200,
+        save_existing_sha256:i>=558 && i<=560?"a".repeat(64):""
+      }));
+      window.savedPreview=state.fallbackTrack={...state.fallbackTracks[559]};
+      window.saves=[];
+      window.fetch=async (url,options)=>{
+        if(url!=="/api/fallback/save-existing-artwork") return savedFetch(url,options);
+        saves.push(JSON.parse(options.body));
+        return Response.json(saves[0].tracks.map(t=>({...t,saved:true,resized:t.track_key!=="k560",
+          width:1200,height:1200,bytes:1000,artwork_sha256:"b".repeat(64)})));
+      };
+      renderCompWorkspace();displayProfiles.sync();
+    }""")
+    save = page.locator("#reportSave")
+    rematch = page.locator("#reportReapply")
+    assert rematch.is_visible() and rematch.inner_text() == "Reapply Matching (432)"
+    assert page.locator("#needsArt").inner_text().endswith("(436)")
+    assert page.locator(".fallback-track:not([hidden])").count() == 436
+    assert page.evaluate("fallbackCompLaunchTargets().map(t=>t.key)") == [f"k{i}" for i in range(558,994) if i != 560]
+    assert save.is_visible() and save.inner_text() == "Save COMP (3)"
+    assert page.evaluate("compRowLabel(state.fallbackTracks[559])") == "Resize on save"
+    assert local_button.is_visible() and page.locator("#reportLaunch").is_visible()
+    save.click(timeout=3000)
+    page.wait_for_function("()=>saves.length===1 && !state.compBusy")
+    assert page.evaluate("saves[0]") == {
+        "artist_id": "", "musicbrainz_retry": False, "accept_existing": True,
+        "tracks": [{"album_id": "x", "track_key": "k558", "sha256": "a" * 64, "repair": True},
+                   {"album_id": "x", "track_key": "k559", "sha256": "a" * 64},
+                   {"album_id": "x", "track_key": "k560", "sha256": "a" * 64}],
+    }
+    assert page.evaluate("state.fallbackTracks.slice(558,561).map(t=>t.width)") == [1200,1200,1200]
+    assert page.evaluate("savedPreview.height===1200 && !state.fallbackTrack")
+    assert page.locator("#trackProgress").inner_text() == "561 of 994 verified"
+    assert page.locator("#needsArt").inner_text().endswith("(433)")
+    assert save.is_hidden() and rematch.is_visible() and rematch.inner_text() == "Reapply Matching (432)"
+    assert page.evaluate("compRowLabel(state.fallbackTracks[561])") == "Skipped"
+    page.evaluate("""() => {
+      window.fetch=savedFetch;
+      state.fallbackTrack=null;
+      state.fallbackTracks=allRows;
+      state.compFilter="allTracks";
+      renderCompWorkspace();
+    }""")
+
+    page.evaluate("""async () => {
+      const check=(ok, msg)=>{if(!ok)throw Error(msg)};
+      const tracks=state.fallbackTracks.slice(0,9);
+      state.fallbackTracks=tracks;
+      state.album.tracks=tracks.length;
+      const targets=tracks.map(track=>({albumId:"x",track}));
+      let reads=0, outstanding=0, peak=0;
+      const originalFetch=window.fetch;
+      window.fetch=async (url, options)=>{
+        if (!url.includes("track-status")) return originalFetch(url,options);
+        reads++;
+        outstanding++;
+        peak=Math.max(peak,outstanding);
+        await new Promise(resolve=>setTimeout(resolve,1));
+        outstanding--;
+        return Response.json({status:"green",completed:true,cover_match_sha256:"digest"});
+      };
+      const completed=await checkCompTracks(targets,()=>true, changed=>{
+        patchCompChecks(changed);
+        stopCompReads();
+      });
+      check(!completed && reads===3 && tracks.filter(track=>track.checkStopped).length===6,"Stop checks");
+      await checkCompTracks(targets.slice(3),()=>true,patchCompChecks);
+      renderCompWorkspace();
+      check(peak===3 && reads===9 && $("trackProgress").textContent==="9 of 9 verified","Resume checks");
+      check($("reportLaunch").hidden && $("reportSave").hidden && $("reportLocal").hidden,"No local review after completion");
+      state.compFilter="coverMatch";
+      $("trackSearch").value="Song 3";
+      searchCompRows();
+      check(compRowView.visible.length===1 && $("reportReapply").textContent.endsWith("(1)"),"Reapply scope");
+      state.fallbackTrack={...tracks[3]};
+      showCompSelection(tracks[3]);
+      check(!$("trackSteps").hidden && $("nextTrack").disabled,"Filtered selection");
+      state.jobs=[{id:1,kind:"comp",state:"running"}];
+      renderProcessingStatus();
+      check(compRowView.selected.row.getAttribute("aria-disabled")==="true","Lock");
+      state.jobs[0].progress={message:"Checking track credits · Johnny Angel"};
+      displayProfiles.syncStop();
+      check($("searchStatus").textContent==="Checking credits","Credit check shown as art search");
+      state.jobs=[{id:2,kind:"embed-album",state:"staged",payload:{album_id:"x",name:"Test",tracks:9}}];
+      state.queueControls={};
+      renderProcessingStatus();
+      check(!compRowView.selected.row.hasAttribute("aria-disabled"),"Unlock");
+      renderQueue();
+      const card=$("embedQueue").firstElementChild;
+      renderQueue();
+      check(card===$("embedQueue").firstElementChild,"Staged card churn");
+      state.jobs[0].state="running";
+      renderQueue();
+      check(card!==$("embedQueue").firstElementChild,"Stale card");
+      state.jobs=[];
+      state.editorMode="artist";
+      state.artist={id:"artist"};
+      state.compReportVisible=true;
+      state.compGroups=[{id:"a",name:"One",tracks:tracks.slice(0,4)},{id:"b",name:"Two",tracks:tracks.slice(4)}];
+      renderCompWorkspace();
+      const row=compRowView.entries.get(tracks[7]).row;
+      state.compTrack={...tracks[7],albumId:"b"};
+      showCompSelection(tracks[7]);
+      check(row.getAttribute("aria-current")==="true" && $("trackPosition").textContent==="8 / 9","Artist navigation");
+      state.compFilter="needsArt";
+      for(const t of tracks)t.checking=true;
+      renderCompWorkspace();
+      patch(0,"green");
+      patch(4,"green");
+      check(!compRowView.visible.length && compRowView.sections.every(s=>s.verified===1),"Artist counters");
+      patch(5,"blue");
+      check(compRowView.visible.length===1 && compRowView.visible[0].track.key==="k5","Artist placeholder");
+      check(JSON.stringify(artistCompLaunchGroups())===JSON.stringify([{id:"b",keys:["k5"]}]),"Artist scope");
+      window.fetch=originalFetch;
+      state.compReportVisible=false;
+      state.artist=null;
+    }""")
+    page.evaluate("""() => {
+      state.fallbackTrack=null;
+      window.oldFetch=window.fetch;
+      window.requests=[];
+      window.fetch=async (url,options)=>{
+        if(!url.includes("/api/preview/render")) return oldFetch(url,options);
+        return new Promise(resolve=>requests.push({options, resolve}));
+      };
+      state.editorMode="album";
+      state.album={id:"album",name:"Record",cover:"/art-1"};
+      $("selectedFrame").replaceChildren(node("img","selected-image"));
+      applyPreviewEffects();
+    }""")
+    page.wait_for_timeout(300)
+    assert page.evaluate("()=>requests.length===0"), "Unedited saved cover triggered a render"
+    page.evaluate("""() => {
+      state.selectedCover={image:"/candidate"};
+      applyPreviewEffects();applyPreviewEffects();
+    }""")
+    page.wait_for_function("()=>requests.length>0")
+    page.evaluate("""()=>{applyPreviewEffects();applyPreviewEffects()}""")
+    page.wait_for_timeout(300)
+    assert page.evaluate('()=>requests.length===1 && requests[0].options.priority==="high"')
+    page.evaluate("""()=>{state.selectedCover={image:"/art-2"};applyPreviewEffects();}""")
+    page.wait_for_function("()=>requests.length>1")
+    assert page.evaluate("()=>requests[0].options.signal.aborted")
+    page.evaluate("""()=>requests[1].resolve(Response.json({image:"/fresh"}))""")
+    page.wait_for_function("""()=>state.renderedPreview.album?.image==="/fresh" """)
+    page.evaluate("""()=>{requests[0].resolve(Response.json({image:"/stale"}));applyPreviewEffects()}""")
+    page.wait_for_timeout(300)
+    assert page.evaluate("""()=>requests.length===2 && state.renderedPreview.album.image==="/fresh" &&
+      $("selectedFrame").querySelector("img").getAttribute("src")==="/fresh" """)
+    # Hold embedded readback until after an album switch. A slow result
+    # must never enable Save Album on a different selection or reset an edit.
+    page.evaluate("""() => {
+      state.libraryMode="artists";
+      state.selectedCover=null;
+      state.renderedPreview.album=null;
+      state.artist={id:"artist", name:"Artist", albums:[]};
+      window.readbacks=[];
+      window.fetch=async (url,options)=>{
+        if(!url.startsWith("/api/album?")) return oldFetch(url,options);
+        const query=new URL(url,location.href).searchParams, id=query.get("id");
+        if(query.get("part")==="preview") return Response.json({id, name:id,
+          artist_id:"artist", artist_name:"Artist", tracks:3, cover:"/"+id, cover_found:true,
+          static_cover_found:true, embedded_meta:null, candidates:[]});
+        if(query.get("part")==="embedded")
+          return new Promise(resolve=>readbacks.push({id, options, resolve}));
+        throw Error("Unexpected blocking album read");
+      };
+      window.finishRead=(i,cover="/"+readbacks[i].id)=>readbacks[i].resolve(Response.json({
+        id:readbacks[i].id, cover, embedded_meta:{save_existing_sha256:"test", track_count:3,
+          embedded_count:3, resolution:"1200 × 1200", current_width:1200, current_height:1200}
+      }));
+    }""")
+    page.evaluate('()=>chooseAlbum("first")')
+    page.wait_for_function("()=>readbacks.length===1",timeout=3000)
+    assert page.evaluate("""()=>state.album.cover==="/first" && $("saveAlbum").hidden &&
+        $("reviewExtra").textContent.includes("Checking embedded")""")
+    page.evaluate('()=>chooseAlbum("second")')
+    page.wait_for_function("()=>readbacks.length===2",timeout=3000)
+    page.evaluate("()=>finishRead(0)")
+    assert page.evaluate("""()=>readbacks[0].options.signal.aborted && state.album.id==="second" &&
+      state.album.embedded_meta===null && $("saveAlbum").hidden""")
+    page.evaluate('()=>finishRead(1,"/changed")')
+    page.wait_for_function("()=>!!state.album.readbackError",timeout=3000)
+    assert page.evaluate('()=>$("saveAlbum").hidden')
+    page.evaluate('()=>chooseAlbum("third")')
+    page.wait_for_function("()=>readbacks.length===3",timeout=3000)
+    page.evaluate("()=>finishRead(2)")
+    page.wait_for_function('()=>!$("saveAlbum").hidden',timeout=3000)
+    assert page.evaluate('()=>$("reviewExtra").textContent.includes("1200")')
+
+    # LAUNCH may have usable artwork and a temporary release lookup error
+    # together. Retry stays with this Album and clears on recovery or Skip.
+    page.evaluate("""() => {
+      state.album.album_mbid="dddddddd-dddd-4ddd-addd-dddddddddddd";
+      window.albumCalls=[];
+      window.fetch=async (url,options)=>{
+        if(url!=="/api/search/album") return oldFetch(url,options);
+        const payload=JSON.parse(options.body);
+        albumCalls.push([payload.id,payload.release_id,payload.musicbrainz_retry]);
+        const candidate={name:"cover.jpg",kind:"cover",source:"iTunes",width:1800,height:1800,
+                         acceptable:true,image:payload.musicbrainz_retry?"/official":"/indexed"};
+        return Response.json(payload.musicbrainz_retry ? {candidates:[candidate],warnings:[]} :
+          {candidates:[candidate],warnings:["Using indexed album details"],
+           musicbrainz_retry:{message:"ReadTimeout",retry_at:0}});
+      };
+    }""")
+    launch = page.locator("#searchButton")
+    launch.click(timeout=3000)
+    retry = page.locator("#albumMusicBrainzRetry")
+    retry.wait_for(state="visible", timeout=3000)
+    assert page.evaluate('()=>state.candidates.some(c=>c.image==="/indexed")')
+    retry.click(timeout=3000)
+    page.wait_for_function('()=>!processingBlocked() && state.candidates.some(c=>c.image==="/official")',
+                           timeout=4000)
+    assert retry.is_hidden()
+    assert page.evaluate("albumCalls") == [["third", None, False], ["third", None, True]]
+    launch.click(timeout=3000)
+    launch.click(timeout=3000)
+    retry.wait_for(state="visible", timeout=3000)
+    launch.click(timeout=3000)
+    retry.wait_for(state="hidden", timeout=3000)
+
+    # Direct album searches own the status bar before the first poll, even
+    # if another action tries to start in the very same turn.
+    page.evaluate("""()=>{
+      window.releaseCalls=0;
+      window.fetch=(url,options)=>{
+        if(url!=="/api/musicbrainz")return oldFetch(url,options);
+        ++releaseCalls;
+        return new Promise(resolve=>{window.releaseResult=resolve});
+      };
+      $("musicbrainzButton").click();
+      $("musicbrainzButton").click();
+      chooseMusicBrainz();
+    }""")
+    assert page.evaluate("""()=>releaseCalls===1 && processingBlocked()
+      && $("processingPhase").textContent==="In process"
+      && $("processingDetail").textContent.includes("Searching MusicBrainz")
+      && $("musicbrainzButton").getAttribute("aria-disabled")==="true" """)
+    page.evaluate("""()=>releaseResult(Response.json([]))""")
+    page.wait_for_function("()=>!processingBlocked()",timeout=3000)
+    page.evaluate("""()=>{clearQueuedDecision();window.fetch=oldFetch}""")
+
+    # STOP must send the same request ID and retain the status lock until
+    # acknowledgement. A direct search has no queue job to cancel.
+    for button, endpoint in (("searchButton", "/api/search/album"), ("musicbrainzButton", "/api/musicbrainz")):
+        page.evaluate("""([button,endpoint])=>{
+          window.pendingStop=null;
+          window.directCalls=[];
+          window.fetch=(url,options)=>{
+            if (url===endpoint) {
+              directCalls.push(JSON.parse(options.body).search_id);
+              window.directSignal=options.signal;
+              return new Promise((resolve,reject)=>options.signal.addEventListener("abort",
+                ()=>reject(new DOMException("aborted","AbortError"))));
+            }
+            if (url==="/api/search/album/cancel") {
+              directCalls.push(JSON.parse(options.body).search_id);
+              return new Promise(resolve=>{window.pendingStop=resolve});
+            }
+            if (url==="/api/jobs") return Promise.resolve(Response.json([]));
+            if (url==="/api/jobs/action") directCalls.push("wrong scope");
+            return oldFetch(url,options);
+          };
+          $(button).click();
+        }""", [button,endpoint])
+        page.locator("#displayStop").click(timeout=3000)
+        page.wait_for_function("()=>!!pendingStop",timeout=3000)
+        assert page.evaluate("""()=>{
+          $("musicbrainzButton").click(); $("searchButton").click();
+          return processingBlocked() && state.launchStopping && !directSignal.aborted &&
+            directCalls.length===2 && directCalls[0] && directCalls[0]===directCalls[1];
+        }""")
+        page.evaluate("()=>pendingStop(Response.json({cancelled:true}))")
+        page.wait_for_function("()=>directSignal.aborted && !processingBlocked()",timeout=3000)
+        page.evaluate("()=>{window.fetch=oldFetch}")
+
+    # Leave both kinds of report untouched while the initial checks finish.
+    # A pending track with no local match must never auto-start a review.
+    page.evaluate("""async () => {
+      state.libraryMode="fallback";
+      window.autoWork=[];
+      window.pendingTrack={key:"pending",title:"Pending",file:"pending.mp3",status:"blue"};
+      window.fetch=async (url,options)=>{
+        if(url.startsWith("/api/album?"))return Response.json({
+          id:"manual",name:"Album",fallback:true,tracks:1,candidates:[]});
+        if(url.startsWith("/api/fallback/tracks?"))return Response.json([pendingTrack]);
+        if(url.includes("track-status"))return Response.json({status:"blue",completed:false,artwork_present:false});
+        if(url==="/api/comp/local-matches" || url.startsWith("/api/jobs") && options?.method==="POST"){
+          autoWork.push(url);
+          return Response.json([]);
+        }
+        return oldFetch(url,options);
+      };
+      await chooseAlbum("manual");
+    }""")
+    for artist in (False, True):
+        if artist:
+            page.evaluate("""async () => {
+              state.libraryMode="artists";
+              state.artist={id:"solo",name:"Artist",albums:[]};
+              state.editorMode="artist";
+              primeArtistCompReport("solo",[{id:"manual",name:"Album",tracks:[pendingTrack]}]);
+              await openArtistCompReport();
+            }""")
+        page.wait_for_function("""()=>!compReads.checks && compRowView.visible[0]?.track.artwork_present===false""",
+                               timeout=5000)
+        assert page.evaluate("()=>!state.compTrack && !state.fallbackTrack && !state.launchActive && !autoWork.length")
+        assert local_button.is_visible() and page.locator("#reportLaunch").is_hidden()
+        assert page.locator("#needsArt").inner_text().endswith("(1)")
+        page.locator("#needsArt").click()
+        assert page.locator("#reportLaunch").is_visible()
+    local_button.click()
+    page.wait_for_function("()=>autoWork.length && !state.launchActive", timeout=4000)
+    assert page.evaluate("autoWork") == ["/api/comp/local-matches"]
+    assert not errors, errors
+
+
+if __name__ == "__main__":
+    with sync_playwright() as playwright:
+        channel = os.getenv("SPLINED_TEST_BROWSER_CHANNEL")
+        browser = playwright.chromium.launch(channel=channel, headless=True)
+        try:
+            exercise(browser)
+            print("PASS WebGUI responsiveness and COMP interactions")
+        finally:
+            browser.close()

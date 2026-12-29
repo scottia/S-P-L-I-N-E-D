@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from contextlib import closing, contextmanager
 import concurrent.futures
 import logging
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime
-from functools import wraps
+from functools import cache, partial, wraps
 from io import BytesIO
 from itertools import islice
 from pathlib import Path
@@ -23,7 +24,8 @@ import tempfile
 import threading
 import time
 
-from PIL import Image, ImageOps
+import requests
+from PIL import Image
 from psycopg import sql
 from psycopg.errors import SerializationFailure
 from psycopg.types.json import Jsonb
@@ -50,7 +52,7 @@ from webgui.catalog import (
 from webgui.runtime import Runtime
 from webgui.workspace_database import earlier_major_patterns
 from webgui.tempfiles import discard_committed_conversion, mark_conversion_backup
-from webgui import imaging
+from webgui import comp_matches, imaging, provider_requests
 from webgui import index_coordinator as indexer
 from webgui import index_batch_policy
 from webgui.comp_report_policy import comp_report_policy, pin_comp_report_policy
@@ -252,12 +254,43 @@ def serialized(function):
     return operation
 
 
+@dataclass(frozen=True)
+class _CompResize:
+    original: bytes
+    stamp: os.stat_result
+    image_format: str
+    side: int
+    repair: bool
+
+
+class _RecentArtwork:
+    """Short-lived provider results. Store handles, never a second copy of the artwork."""
+
+    def __init__(self):
+        self.entries = OrderedDict()
+        self.lock = threading.Lock()
+
+    def remember(self, key, value):
+        with self.lock:
+            self.entries[key] = (time.monotonic(), value)
+            self.entries.move_to_end(key)
+            if len(self.entries) > 512:
+                self.entries.popitem(last=False)
+
+    def find(self, key):
+        with self.lock:
+            entry = self.entries.get(key)
+            if entry and time.monotonic() - entry[0] < 600:
+                return entry[1]
+
+
 class Services:
     navidrome_imports = None
 
     def __init__(self, runtime: Runtime, *, image_signing_key: bytes | None = None):
         self.runtime = runtime
         self._album_choice_key = secrets.token_bytes(32)
+        self._recent_artwork = _RecentArtwork()
         configured_artist_separator = str(
             runtime.cfg.get("scan", {}).get(
                 "artist_separator_regex", core.DEFAULT_ARTIST_SEPARATOR_REGEX
@@ -303,6 +336,8 @@ class Services:
             temporary_cache=runtime.temporary_cache,
             preview_cache=runtime.temporary_files.session_workspace("web-images"),
             storage=getattr(runtime, "storage", None),
+            musicbrainz_settings=lambda: core.musicbrainz_settings(runtime.config_file, runtime.cfg),
+            musicbrainz_headers=lambda: core.mb_headers(runtime.config_file, runtime.cfg)[0],
             artist_separator_regex=active_artist_separator,
             artist_separator_blocked=bool(separator_warning(configured_artist_separator)),
             **({"image_key": image_key} if image_key is not None else {}),
@@ -3223,37 +3258,91 @@ class Services:
         with closing(self.catalog.connect()) as db:
             return directory.corroborates(db, track, embedded_track_artwork_bytes)
 
-    def _comp_track_authority_validated(self, path):
-        """Validate the file's current Recording/Artist relationship."""
+    def _verified_comp_edit(self, path, original, recording, artists):
+        """Only carry independent credits across an edit of the same verified front."""
+        if not original:
+            return False
+        with closing(self.runtime.database.connect()) as db:
+            saved = db.execute(
+                "SELECT artist_mbid FROM compilation_track_artwork "
+                "WHERE track_path=? AND artwork_sha256=? AND lower(recording_mbid)=? "
+                "AND outcome IN ('embedded-existing','embedded-replaced') "
+                "AND source_kind NOT IN ('operator-accepted-existing-artwork','navidrome-existing-artwork')",
+                (str(path), hashlib.sha256(original).hexdigest(), recording),
+            ).fetchone()
+        return saved is not None and compilation._mbids(saved["artist_mbid"]) == artists
+
+    def _verified_comp_evidence(self, path, record, *, original=None):
+        """Keep the IDs we actually checked, without rewriting the Navidrome import."""
         try:
             track = core.read_track(Path(path))
-            if self._navidrome_comp_match(track):
-                return True
-            options = core.compilation_credential_options(
-                self.runtime.config_file, self.runtime.cfg
-            )
-            resolution = core.compilation_resolve_interactive_identity(
-                core.Http(),
-                self.runtime.config_file,
-                self.runtime.cfg,
-                track,
-                options,
-            )
+            recording = core.valid_mbid(str(track.recording_mbid or ""))
+            artists = compilation._mbids(track.artist_mbid)
+            indexed_recording = str(record.get("musicbrainz_recordingid") or "").strip().lower()
+            indexed_artists = str(record.get("musicbrainz_artistid") or "").strip()
+            if (not recording or not artists or (indexed_recording and indexed_recording != recording.lower())
+                    or (indexed_artists and compilation._mbids(indexed_artists) != artists)):
+                core.debug_log("comp.direct.identity missing_or_conflicting_ids")
+                return None
+            directory = self.catalog.navidrome_directory
+            if directory and not (indexed_recording and indexed_artists):
+                # A blank imported field is not a conflict. Require the same
+                # indexed song and check any IDs on its individual credits.
+                with closing(self.catalog.connect()) as db:
+                    source = db.raw.execute(
+                        "SELECT title,artist,recording,participants FROM public.tracks "
+                        "WHERE source_track=%s AND album_key=%s",
+                        (record["track_key"], record["album_key"]),
+                    ).fetchone()
+                if not source or not directory.matches_import(track, source):
+                    return None
+                credits = json.loads(source["participants"])["roles"]["artist"]
+                if any(compilation._mbids(c.get("mbzArtistId")) - artists for c in credits):
+                    return None
+            if not (self._verified_comp_edit(path, original, recording, artists)
+                    or self._navidrome_comp_match(track)):
+                options = core.compilation_credential_options(self.runtime.config_file, self.runtime.cfg)
+                resolution = core.compilation_resolve_interactive_identity(
+                    core.Http(), self.runtime.config_file, self.runtime.cfg, track, options,
+                    include_artist_albums=False,
+                )
+                if not all(getattr(resolution, key, "") == "valid" for key in
+                           ("identity_status", "recording_status", "artist_status")):
+                    return None
+            return dict(record, musicbrainz_recordingid=recording, musicbrainz_artistid="; ".join(sorted(artists)))
         except Exception as error:
             core.debug_log(
                 "compilation.direct.authority_validation_failed "
                 f"file={str(path)!r} error={type(error).__name__!r}"
             )
-            return False
-        return bool(
-            getattr(resolution, "identity_status", "") == "valid"
-            and getattr(resolution, "recording_status", "") == "valid"
-            and getattr(resolution, "artist_status", "") == "valid"
+            return None
+
+    def _write_comp_resize(self, db, row, record, body, resize):
+        """Write only after the reviewed track and its completion row are locked."""
+        self.runtime.require_write()
+        path = Path(record["path"])
+        directory = self.catalog.navidrome_directory
+        if (path.is_symlink() or not inside(path, Path(row["path"])) or
+                (directory and not directory.contains_track(row["album_key"], record["track_key"], str(path)))):
+            raise ValueError("Track is outside its indexed COMP album")
+        self.catalog.backup_comp_artwork(path, resize.original)
+        before, current = resize.stamp, path.stat()
+        if (before.st_size, before.st_mtime_ns, before.st_ino) != (current.st_size, current.st_mtime_ns, current.st_ino):
+            raise ValueError("Track changed before resizing")
+        info = {"width": resize.side, "height": resize.side}
+        compilation.replace_embedded_artwork(path, body, resize.image_format, info)
+        self._verify_comp_embedded(record, body, info)
+        stamp = path.stat()
+        self._retain_embedded_original_credit(db, row["album_key"], path, stamp)
+        db.execute(
+            "UPDATE tracks SET file_size=?,file_mtime_ns=?,updated_at=? WHERE album_key=? AND track_key=?",
+            (stamp.st_size, stamp.st_mtime_ns, tags.utc_now(), row["album_key"], record["track_key"]),
         )
+        return dict(record, file_size=stamp.st_size, file_mtime_ns=stamp.st_mtime_ns)
 
     def _record_comp_track_artwork(
         self, row, record, body, outcome, *, authority_validated, existing_only=False, operator_accepted=False,
-        navidrome_match=False
+        navidrome_match=False, resize=None,
     ):
         now = tags.utc_now()
         track_path = str(record["path"])
@@ -3263,7 +3352,8 @@ class Services:
             recording = core.valid_mbid(str(record.get("musicbrainz_recordingid") or ""))
             artists = sorted(compilation._mbids(record.get("musicbrainz_artistid") or ""))
         authoritative = bool(recording and artists)
-        recorded = authoritative or navidrome_match or (existing_only and operator_accepted)
+        repair = resize is not None and resize.repair
+        recorded = authoritative or navidrome_match or (existing_only and (operator_accepted or repair))
         if existing_only and not recorded:
             return False
         with closing(self.runtime.database.connect()) as db, db:
@@ -3275,12 +3365,21 @@ class Services:
                     "outcome=excluded.outcome,applied_at=excluded.applied_at,"
                     "splined_version=excluded.splined_version"
                 )
-                if existing_only:
-                    # A stale Save COMP request must not undo an explicit cover reset.
+                digest = hashlib.sha256(body).hexdigest()
+                original_digest = hashlib.sha256(resize.original).hexdigest() if resize else digest
+                if resize:
+                    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", ("comp:" + row["album_key"],))
+                    if db.execute(
+                        "SELECT 1 FROM web_jobs WHERE kind IN ('comp','embed-album') AND payload->>'album_id'=? "
+                        "AND state NOT IN ('done','failed','cancelled') LIMIT 1", (row["album_key"],),
+                    ).fetchone():
+                        return False
+                if existing_only and not repair:
+                    # Compare the original bytes, before any resize, against the reset.
                     conflict += (
                         " WHERE compilation_track_artwork.outcome='embedded-unresolved' AND ("
                         "compilation_track_artwork.source_locator<>'comp-cover-reset' OR "
-                        "compilation_track_artwork.artwork_sha256<>excluded.artwork_sha256)"
+                        "compilation_track_artwork.artwork_sha256<>?)"
                     )
                 if existing_only and not db.execute(
                     "SELECT 1 FROM tracks JOIN albums USING (album_key) "
@@ -3289,30 +3388,35 @@ class Services:
                     (row["album_key"], record["track_key"], track_path, str(row["path"])),
                 ).fetchone():
                     return False
-                digest = hashlib.sha256(body).hexdigest()
-                written = db.execute(
-                    "INSERT INTO compilation_track_artwork"
-                    "(track_path,recording_mbid,artist_mbid,source_kind,source_locator,"
-                    "release_mbid,artwork_sha256,outcome,applied_at,splined_version) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(track_path) " + conflict,
-                    (
-                        track_path,
-                        (recording or "") if authoritative or navidrome_match else "",
-                        "; ".join(artists) if authoritative or navidrome_match else "",
+                if repair:
+                    # A preferred-size change must preserve the verified source and credits.
+                    written = db.execute(
+                        "UPDATE compilation_track_artwork SET artwork_sha256=?,applied_at=? "
+                        "WHERE track_path=? AND artwork_sha256=? AND outcome IN ('embedded-existing','embedded-replaced')",
+                        (digest, now, track_path, original_digest),
+                    )
+                else:
+                    source_kind = (
                         "navidrome-existing-artwork" if navidrome_match else
-                        "operator-accepted-existing-artwork" if operator_accepted else (
-                            "existing-embedded-artwork" if existing_only else "webgui-selected-artwork"
-                        ),
-                        "comp-report",
-                        None,
-                        digest,
-                        outcome,
-                        now,
-                        core.VERSION,
-                    ),
-                )
+                        "operator-accepted-existing-artwork" if operator_accepted else
+                        "existing-embedded-artwork" if existing_only else "webgui-selected-artwork"
+                    )
+                    written = db.execute(
+                        "INSERT INTO compilation_track_artwork"
+                        "(track_path,recording_mbid,artist_mbid,source_kind,source_locator,"
+                        "release_mbid,artwork_sha256,outcome,applied_at,splined_version) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(track_path) " + conflict,
+                        (
+                            track_path,
+                            (recording or "") if authoritative or navidrome_match else "",
+                            "; ".join(artists) if authoritative or navidrome_match else "",
+                            source_kind, "comp-report", None, digest, outcome, now, core.VERSION,
+                        ) + ((original_digest,) if existing_only else ()),
+                    )
                 if existing_only and written.rowcount != 1:
                     return False
+                if resize:
+                    record = self._write_comp_resize(db, row, record, body, resize)
                 self.catalog.record_comp_classification(db, row["album_key"], record, body, digest)
             else:
                 # A verified artwork write is not authoritative completion.
@@ -3365,7 +3469,7 @@ class Services:
         recording_credits = {}
         musicbrainz = None
 
-        def verified_identity(recording, artists):
+        def verified_identity(recording, artists, *, lookup=None):
             nonlocal musicbrainz
             if recording not in saved_identities:
                 with closing(self.runtime.database.connect()) as db:
@@ -3397,11 +3501,15 @@ class Services:
                         musicbrainz = (core.Http(), headers, options)
                     except Exception:
                         musicbrainz = ()
-                recording_credits[recording] = (
-                    compilation.lookup_recording_artist_ids(core, *musicbrainz, recording)
-                    if musicbrainz else set()
-                )
-            return artists.issubset(recording_credits[recording])
+                credits = (compilation.lookup_recording_artist_ids(core, *musicbrainz, recording)
+                           if musicbrainz else set())
+                # A second copy of this recording shares the same result, including
+                # a temporary outage. An unrelated recording gets its own check.
+                recording_credits[recording] = credits, lookup.failure if lookup else ""
+            credits, failure = recording_credits[recording]
+            if lookup:
+                lookup.failure = failure
+            return artists.issubset(credits)
 
         return verified_identity
 
@@ -3428,48 +3536,102 @@ class Services:
         return selected
 
     @serialized
-    def save_existing_comp_artwork(self, artist_id, tracks):
-        """Record verified existing front covers for an explicit COMP report selection."""
+    def save_existing_comp_artwork(self, artist_id, tracks, *, retry=False, accept_existing=False):
+        """Verify track-specific covers and resize only those outside the preferred size."""
         results = []
         selected = self._comp_artwork_selection(artist_id, tracks)
         verified_identity = self._comp_identity_verifier()
-        operator_override = self.runtime.cfg.get("output", {}).get("skip_save_comp_identity_verification") is True
+        skip_identity = self.runtime.cfg.get("output", {}).get("skip_save_comp_identity_verification") is True
 
         for album, targets, indexed in selected:
-            covers = self.catalog.comp_cover_digests(Path(album["path"]))
+            # Re-scan once per Save, independent of the report's folder cache.
+            covers = tuple(self.catalog._comp_cover_entries(Path(album["path"]), fresh=True))
+
+            # Only a resize needs to inspect siblings. A report containing
+            # preferred-size fronts can verify them without a second scan.
+            @cache
+            def shared_fronts():
+                try:
+                    return self.catalog.shared_comp_fronts(
+                        album["album_key"], Path(album["path"]), {item["sha256"] for item in targets}
+                    )
+                except (OSError, ValueError):
+                    return None
+
+            resized_album = False
             for target in targets:
                 key = target["track_key"]
                 record = indexed.get(key)
-                try:
-                    reason = self._save_existing_comp_track(album, record, target["sha256"], verified_identity, operator_override)
-                except (OSError, ValueError):
-                    reason = "Unable to verify the embedded artwork"
-                results.append({"album_id": album["album_key"], "track_key": key, "saved": not reason, "reason": reason,
-                                "cover_match_sha256": target["sha256"] if not reason and target["sha256"] in covers else ""})
+                with provider_requests.musicbrainz_lookup(retry) as lookup:
+                    try:
+                        reason, source, resized = self._save_existing_comp_track(
+                            album, record, target["sha256"], partial(verified_identity, lookup=lookup),
+                            skip_identity=skip_identity, accept_existing=accept_existing and not retry,
+                            allow_resize=not retry, repair=target.get("repair") is True, covers=covers,
+                            shared_fronts=shared_fronts,
+                        )
+                    except scan.QueuedArtworkVerificationError:
+                        reason, source, resized = "Resized artwork failed readback verification", "", {}
+                    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+                        reason, source, resized = "Unable to verify or resize the embedded artwork", "", {}
+                if source == "unverified" and lookup.failure:
+                    reason = lookup.failure
+                resized_album |= bool(resized)
+                cover_match = source == "album-cover"
+                result = {"album_id": album["album_key"], "track_key": key, "saved": not reason, "reason": reason,
+                          "cover_match_sha256": "", "album_cover_match": cover_match, **resized}
+                if source == "shared-front":
+                    result["shared_front_sha256"] = target["sha256"]
+                if source == "unverified" and lookup.failure:
+                    result["musicbrainz_retry"] = lookup.retry_info()
+                if source == "operator":
+                    result["operator_accepted"] = True
+                results.append(result)
+                # Keep the browser result and the per-track diagnostic in
+                # agreement without a separate PostgreSQL write for each row.
+                core.runtime_log("info", (
+                    f"comp.save.track album={sanitize_text(album['album_key'], limit=150)!r} "
+                    f"key={sanitize_text(key, limit=150)!r} "
+                    f"title={sanitize_text((record or {}).get('title'), limit=180)!r} "
+                    f"outcome={'skipped' if reason else 'saved'} "
+                    f"resized={bool(resized)} cover_match={cover_match} "
+                    f"identity={'unchecked' if cover_match else source or 'unchecked'} reason={reason!r}"
+                ))
+            if resized_album:
+                self.refresh_comp_track_baseline(album)
+        saved = sum(result["saved"] for result in results)
+        skipped = len(results) - saved
+        core.runtime_log("info", f"comp.save.done selected={len(results)} saved={saved} skipped={skipped}")
         self.audit("save-existing-comp-artwork", artist_id or "COMP report", {
-            "saved": sum(result["saved"] for result in results),
-            "skipped": sum(not result["saved"] for result in results),
+            "saved": saved,
+            "skipped": skipped,
             "reasons": [result["reason"] for result in results if not result["saved"]],
         })
         return results
 
     def reset_cover_matches(self, artist_id, tracks):
-        """Reopen only verified COMP rows. Never write tags, audio or album covers."""
+        """Move reviewed cover copies to Needs art without editing media files."""
         self.runtime.require_write()
         selected = self._comp_artwork_selection(artist_id, tracks)
         directory = self.catalog.navidrome_directory
-        side = self.catalog.comp_thumbnail_side
         thumbnails = {}
         stamps = {}
+        cover_sets = {}
         stale = "The tracks or album cover changed. Reopen the COMP report and check Cover Match again."
         # Do the slow media reads before taking database locks. Check the bytes
         # again even if the browser just displayed a green thumbnail.
         for album, targets, indexed in selected:
             folder = Path(album["path"])
-            covers = self.catalog.comp_cover_digests(folder, fresh=True)
+            entries = tuple(self.catalog._comp_cover_entries(folder, fresh=True))
+            cover_sets[folder] = self.catalog.comp_cover_digests(folder, fresh=True)
+            requested = {t["sha256"] for t in targets if t.get("shared") is True}
+            shared = self.catalog.shared_comp_fronts(album["album_key"], folder, requested)
+            if shared != requested:
+                raise ValueError(stale)
+            checked = set()
             for target in targets:
                 key, digest = target["track_key"], target["sha256"]
-                if key not in indexed or digest not in covers:
+                if key not in indexed:
                     raise ValueError(stale)
                 path = Path(indexed[key]["path"])
                 if (not inside(path, folder) or path in stamps or not path.is_file()
@@ -3479,11 +3641,15 @@ class Services:
                 body = embedded_track_artwork_bytes(path, strict=True)
                 if not body or hashlib.sha256(body).hexdigest() != digest:
                     raise ValueError(stale)
-                if digest not in thumbnails:
+                is_shared = target.get("shared") is True
+                if (digest, is_shared) not in checked:
+                    # The track can contain a resized or re-encoded copy.
+                    # Bind the request to its own bytes, then compare images.
                     with Image.open(BytesIO(body)) as image:
-                        if image.size != (side, side):
-                            raise ValueError(stale)
                         image.verify()
+                    if not is_shared and not self.catalog.comp_album_front(folder, body, digest, entries=entries):
+                        raise ValueError(stale)
+                    checked.add((digest, is_shared))
                     thumbnails[digest] = _comp_row_thumbnail(body)
         for path, before in stamps.items():
             after = path.stat()
@@ -3499,10 +3665,35 @@ class Services:
                 ).fetchone():
                     raise ValueError("Finish queued work for this album before resetting cover matches")
                 covers = self.catalog.comp_cover_digests(Path(album["path"]), fresh=True)
-                if any(t["sha256"] not in covers for t in targets):
+                if covers != cover_sets[Path(album["path"])]:
                     raise ValueError(stale)
-                # Bind each digest to its own indexed key and path. A single
-                # stale/non-green ledger entry rolls the entire selection back.
+                # An untouched copy has no verification to clear. Record a
+                # digest-bound reset so it stays in Needs art on the next load.
+                # Never overwrite a verification made since the report opened.
+                pending = [t for t in targets if t.get("pending") is True]
+                if pending:
+                    marked = db.execute(
+                        "INSERT INTO compilation_track_artwork AS art "
+                        "(track_path,recording_mbid,artist_mbid,source_kind,source_locator,"
+                        "artwork_sha256,outcome,applied_at,splined_version) "
+                        "SELECT t.path,'','','comp-cover-reset','comp-cover-reset',wanted.digest,"
+                        "'embedded-unresolved',?,? "
+                        "FROM unnest(?::text[],?::text[],?::text[]) AS wanted(key,path,digest) "
+                        "JOIN tracks t ON t.track_key=wanted.key AND t.path=wanted.path "
+                        "JOIN albums a ON a.album_key=t.album_key WHERE a.album_key=? AND a.path=? "
+                        "ON CONFLICT(track_path) DO UPDATE SET artwork_sha256=excluded.artwork_sha256,"
+                        "source_locator=excluded.source_locator,applied_at=excluded.applied_at,"
+                        "splined_version=excluded.splined_version WHERE art.outcome='embedded-unresolved' "
+                        "AND (art.source_locator<>'comp-cover-reset' OR art.artwork_sha256<>excluded.artwork_sha256)",
+                        (now, core.VERSION, [t["track_key"] for t in pending],
+                         [str(indexed[t["track_key"]]["path"]) for t in pending], [t["sha256"] for t in pending],
+                         album["album_key"], str(album["path"])),
+                    )
+                    if marked.rowcount != len(pending):
+                        raise ValueError(stale)
+                # Saved copies still require the original verification. A
+                # stale row in either subset rolls the whole selection back.
+                saved = [t for t in targets if t.get("pending") is not True]
                 keys = [t["track_key"] for t in targets]
                 changed = db.execute(
                     "UPDATE compilation_track_artwork AS art SET outcome='embedded-unresolved',"
@@ -3512,10 +3703,11 @@ class Services:
                     "JOIN albums a ON a.album_key=t.album_key "
                     "WHERE a.album_key=? AND a.path=? AND art.track_path=t.path AND art.artwork_sha256=wanted.digest "
                     "AND art.outcome IN ('embedded-existing','embedded-replaced')",
-                    (keys, [str(indexed[k]["path"]) for k in keys], [t["sha256"] for t in targets],
+                    ([t["track_key"] for t in saved], [str(indexed[t["track_key"]]["path"]) for t in saved],
+                     [t["sha256"] for t in saved],
                      album["album_key"], str(album["path"])),
                 )
-                if changed.rowcount != len(targets):
+                if changed.rowcount != len(saved):
                     raise ValueError(stale)
                 db.execute(
                     "DELETE FROM cache_entries WHERE album_key=? AND cache_type=? AND cache_key=ANY(?)",
@@ -3528,41 +3720,71 @@ class Services:
         })
         return {"reopened": len(tracks), "thumbnails": thumbnails}
 
-    def _save_existing_comp_track(self, album, record, expected_sha256, verified_identity, operator_override):
+    def _save_existing_comp_track(self, album, record, expected_sha256, verified_identity, *,
+                                  skip_identity, accept_existing, allow_resize, repair, covers, shared_fronts):
         if record is None:
-            return "Track is no longer indexed"
+            return "Track is no longer indexed", "", {}
         path, folder = Path(record["path"]), Path(album["path"])
         if not inside(folder, self.runtime.music) or not inside(path, folder):
-            return "Track is outside its indexed COMP album"
+            return "Track is outside its indexed COMP album", "", {}
         before = path.stat()
         artwork = embedded_track_artwork_bytes(path, strict=True)
         if not artwork or hashlib.sha256(artwork).hexdigest() != expected_sha256:
-            return "Artwork changed. Reopen the report to check it again"
+            return "Artwork changed. Reopen the report to check it again", "", {}
+        # A stale report or a direct request must not promote the compilation
+        # cover, even when it already has the preferred dimensions.
+        if self.catalog.comp_album_front(folder, artwork, expected_sha256, entries=covers):
+            return "Embedded artwork matches the COMP album cover. Find track artwork.", "album-cover", {}
+        resize = None
         with Image.open(BytesIO(artwork)) as image:
             side = self.catalog.comp_thumbnail_side
             if image.size != (side, side):
-                return "Artwork needs the configured COMP thumbnail size"
-            if not operator_override:
+                if not allow_resize:
+                    return "Use Save COMP to resize the embedded artwork", "", {}
+                shared = shared_fronts()
+                if shared is None:
+                    return "Unable to check this album for shared artwork. Recheck the report.", "unchecked", {}
+                if expected_sha256 in shared:
+                    return "Shared artwork across artists. Use Local Matches or Launch Review.", "shared-front", {}
+                self.runtime.require_write()
+                body, image_format = self.catalog.prepare_comp_resize(image, side)
+                if self.catalog.comp_album_front(folder, body, hashlib.sha256(body).hexdigest(), entries=covers):
+                    return "Resized artwork matches the COMP album cover. Find track artwork.", "album-cover", {}
+                resize = _CompResize(artwork, before, image_format, side, repair)
+                artwork = body
+            elif repair:
+                return "Thumbnail size changed. Reopen the report", "", {}
+            else:
                 image.load()
         evidence = record
         navidrome_match = False
-        if not operator_override:
+        # Save COMP accepts a picture. Only independently corroborated credits
+        # can serve as identity evidence for another track.
+        operator_accepted = skip_identity and not repair
+        if not skip_identity and not repair:
             track = core.read_track(path)
             recording = core.valid_mbid(str(track.recording_mbid or ""))
             artists = compilation._mbids(track.artist_mbid or "")
             navidrome_match = self._navidrome_comp_match(track)
             if not navidrome_match and (not recording or not artists or not verified_identity(recording, artists)):
-                return "Recording and Artist IDs could not be verified"
+                if not accept_existing:
+                    return "Recording and Artist IDs could not be verified", "unverified", {}
+                operator_accepted = True
             evidence = {**record, "musicbrainz_recordingid": recording, "musicbrainz_artistid": "; ".join(sorted(artists))}
         after = path.stat()
         if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino) or not inside(path, folder):
-            return "Track changed. Reopen the report to check it again"
+            return "Track changed. Reopen the report to check it again", "", {}
         if not self._record_comp_track_artwork(
-            album, evidence, artwork, "embedded-existing", authority_validated=not operator_override,
-            existing_only=True, operator_accepted=operator_override, navidrome_match=navidrome_match,
+            album, evidence, artwork, "embedded-replaced" if resize else "embedded-existing",
+            authority_validated=not operator_accepted and not repair, resize=resize,
+            existing_only=True, operator_accepted=operator_accepted, navidrome_match=navidrome_match,
         ):
-            return "Another operation recorded or changed this track"
-        return ""
+            return "Another operation recorded or changed this track", "", {}
+        source = "repair" if repair else "operator" if operator_accepted else "navidrome" if navidrome_match else "verified"
+        return "", source, ({
+            "resized": True, "width": side, "height": side, "bytes": len(artwork),
+            "artwork_sha256": hashlib.sha256(artwork).hexdigest(),
+        } if resize else {})
 
     @serialized
     def embed_comp_track(self, payload):
@@ -3570,7 +3792,8 @@ class Services:
         normalized, row, record, path = self._comp_target(payload)
         return self._write_comp_track(payload, row, record, path, *self._prepare_comp_embedded(payload, normalized))
 
-    def _write_comp_track(self, payload, row, record, path, body, info, image_format, rendered, *, matched=False):
+    def _write_comp_track(self, payload, row, record, path, body, info, image_format, rendered, *,
+                          matched=False, batch=False):
         artist_id = str(payload.get("artist_id", "")).strip()
         track_key = str(payload["track_key"])
         original = embedded_track_artwork_bytes(path)
@@ -3596,19 +3819,22 @@ class Services:
             row["album_key"], [track_key]
         )
         refreshed = refreshed_rows[0] if refreshed_rows else record
-        authority_validated = matched or self._comp_track_authority_validated(path)
+        with provider_requests.musicbrainz_lookup() as lookup:
+            evidence = refreshed if matched else self._verified_comp_evidence(path, refreshed, original=original)
         completed = self._record_comp_track_artwork(
             row,
-            refreshed,
+            evidence or refreshed,
             body,
             outcome,
-            authority_validated=authority_validated,
+            authority_validated=evidence is not None,
             navidrome_match=matched,
         )
-        if matched:
-            self.refresh_comp_track_baseline(row)
-        else:
+        core.debug_log(f"comp.direct.result track={track_key!r} outcome={outcome} "
+                       f"completion_recorded={completed} local_match={matched}")
+        if not matched:
             self.refresh_embedding_stats(row)
+        elif not batch:
+            self.refresh_comp_track_baseline(row)
         self.audit(
             "embed-comp-track",
             track_key,
@@ -3632,13 +3858,14 @@ class Services:
             "status": "green" if completed else "blue",
             "completed": completed,
             "authority_required": not completed,
+            **({"musicbrainz_retry": lookup.retry_info()} if not completed and lookup.failure else {}),
             "width": info["width"],
             "height": info["height"],
             "bytes": len(body),
             "image": self.catalog.image(verified_body),
             "artwork_sha256": artwork_sha256,
-            "cover_match_sha256": artwork_sha256 if completed and artwork_sha256 in self.catalog.comp_cover_digests(
-                Path(row["path"])) else "",
+            "cover_match_sha256": artwork_sha256 if completed and self.catalog.comp_album_front(
+                Path(row["path"]), verified_body, artwork_sha256) else "",
             "upscaled": bool(rendered.get("upscaled")),
             "outcome": outcome,
         }
@@ -3682,6 +3909,10 @@ class Services:
             with Image.open(BytesIO(source)) as image:
                 image = imaging.prepare_embedded_thumbnail(image, side)
                 body = imaging.encode(image, "jpeg")
+        return self._embed_album_files(row, files, body, side, progress, cancelled)
+
+    def _embed_album_files(self, row, files, body, side, progress, cancelled):
+        """Use the same backup, write and readback path for an explicit subset."""
         self.runtime.cache.mkdir(parents=True, exist_ok=True)
         backup_root = _storage_path(self.runtime, "embedded_originals", "embedded-backups")
         backup_root.mkdir(exist_ok=True)
@@ -3754,39 +3985,96 @@ class Services:
             "verified": True,
         }
 
-    def search_album(self, album_id, release_id=None):
+    def search_album(self, album_id, release_id=None, *, interactive_lookup=None, session=None, retry=False):
         row = self.album_row(album_id)
         mbid = release_id or str(row["musicbrainz_albumid"] or "")
         if not mbid.strip() and not self.catalog.is_fallback_album(row):
             mbid = self.catalog.album_release_id(row, self.album_files(row))
-        if not core.valid_mbid(mbid):
+        mbid = core.valid_mbid(mbid)
+        if not mbid:
             raise ValueError(
                 "Choose a MusicBrainz release before searching album artwork"
             )
         http = core.Http()
         r = self.runtime
         sources = core.resolve_sources(r.cfg, None, None, [])
-        release = core.lookup_release(http, r.config_file, r.cfg, mbid)
+        release = None
+        if session and not retry and not self.catalog.is_fallback_album(row):
+            if release_id:
+                # Only use editions returned by our own search for this session and album.
+                release = self._recent_artwork.find(("edition", session, album_id, mbid))
+            elif mbid == core.valid_mbid(row["musicbrainz_albumid"]):
+                artist = str(row["artist_name"] or "").strip()
+                title = str(row["album_name"] or "").strip()
+                if artist and title:
+                    group = core.valid_mbid(row["musicbrainz_releasegroupid"])
+                    release = core.Release(mbid, title, artist, group, None, row["track_count"])
+            if release:
+                core.debug_log("album.search.metadata source=" + ("selected-release" if release_id else "index"))
+        retry_info = None
+        try:
+            if not release:
+                release = core.lookup_release(http, r.config_file, r.cfg, mbid)
+        except core.MusicBrainzUnavailable as exc:
+            # The Artist Albums worker may have read the ID before a refresh.
+            # Never substitute a different edition's artist or title.
+            if core.ui_cancelled():
+                raise core.InteractionCancelled() from exc
+            if (interactive_lookup is None or isinstance(exc, core.MusicBrainzRefreshUnavailable)
+                    or (release_id and mbid != core.valid_mbid(row["musicbrainz_albumid"]))
+                    or self.catalog.is_fallback_album(row)):
+                raise
+            retry_info = interactive_lookup.retry_info()
+            artist = str(row["artist_name"] or "").strip()
+            title = str(row["album_name"] or "").strip()
+            if not retry_info or not artist or not title:
+                raise
+            release = core.Release(mbid=mbid, title=title, artist_credit=artist,
+                                   release_group_id=None, release_group_title=None)
+            core.debug_log("album.search.indexed reason=musicbrainz-unavailable")
+            core.emit_ui("activity", category="authority", state="done", source="musicbrainz",
+                         message="Searching artwork sources with indexed album details")
+        if not release.release_group_id and "coverartarchive" in sources:
+            # Both archive sources would fetch the same exact edition.
+            sources = [source for source in sources if source != "musicbrainz"]
+        if core.ui_cancelled():
+            raise core.InteractionCancelled()
         refs, warnings = core.discover_all(http, r.config_file, r.cfg, release, sources)
+        if core.ui_cancelled():
+            raise core.InteractionCancelled()
         with _temporary_workspace(r, "web-candidates") as cache:
             found, download_warnings = core.download_candidates(
                 http, refs, sources, cache, r.cfg, clean_first=False
             )
+            if core.ui_cancelled():
+                raise core.InteractionCancelled()
             warnings.extend(download_warnings)
             strict_policy.apply(found, r.cfg, core.source_policy)
             format_order = core.formats(r.cfg)
             suggested = core.select_best(found, r.cfg, format_order)
             candidates = []
             for candidate in found:
+                if core.ui_cancelled():
+                    raise core.InteractionCancelled()
                 target_format = core.target_format_for_candidate(candidate, format_order)
                 projected = core.project_candidate(candidate, r.cfg, target_format)
                 policy = core.source_policy(r.cfg, candidate.source)
+                image = self.catalog.image(candidate.path)
+                if image and candidate.ref.front and candidate.source in ("coverartarchive", "musicbrainz"):
+                    # A release-group representative must never stand in for an exact front.
+                    group = candidate.source == "musicbrainz" and release.release_group_id
+                    key = ("release-group", group) if group else ("release", release.mbid)
+                    self._recent_artwork.remember(key, {
+                        "image": image, "width": candidate.width, "height": candidate.height,
+                        "bytes": candidate.path.stat().st_size, "source": "MusicBrainz / Cover Art Archive",
+                        "entity": key[0], "identity": key[1],
+                    })
                 candidates.append(
                     {
                         "name": candidate.path.name,
                         "source": core.provider_label(candidate.source),
                         "kind": "cover",
-                        "image": self.catalog.image(candidate.path),
+                        "image": image,
                         "width": candidate.width,
                         "height": candidate.height,
                         "bytes": candidate.path.stat().st_size,
@@ -3806,10 +4094,11 @@ class Services:
                         "strict_reason": candidate.strict_reason,
                     }
                 )
-        return {
-            "candidates": candidates,
-            "warnings": [core._redact_log_message(str(item)) for item in warnings],
-        }
+        messages = [core._redact_log_message(str(item)) for item in warnings]
+        if retry_info:
+            messages.insert(0, f"{retry_info['message']} · Using indexed album details")
+        return {"candidates": candidates, "warnings": messages,
+                **({"musicbrainz_retry": retry_info} if retry_info else {})}
 
     def _album_choice_token(self, session, row, release_id):
         # Only a result returned by Apply IDs for this session and local Album
@@ -3824,7 +4113,7 @@ class Services:
         if (not files or len(files) != row["track_count"]
                 or any(file.parent != folder or file.is_symlink() or not file.is_file()
                        for file in files)):
-            raise ValueError("The Album track inventory changed. Review the Album and apply IDs again.")
+            raise ValueError("The Album track inventory changed. Review the Album and stage it again.")
         scope = [row["album_key"], row["path"], row["album_name"], release_id,
                  sorted(file.name for file in files)]
         return hashlib.sha256(json.dumps(scope).encode()).hexdigest()
@@ -3855,7 +4144,11 @@ class Services:
                       "applied_inventory": self._manual_album_inventory(row, files, album_mbid)}
         else:
             album_mbid = self.catalog.album_release_id(row, files)
-        if not album_mbid:
+        if not album_mbid and payload.get("owner_selected") is True:
+            # Explicit EMBED Batch can target a local album without claiming
+            # a MusicBrainz identity. Bind it to the files selected at staging.
+            manual = {"owner_inventory": self._manual_album_inventory(row, files, "")}
+        elif not album_mbid:
             raise ValueError(
                 "Album Track Embedding requires a valid MusicBrainz Release ID in the indexed Album"
             )
@@ -3966,6 +4259,36 @@ class Services:
                 "Album job and use track-scoped COMP work"
             )
         files = self.album_files(row)
+        if "owner_inventory" in payload:
+            if (payload.get("album_mbid") != "" or "applied_release" in payload
+                    or "applied_inventory" in payload or payload.get("artist") != row["artist_name"]
+                    or payload.get("tracks") != len(files)
+                    or payload["owner_inventory"] != self._manual_album_inventory(row, files, "")):
+                raise ValueError("The selected Album inventory changed. Review the Album and stage it again.")
+        else:
+            self._validate_staged_release(payload, row, files)
+        if payload.get("album_path") != row["path"]:
+            raise ValueError(
+                "The staged Album location changed; restore it or stage the relocated Album again"
+            )
+        if not files:
+            raise ValueError("The staged Album no longer has supported tracks")
+        _, source = self._staged_artwork_bytes(payload, "prepared_file", "sha256")
+        side = int(payload.get("embedded_side") or 0)
+        if not 300 <= side <= 4000:
+            raise ValueError("The staged embedded-thumbnail preference is invalid")
+        if payload.get("prepared_kind") == "thumbnail-v1":
+            try:
+                with Image.open(BytesIO(source)) as opened:
+                    if opened.size != (side, side):
+                        raise ValueError(
+                            "Staged artwork does not match its preferred embedded size"
+                        )
+            except OSError as error:
+                raise ValueError("Staged artwork is unreadable") from error
+        return row, files, source
+
+    def _validate_staged_release(self, payload, row, files):
         if "applied_release" in payload or "applied_inventory" in payload:
             current_mbid = core.valid_mbid(str(payload.get("applied_release", "")))
             if (not current_mbid or payload.get("name") != row["album_name"]
@@ -3988,26 +4311,6 @@ class Services:
             raise ValueError(
                 "The staged Album identity changed; remove it and stage the current Album"
             )
-        if payload.get("album_path") != row["path"]:
-            raise ValueError(
-                "The staged Album location changed; restore it or stage the relocated Album again"
-            )
-        if not files:
-            raise ValueError("The staged Album no longer has supported tracks")
-        _, source = self._staged_artwork_bytes(payload, "prepared_file", "sha256")
-        side = int(payload.get("embedded_side") or 0)
-        if not 300 <= side <= 4000:
-            raise ValueError("The staged embedded-thumbnail preference is invalid")
-        if payload.get("prepared_kind") == "thumbnail-v1":
-            try:
-                with Image.open(BytesIO(source)) as opened:
-                    if opened.size != (side, side):
-                        raise ValueError(
-                            "Staged artwork does not match its preferred embedded size"
-                        )
-            except OSError as error:
-                raise ValueError("Staged artwork is unreadable") from error
-        return row, files, source
 
     def staged_album_status(self, payload):
         projected = dict(payload)
@@ -4113,41 +4416,92 @@ class Services:
         ):
             return self._run_comp_with_pinned_policy(payload, adapter)
 
-    def _embed_comp_matches(self, artist_id, current_key, source, choice, adapter, applied, results):
+    @serialized
+    def comp_local_matches(self, artist_id, targets):
+        with _temporary_workspace(self.runtime, "comp-work") as cache:
+            started = time.perf_counter()
+            offers = comp_matches.describe(self, artist_id, targets, cache)
+            matched = {key for offer in offers for key in offer["keys"]}
+            core.debug_log(f"comp.local.scan tracks={len(targets)} sources={len(offers)} "
+                           f"matched={len(matched)} elapsed_ms={round((time.perf_counter() - started) * 1000)}")
+            return offers
+
+    def _confirmed_report_scope(self, album_id, keys, verified):
+        # Check saved tracks before the first write, even when the selection
+        # spans several preferred covers in the same report.
+        if not self.catalog.is_fallback_album(self.album_row(album_id)):
+            raise ValueError("This album is no longer a COMP report")
+        with closing(self.catalog.connect()) as db:
+            rows = db.raw.execute("""
+                SELECT t.track_key, t.path, a.outcome FROM splined_workspace.tracks t
+                LEFT JOIN splined_workspace.compilation_track_artwork a ON a.track_path=t.path
+                WHERE t.album_key=%s AND t.track_key=ANY(%s)
+            """, (album_id, keys)).fetchall()
+        directory = self.catalog.navidrome_directory
+        return {r["track_key"]: album_id for r in rows
+                if directory.contains_track(album_id, r["track_key"], r["path"])
+                and (r["outcome"] not in ("embedded-existing", "embedded-replaced")
+                     or r["track_key"] in verified)}
+
+    def _embed_comp_matches(self, artist_id, current_key, source, choice, adapter, applied, results,
+                            *, report_album_id="", original=None, batch_scope=None):
         """Apply one confirmed local cover only to explicitly selected report tracks."""
         self.runtime.require_write()
         directory = self.catalog.navidrome_directory
         album = source.get("source_album_key")
         keys = choice.get("track_keys")
-        if (not artist_id or not directory or not album or source.get("comp_match") != "navidrome"
-                or source.get("related") or source.get("kind") != "artist-album-cover"
+        source_track = source.get("source_track_key")
+        verified_comp = bool(source_track and source.get("embedded_track")
+                             and source.get("kind", "embedded-track") == "embedded-track"
+                             and source.get("artwork_sha256") == source.get("cover_sha256"))
+        artist_album = not source_track and source.get("kind") == "artist-album-cover"
+        if (not (artist_id or report_album_id) or not directory or not album
+                or source.get("comp_match") != "navidrome" or source.get("related")
+                or not (verified_comp or artist_album)
                 or not isinstance(keys, list) or not all(isinstance(k, str) for k in keys)
                 or current_key not in keys or len(set(keys)) != len(keys)
                 or not set(keys).issubset(source.get("match_keys", ()))):
-            raise ValueError("Choose matching tracks from the current Artist COMP report")
+            raise ValueError("Choose matching tracks from the current COMP report")
         verified = choice.get("verified_keys", [])
         if not isinstance(verified, list) or not all(isinstance(k, str) and k in keys for k in verified):
             raise ValueError("Choose verified tracks explicitly")
-        report = self.catalog.artist_comp_report(artist_id, verify_tracks=False)
-        scope = {t["key"]: g["id"] for g in report for t in g["tracks"]
-                 if not t["completed"] or t["key"] in verified}
-        if not set(keys).issubset(scope):
+        if batch_scope is not None:
+            scope = batch_scope
+        elif artist_id:
+            report = self.catalog.artist_comp_report(artist_id, verify_tracks=False)
+            scope = {t["key"]: g["id"] for g in report for t in g["tracks"]
+                     if not t["completed"] or t["key"] in verified}
+        else:
+            scope = self._confirmed_report_scope(report_album_id, keys, verified)
+        if not set(keys).issubset(scope) or (report_album_id and scope.get(current_key) != report_album_id):
             raise ValueError("The COMP report changed. Review the selected tracks again")
         # No paths or pixels are accepted from the browser. Bind the choice to
         # the local bytes that were offered by this exact queue prompt.
-        cover = Path(source["cover_path"])
-        if source.get("embedded_track"):
-            raw = embedded_track_artwork_bytes(Path(source["track_path"]))
-        else:
-            if not inside(cover, self.runtime.music) or cover.is_symlink():
-                raise ValueError("The selected cover is outside the music library")
-            raw = cover.read_bytes()
+        embedded = source.get("embedded_track")
+        cover = Path(source["track_path"] if embedded else source["cover_path"])
+        if not inside(cover, self.runtime.music) or cover.is_symlink():
+            raise ValueError("The selected cover is outside the music library")
+        raw = embedded_track_artwork_bytes(cover) if embedded else cover.read_bytes()
         if not raw or hashlib.sha256(raw).hexdigest() != source.get("cover_sha256"):
             raise ValueError("The selected album cover changed. Review it again")
         side = int(self.runtime.cfg.get("output", {}).get("embedded_thumbnail_size", 1200))
         with Image.open(BytesIO(raw)) as opened:
-            body = imaging.encode(imaging.prepare_embedded_thumbnail(opened, side), "jpeg")
+            if verified_comp and opened.format == "JPEG" and opened.size == (side, side) and opened.mode == "RGB":
+                opened.load()
+                body = raw
+            else:
+                body = imaging.encode(imaging.prepare_embedded_thumbnail(opened, side), "jpeg")
         info = {"width": side, "height": side}
+
+        def matches_source(item):
+            if item["album_key"] != album or item.get("related"):
+                return False
+            if verified_comp:
+                return (item["compilation"] and item["source_track"] == source_track
+                        and item["artwork_sha256"] == source["cover_sha256"]
+                        and directory.contains_track(album, source_track, str(cover)))
+            return not item["compilation"]
+
         written = set()
         for key in keys:
             if adapter.cancelled():
@@ -4157,21 +4511,27 @@ class Services:
             track = core.read_track(path)
             with closing(self.catalog.connect()) as db:
                 matches = directory.song_matches(db, track, review=True) or []
-            if not core.compilation_manual_track_eligible(track)[0] or not any(
-                item["album_key"] == album and not item["compilation"] and not item.get("related")
-                for item in matches
-            ):
+            if not core.compilation_manual_track_eligible(track)[0] or not any(map(matches_source, matches)):
                 raise ValueError(f"Local song match changed for {path.name}. Review this track again")
             if adapter.cancelled():
                 raise core.InteractionCancelled()
             result = self._write_comp_track(dict(target, artist_id=artist_id), row, record, path,
-                                            body, info, "jpeg", {}, matched=True)
+                                            body, info, "jpeg", {}, matched=True, batch=batch_scope is not None)
             written.add(str(path))
             applied.add(key)
             results.append({field: result[field] for field in (
-                "album_id", "track_key", "status", "completed", "image", "width", "height", "artwork_sha256")})
-            adapter.progress({"comp_album_matches": list(results),
-                              "message": f"Verified {len(written)} of {len(keys)} · {source['album_name']}"})
+                "album_id", "track_key", "status", "completed", "image", "width", "height", "artwork_sha256",
+                "cover_match_sha256")})
+            if batch_scope is None:
+                adapter.progress({"comp_album_matches": list(results),
+                                  "message": f"Verified {len(written)} of {len(keys)} · {source['album_name']}"})
+            elif len(results) == 1 or len(results) % 10 == 0 or len(results) == len(scope):
+                adapter.progress({"comp_album_matches": list(results), "completed": len(results),
+                                  "total": len(scope), "message": f"Verified {len(results)} of {len(scope)} COMP tracks"})
+        if original:
+            album_row, files = original
+            adapter.progress({"message": f"Embedding {len(files)} confirmed original tracks · {source['album_name']}"})
+            self._embed_album_files(album_row, files, body, side, None, adapter.cancelled)
         return written
 
     @contextmanager
@@ -4199,6 +4559,13 @@ class Services:
             "scope_artist": payload.get("artist_name", ""),
             "scope_artist_mbid": payload.get("selected_artist_mbid", ""),
         }
+        if "local_matches" in payload:
+            try:
+                with self._comp_review_workspace(row) as cache:
+                    return comp_matches.apply(self, payload, adapter, cache)
+            finally:
+                self.refresh_comp_track_baseline(row)
+
         requested = payload["track_keys"]
         records = self.indexed_tracks(row["album_key"], requested)
         allowed = {item["track_key"]: item["path"] for item in records}
@@ -4231,7 +4598,8 @@ class Services:
 
         def embed_matching_tracks(source, choice):
             return self._embed_comp_matches(scope_artist_id, adapter.context["track_key"], source,
-                                            choice, adapter, self._comp_applied, results)
+                                            choice, adapter, self._comp_applied, results,
+                                            report_album_id=row["album_key"])
 
         def update_track_context(track):
             if keys_by_path.get(str(track.path)) in self._comp_applied:
@@ -4305,11 +4673,37 @@ class Services:
                 track, recording_mbid, artist_mbids
             )
 
+        upload_retries = []
+        pending_verifications = {}
+        verify_identity = self._comp_identity_verifier()
+
+        def verify_comp_identity(track):
+            if callable(progress):
+                progress({"message": "Checking track credits · " + str(track.title or track.path.name)})
+            if self._navidrome_comp_match(track):
+                return True
+            recording = core.valid_mbid(str(track.recording_mbid or ""))
+            artists = compilation._mbids(track.artist_mbid or "")
+            if not recording or not artists:
+                return False
+            with provider_requests.musicbrainz_lookup() as lookup:
+                verified = verify_identity(recording, artists, lookup=lookup)
+            if not verified and lookup.failure:
+                pending_verifications[str(track.path)] = lookup.retry_info()
+            return verified
+
         def refresh_verified_track(track, artwork):
             track_key = keys_by_path.get(str(Path(track.path)), "")
             self.hydrate_selected_tracks(
                 row["album_key"], [track_key]
             )
+            # Only offer a verification retry after a successful write and readback.
+            if retry_info := pending_verifications.pop(str(track.path), None):
+                upload_retries.append({
+                    "track_key": track_key,
+                    "artwork_sha256": hashlib.sha256(artwork).hexdigest(),
+                    "musicbrainz_retry": retry_info,
+                })
 
         discovery_state = getattr(self, "_compilation_discovery_state", None)
         if discovery_state is None:
@@ -4338,13 +4732,15 @@ class Services:
                 refresh_verified_track=refresh_verified_track,
                 embed_matching_tracks=embed_matching_tracks,
                 local_artwork_lookup=self._comp_local_artwork_rows,
-                verify_comp_identity=self._comp_identity_verifier(),
+                verify_comp_identity=verify_comp_identity,
                 musicbrainz_results_first=True,
                 selected_artist_name=str(payload.get("artist_name", "")),
                 selected_artist_id=str(payload.get("selected_artist_mbid", "")),
             )
         self.refresh_comp_track_baseline(row)
         result = asdict(summary)
+        if upload_retries:
+            result["upload_retries"] = upload_retries
         states = comp_report_policy()["batch"]["completion_states"]
         result["batch_state"] = (
             states[2] if summary.failed
@@ -4377,6 +4773,9 @@ class Services:
         total = len(rows)
         reviewed = 0
         missing_releases = 0
+        deferred_albums = []
+        renewal_failed = False
+        retry_info = None
         saved_albums = []
         covered_pending = 0
         adapter.progress({"completed": 0, "total": total, "message": "Loading Artist Albums"})
@@ -4429,32 +4828,59 @@ class Services:
                     "message": "MusicBrainz release needed · " + row["album_name"],
                 })
                 continue
+            if renewal_failed:
+                # One sign-in is shared across this artist. Continue checking
+                # existing covers, but wait for Retry before more remote work.
+                deferred_albums.append(row["album_key"])
+                adapter.progress({"completed": position, "total": total,
+                                  "message": "MusicBrainz unavailable, retry later · " + row["album_name"]})
+                continue
             adapter.progress({
                 "completed": position - 1,
                 "total": total,
                 "message": "Searching artwork sources · " + row["album_name"],
             })
-            result = self.search_album(row["album_key"], release_id=release_id)
-            candidates = result["candidates"]
-            if not candidates:
-                adapter.progress({"completed": position, "total": total, "message": row["album_name"]})
+            try:
+                with provider_requests.musicbrainz_lookup(payload.get("musicbrainz_retry")) as lookup:
+                    result = self.search_album(row["album_key"], release_id=release_id,
+                                               interactive_lookup=lookup if payload.get("artist_id") else None)
+            except core.MusicBrainzUnavailable as exc:
+                if not payload.get("artist_id"):
+                    raise
+                if adapter.cancelled():
+                    raise core.InteractionCancelled()
+                deferred_albums.append(row["album_key"])
+                renewal_failed = isinstance(exc, core.MusicBrainzRefreshUnavailable)
+                retry_info = lookup.retry_info() or {"message": str(exc), "retry_at": 0}
+                core.debug_log(f"album.batch.deferred album={row['album_key']!r} reason={exc}")
+                adapter.progress({
+                    "completed": position, "total": total,
+                    "message": "MusicBrainz unavailable, retry later · " + row["album_name"],
+                })
                 continue
-            items = [dict(item, index=n) for n, item in enumerate(candidates, 1)]
-            adapter.emit("candidates", {"items": items})
-            answer = adapter.read(
-                "Choose album artwork",
-                {
-                    "kind": "normal-picker",
-                    "album": row["album_name"],
-                    "artist": row["artist_name"],
-                    "options": items,
-                },
-            )
+            candidates = result["candidates"]
+            retry = result.get("musicbrainz_retry")
+            answer = "k"
+            if candidates:
+                items = [dict(item, index=n) for n, item in enumerate(candidates, 1)]
+                adapter.emit("candidates", {"items": items})
+                answer = adapter.read(
+                    "Choose album artwork · Using indexed album details" if retry else "Choose album artwork",
+                    {
+                        "kind": "normal-picker",
+                        "album": row["album_name"],
+                        "artist": row["artist_name"],
+                        "options": items,
+                    },
+                )
             if answer == "b":
                 self.bypass(row["album_key"], True)
                 adapter.progress({"completed": position, "total": total, "message": row["album_name"]})
                 continue
             if answer in {"k", "__batch_return__"}:
+                if retry:
+                    deferred_albums.append(row["album_key"])
+                    retry_info = retry
                 adapter.progress({"completed": position, "total": total, "message": row["album_name"]})
                 continue
             if answer == "__cancel__":
@@ -4486,6 +4912,8 @@ class Services:
             "reviewed": reviewed,
             "total": total,
             "missing_releases": missing_releases,
+            "deferred_albums": deferred_albums,
+            "musicbrainz_retry": retry_info,
             "verified_existing": len(saved_albums),
             "covered_pending": covered_pending,
             "mode": self.runtime.cfg.get("mode", "read"),
@@ -4494,10 +4922,15 @@ class Services:
     def musicbrainz(self, album_id, artist=None, title=None, *, advanced=None, session=None):
         row = self.album_row(album_id)
         results = self._musicbrainz_results(row, artist, title, advanced)
-        if advanced is not None and session and not self.catalog.is_fallback_album(row):
+        if results and session and not self.catalog.is_fallback_album(row):
             for result in results:
                 release = core.valid_mbid(str(result.get("id", "")))
-                if release:
+                if release and result.get("artist") and result.get("title"):
+                    self._recent_artwork.remember(("edition", session, album_id, release), core.Release(
+                        release, result["title"], result["artist"], core.valid_mbid(result.get("release_group_id")),
+                        result.get("release_group_title") or None,
+                    ))
+                if release and advanced is not None:
                     result["album_choice_token"] = self._album_choice_token(session, row, release)
         return results
 
@@ -4561,24 +4994,68 @@ class Services:
             locations.append(("release-group", group_id))
         http = core.Http()
         for entity, identity in locations:
-            response = http.get(
-                f"https://coverartarchive.org/{entity}/{identity}/front",
-                headers={"Accept": "image/*"},
-            )
-            if int(getattr(response, "status_code", 500)) >= 400:
+            if core.ui_cancelled():
+                raise core.InteractionCancelled()
+            # Many release rows share one release group. A missing front
+            # image must neither hammer CAA nor prevent the other lookup.
+            key = (entity, identity)
+            cached = self._recent_artwork.find(key)
+            if cached:
+                try:
+                    self.catalog.image_source(cached["image"])
+                except (KeyError, OSError, ValueError):
+                    pass  # The bounded image store has already evicted this cover.
+                else:
+                    core.debug_log(f"comp.preview.hit {entity}={identity}")
+                    return cached
+            started = time.perf_counter()
+            try:
+                provider_requests.cover_failures.check(key)
+                with closing(http.get(
+                    f"https://coverartarchive.org/{entity}/{identity}/front",
+                    headers={"Accept": "image/*"}, stream=True,
+                )) as response:
+                    if core.ui_cancelled():
+                        raise core.InteractionCancelled()
+                    status = response.status_code
+                    if status == 200:
+                        body = core.read_bounded_artwork_response(response, stop=core.search_stop_event())
+            except provider_requests.ProviderDeferred:
                 continue
-            body = bytes(getattr(response, "content", b"") or b"")
-            if not body or len(body) > 25 * 1024 * 1024:
+            except (requests.RequestException, core.SplinedError) as exc:
+                provider_requests.cover_failures.defer(key, 15, type(exc).__name__)
+                core.debug_log(f"comp.preview.miss {entity}={identity} reason={type(exc).__name__}")
                 continue
+            core.debug_log(f"comp.preview.fetch {entity}={identity} status={status} "
+                           f"elapsed_ms={round((time.perf_counter() - started) * 1000)}")
+            if status != 200:
+                core.debug_log(f"comp.preview.miss {entity}={identity} status={status}")
+                if status in (404, 429) or status >= 500:
+                    delay = provider_requests.retry_after(response) or (60 if status == 404 else 15)
+                    provider_requests.cover_failures.defer(key, delay, f"HTTP {status}")
+                continue
+            if core.ui_cancelled():
+                raise core.InteractionCancelled()
             try:
                 with Image.open(BytesIO(body)) as opened:
                     width, height = opened.size
                     if width * height > 64 * 1024 * 1024:
                         continue
-                    opened.verify()
-            except (OSError, ValueError):
+                    original_format = opened.format
+                    # A JPEG may be an MPO containing a second picture.
+                    # Send just the main frame to the browser's still image cache.
+                    if original_format in {"JPEG", "PNG", "WEBP"}:
+                        opened.verify()
+                    elif original_format in {"MPO", "GIF", "AVIF", "TIFF", "BMP", "JPEG2000"}:
+                        body, (width, height) = core.musicbrainz_still_png(opened)
+                        core.debug_log(f"comp.preview.convert {entity}={identity} format={original_format} output=PNG")
+                    else:
+                        core.debug_log(f"comp.preview.miss {entity}={identity} format={original_format}")
+                        continue
+            except (OSError, ValueError, SyntaxError, Image.DecompressionBombError, core.SplinedError) as exc:
+                core.debug_log(f"comp.preview.miss {entity}={identity} reason={type(exc).__name__}")
                 continue
-            return {
+            result = {
                 "image": self.catalog.image(body),
                 "width": int(width),
                 "height": int(height),
@@ -4587,6 +5064,8 @@ class Services:
                 "entity": entity,
                 "identity": identity,
             }
+            self._recent_artwork.remember(key, result)
+            return result
         raise ValueError("MusicBrainz artwork is unavailable for this release")
 
     @serialized

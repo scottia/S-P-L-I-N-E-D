@@ -22,16 +22,19 @@ def album_search_retry_notice(event, payload):
     if event == "activity" and payload.get("category") == "authority" and payload.get("source") == "musicbrainz":
         if payload.get("state") == "retry":
             return payload["message"]
+        if payload.get("state") in ("searching", "renewed"):
+            return "Searching MusicBrainz…"
         if payload.get("state") == "done":
             return ""
     return None
 
 
 class AlbumSearchActivity:
-    """Transient retry notice for one direct Album search request."""
+    """Progress and cooperative cancellation for one session's direct request."""
 
     def __init__(self):
         self.message = None
+        self.stop_event = threading.Event()
 
     def emit(self, event, payload):
         notice = album_search_retry_notice(event, payload)
@@ -39,7 +42,7 @@ class AlbumSearchActivity:
             self.message = notice
 
     def cancelled(self):
-        return False
+        return self.stop_event.is_set()
 
 
 class ScanPreview:
@@ -116,10 +119,11 @@ class JobAdapter:
         self.events.append({"event": event, "data": payload})
         self.events = self.events[-30:]
         progress = {"events": self.events, "current": self.current}
-        if self.kind == "scan":
+        if self.kind in {"scan", "comp"}:
             notice = album_search_retry_notice(event, payload)
             if notice is not None:
-                progress["message"] = f"{notice or 'Searching artwork sources'} · {self.context['album']}"
+                subject = self.context.get("track_title") or self.context.get("album")
+                progress["message"] = " · ".join(filter(None, [notice or "Searching artwork sources", subject]))
         self.progress(progress)
 
     def progress(self, value):
@@ -349,15 +353,15 @@ class JobQueue:
 
     def list(self):
         with closing(self.db.connect()) as db:
-            rows = list(
-                db.execute(
-                    "SELECT *, xmin::text AS revision FROM web_jobs WHERE "
-                    "state NOT IN ('done','failed','cancelled') "
-                    "OR (kind='embed-album' AND state='failed') "
-                    "OR id IN (SELECT id FROM web_jobs ORDER BY created_at DESC LIMIT 200) "
-                    "ORDER BY created_at DESC"
-                )
-            )
+            # Materialize the bounded history while the connection is held.
+            # Avoid psycopg's per-row __next__ pipeline check on every poll.
+            rows = db.execute(
+                "SELECT *, xmin::text AS revision FROM web_jobs WHERE "
+                "state NOT IN ('done','failed','cancelled') "
+                "OR (kind='embed-album' AND state='failed') "
+                "OR id IN (SELECT id FROM web_jobs ORDER BY created_at DESC LIMIT 200) "
+                "ORDER BY created_at DESC"
+            ).fetchall()
         preview = getattr(self, "scan_preview", None)
         for row in rows:
             if preview is not None and row["kind"] == "scan":
@@ -527,6 +531,7 @@ class JobQueue:
                     if kind != "comp" or (
                         old["payload"].get("artist_id") == payload.get("artist_id")
                         and old["payload"].get("track_keys") == payload.get("track_keys")
+                        and old["payload"].get("local_matches") == payload.get("local_matches")
                     ):
                         correlation = payload.get("_audit", {})
                         self.services.audit(
@@ -600,6 +605,7 @@ class JobQueue:
                         row for row in active
                         if row["payload"].get("artist_id") == payload.get("artist_id")
                         and row["payload"].get("track_keys") == payload.get("track_keys")
+                        and row["payload"].get("local_matches") == payload.get("local_matches")
                     ),
                     None,
                 )
