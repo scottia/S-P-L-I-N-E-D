@@ -1600,6 +1600,7 @@ def run_manual_compilation_album(
     refresh_verified_track: Any | None = None,
     embed_matching_tracks: Any | None = None,
     local_artwork_lookup: Any | None = None,
+    local_artist_lookup: Any | None = None,
     verify_comp_identity: Any | None = None,
     musicbrainz_results_first: bool = False,
     selected_artist_name: str = "",
@@ -1716,6 +1717,11 @@ def run_manual_compilation_album(
             "release_id": "",
             "recording_id": recording_ids[0] if recording_ids else "",
         }
+        # Keep a directory credit separate from the owner-selected Artist.
+        # It may focus the title query after a 503, never validate a write.
+        local_artist = ""
+        if not selected_artist_id and not selected_artist_name and local_artist_lookup:
+            local_artist = local_artist_lookup(track)
         indexed_artist_ids = set(artist_ids)
         if selected_artist_authority:
             indexed_artist_ids.add(selected_artist_authority)
@@ -1851,6 +1857,11 @@ def run_manual_compilation_album(
                                 artist_id=discovery_artist_ids,
                                 recording_id=authority["recording_id"],
                             )
+                            focus = selected_artist_authority
+                            if (local_artist and not authority_edit_pending
+                                    and recording_ids == [authority["recording_id"]]
+                                    and artist_ids == [authority["artist_id"]]):
+                                focus = local_artist
                             discovery_identity = (
                                 core.compilation_resolve_interactive_identity(
                                     http,
@@ -1858,9 +1869,7 @@ def run_manual_compilation_album(
                                     cfg,
                                     discovery_track,
                                     options,
-                                    selected_artist_mbid=(
-                                        selected_artist_authority if artist_ids == [selected_artist_authority] else ""
-                                    ),
+                                    selected_artist_mbid=focus if artist_ids == [focus] else "",
                                     resume=resume,
                                 )
                             )

@@ -8,10 +8,12 @@ import os
 import logging
 import re
 import threading
+from typing import NamedTuple
 
 import splined as core
 
 from . import database, library
+from .comp_report_policy import artist_names_compatible
 from .navidrome_api import Navidrome
 from .setup import settings
 
@@ -23,6 +25,13 @@ def _review_title(title):
 
 def _credit_text(text):
     return tuple(part.strip().casefold() for part in re.split(r"[;•\\]+|//", text or "") if part.strip())
+
+
+class _CompSong(NamedTuple):
+    identity: tuple[str, frozenset[str]]
+    review_title: str
+    recording: str
+    artist_key: str
 
 
 class Directory:
@@ -98,7 +107,10 @@ class Directory:
             if t.compilation and t.song_key and not t.release_id:
                 song = self._song_identity(t)
                 pending[song].add(t.source_track)
-                self.comp_song[t.source_track] = (song, _review_title(t.title))
+                self.comp_song[t.source_track] = _CompSong(
+                    song, _review_title(t.title), t.recording,
+                    self._linked_artist_key(json.loads(t.participants), t.artist) if len(t.credits) == 1 else "",
+                )
         # Artist albums can supply several songs. A verified embedded cover
         # can only supply the same song and artist credits in another COMP.
         self.comp_by_song = pending
@@ -114,6 +126,42 @@ class Directory:
 
     def _song_identity(self, track):
         return library.song_title(track.title), frozenset(self.identities[c] for c in track.credits)
+
+    def _linked_artist_key(self, data, track_artist):
+        """Only a single track credit can supply the catalog Artist focus."""
+        credits = data.get("roles", {}).get("artist", [])
+        if len(credits) != 1:
+            return ""
+        credit = credits[0]
+        key = credit["id"]
+        if key != data.get("artist_id"):
+            return ""
+        artist = self.artists.get(key)
+        if not artist or not artist_names_compatible(track_artist, artist["name"]):
+            return ""
+        mbid = library.mbid(artist.get("musicBrainzId") or "")
+        if not mbid:
+            return ""
+        for value in (credit.get("mbzArtistId"), data.get("mbz_artist_id")):
+            if value and (not isinstance(value, str) or library.mbid(value) != mbid):
+                return ""
+        if credit.get("name") and not artist_names_compatible(credit["name"], artist["name"]):
+            return ""
+        return key
+
+    def comp_artist_mbid(self, album_id, key, track):
+        """A scoped search hint only. Never confer Recording or write authority."""
+        song = self.comp_song.get(key)
+        if not song or not song.artist_key or not self.contains_track(album_id, key, str(track.path)):
+            return ""
+        artist = self.artists[song.artist_key]
+        mbid = self.identities[song.artist_key]
+        if (not song.recording or song.recording != library.mbid(track.recording_mbid or "")
+                or song.identity[0] != library.song_title(track.title)
+                or mbid != library.mbid(track.artist_mbid or "")
+                or not artist_names_compatible(track.artist, artist["name"])):
+            return ""
+        return mbid
 
     def _collection(self, path, owner, artists):
         return (self.identities.get(owner) in artists
@@ -168,10 +216,16 @@ class Directory:
                                portrait=catalog.artist_thumbnail_url(key), projection_pending=self.restoring_artwork))
         return sorted(result, key=lambda row: (row["name"].casefold(), row["id"])), len(self.primary)
 
-    @staticmethod
-    def matches_import(track, row):
+    def matches_import(self, track, row):
         from .backend.splined_compilation_authority_policy import _mbids
-        artists = _mbids(json.loads(row["participants"]).get("mbz_artist_id"))
+        data = json.loads(row["participants"])
+        artists = _mbids(data.get("mbz_artist_id"))
+        # Some imports carry the MBID only on the linked artist. A complete
+        # single credit must still agree with the actual file's Artist tag.
+        if not artists and getattr(track, "artist_mbid", ""):
+            key = self._linked_artist_key(data, row["artist"])
+            if key and _mbids(track.artist_mbid) != {self.identities[key]}:
+                return False
         return (library.song_title(track.title or "") == library.song_title(row["title"])
                 and (not row["recording"] or row["recording"] == str(track.recording_mbid or "").lower())
                 and (artists == _mbids(getattr(track, "artist_mbid", "")) if artists else
@@ -193,7 +247,7 @@ class Directory:
 
     def report_sources(self, connection, targets):
         """One indexed read of candidate songs, with no provider or audio requests."""
-        wanted = dict(self.comp_song[k] for k in targets if k in self.comp_song)
+        wanted = {song.identity: song.review_title for k in targets if (song := self.comp_song.get(k))}
         keys = {key for title in wanted.values() for key in self.song_keys[title]}
         if not keys:
             return

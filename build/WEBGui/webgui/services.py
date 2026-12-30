@@ -4611,6 +4611,12 @@ class Services:
                                             choice, adapter, self._comp_applied, results,
                                             report_album_id=row["album_key"])
 
+        def local_artist_lookup(track):
+            directory = self.catalog.navidrome_directory
+            if not directory:
+                return ""
+            return directory.comp_artist_mbid(row["album_key"], keys_by_path[str(track.path)], track)
+
         def update_track_context(track):
             if keys_by_path.get(str(track.path)) in self._comp_applied:
                 return False
@@ -4745,6 +4751,7 @@ class Services:
                 refresh_verified_track=refresh_verified_track,
                 embed_matching_tracks=embed_matching_tracks,
                 local_artwork_lookup=self._comp_local_artwork_rows,
+                local_artist_lookup=local_artist_lookup,
                 verify_comp_identity=verify_comp_identity,
                 musicbrainz_results_first=True,
                 selected_artist_name=str(payload.get("artist_name", "")),

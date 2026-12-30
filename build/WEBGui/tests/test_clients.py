@@ -2757,6 +2757,74 @@ class Postgres(unittest.TestCase):
                     self.assertEqual(Path(first["cover_path"]), music / "Record/cover.png")
                 self.assertEqual(choose.call_count, 2)
 
+    def test_comp_uses_linked_navidrome_artist_without_promoting_recording(self):
+        from webgui import provider_requests as providers
+        from webgui.services import compilation, core, scan
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root / "v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        artists = [dict(id=k, name="Artist", roles=["artist"], musicBrainzId=ARTIST)
+                   for k in ("A", "Alias")]
+        artists.append(dict(id="Owner", name="Various Artists", roles=["albumartist"], musicBrainzId=RECORDING))
+        rows = navidrome_api(self, store, artists=artists)
+        for row, key in zip(rows, ("Alias", "A")):
+            row.update(artistId=key)
+            row["participants"]["artist"] = [dict(id=key, name="Artist")]
+        path = music / rows[1]["path"]
+        original = path.read_bytes()
+        album, key = "nd:house:1:Compilations", "Compilations1"
+        targets = [dict(album_id=album, track_key=key)]
+        job = dict(album_id=album, track_keys=[key])
+        app = create_app(store, token=TOKEN, start_worker=False)
+        with TestClient(app) as client:
+            enroll(client)
+            service = app.state.context.require()
+            service.runtime.cfg["mode"] = "write"
+            imports = app.state.context.navidrome_imports
+            imports.refresh(manual=True)
+            with patch.object(core.Http, "get", side_effect=AssertionError("unexpected remote request")) as get, \
+                    patch.object(scan, "_manual_choose_release", return_value=("exit-album", None, {})) as prompt:
+                for scope in ("", "A"):
+                    offer, = service.comp_local_matches(scope, targets)
+                    self.assertEqual(offer["keys"], [key])
+                    service.run_comp(dict(job, artist_id=scope), Mock())
+                    self.assertTrue(prompt.call_args.kwargs["local_first"])
+                get.assert_not_called()
+
+            # No matching local cover. A Recording 503 still permits a title
+            # suggestion with the imported track credit, never the album owner.
+            rows[0]["title"] = "Different song"
+            imports.refresh(manual=True)
+            self.assertFalse(service.comp_local_matches("", targets))
+            options = compilation.MusicBrainzOptions(1, 0.01, 7)
+            for scope in ("", "A"):
+                http = Mock()
+                busy = Mock(status_code=503, headers={})
+                result = Mock(status_code=200, headers={})
+                result.json.return_value = {"recordings": [{
+                    "id": RECORDING, "title": "Song", "score": 100,
+                    "artist-credit": [{"artist": {"id": ARTIST, "name": "Artist"}}],
+                    "releases": [{"id": "cccccccc-cccc-4ccc-accc-cccccccccccc", "title": "Artist record",
+                                  "status": "Official", "release-group": {"primary-type": "Album"}}],
+                }]}
+                http.get.side_effect = [busy, result]
+                with patch.object(core, "Http", return_value=http), \
+                        patch.object(core, "mb_headers", return_value=({}, None)), \
+                        patch.object(scan, "_manual_musicbrainz_options", return_value=options), \
+                        patch.object(providers, "musicbrainz", providers.MusicBrainzRequests()), \
+                        patch.object(scan, "_manual_choose_release", return_value=("exit-album", None, {})) as prompt:
+                    service.run_comp(dict(job, artist_id=scope), Mock())
+                first, second = http.get.call_args_list
+                self.assertTrue(first.args[0].endswith("/recording/" + RECORDING))
+                self.assertTrue(second.args[0].rstrip("/").endswith("/recording"))
+                self.assertIn("arid:" + ARTIST, second.kwargs["params"]["query"])
+                self.assertEqual(prompt.call_args.args[0][0].release_title, "Artist record")
+                self.assertEqual(prompt.call_args.kwargs["identity"].recording_status, "unresolved")
+                self.assertIn("503", prompt.call_args.kwargs["musicbrainz_retry"]["message"])
+            self.assertEqual(path.read_bytes(), original)
+
     def test_comp_uses_local_credit_ids_and_mixed_case_cover_before_musicbrainz(self):
         from webgui.services import core, scan
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

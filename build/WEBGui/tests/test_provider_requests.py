@@ -947,7 +947,7 @@ class ProviderRequests(TestCase):
         import splined_scan as scan
         compilation.install(core)
         item, tagged, album = self._browse_fixture()
-        for condition in ("verified", "unknown", "changed", "conflict", "partial"):
+        for condition in ("verified", "unknown", "changed", "conflict", "partial", "linked-only"):
             with self.subTest(condition=condition), TemporaryDirectory() as folder:
                 path = Path(folder) / "song.mp3"
                 path.touch()
@@ -961,8 +961,9 @@ class ProviderRequests(TestCase):
                 original = dict(tagged, **{"artist-credit": [{"artist": {"id": album["id"]}}]})
                 first = [reply(200, original)] if condition == "conflict" else [reply(503)] * 4
                 self.http.get.reset_mock()
+                identify = [] if condition == "linked-only" else [reply(200, tagged["artist-credit"][0]["artist"])]
                 self.http.get.side_effect = [
-                    *first, reply(200, tagged["artist-credit"][0]["artist"]),
+                    *first, *identify,
                     reply(200, {"recordings": [dict(hit, score=100)]}), reply(404),
                 ]
                 def select(*args, **kwargs):
@@ -977,6 +978,7 @@ class ProviderRequests(TestCase):
                         config_file=path, cfg={"mode": "write"}, sources=[], cache=path.parent,
                         format_order=[], summary=core.Summary(), api_queried=set(), unresolved_items=[],
                         state={}, local_artwork_lookup=lambda *a, **kw: [], musicbrainz_results_first=True,
+                        local_artist_lookup=(lambda _: item.artist_mbid) if condition == "linked-only" else None,
                         verify_comp_identity=verify, persist_track_authority=Mock(),
                         prepare_selected_artwork=lambda _: (b"pixels", {"width": 100, "height": 100}, "jpeg"),
                     )
@@ -1146,6 +1148,46 @@ class ProviderRequests(TestCase):
         self.assertEqual(sum(c.args[0].endswith(alternate) for c in self.http.get.call_args_list), 1)
         self.assertEqual(result.candidates[0].recording_mbid, alternate)
         self.assertEqual(result.candidates[0].match_basis, "related-work")
+
+    def test_navidrome_comp_artist_requires_the_same_imported_song_and_single_credit(self):
+        from dataclasses import replace
+        from webgui import library
+        from webgui.navidrome_library import Directory
+        item, _, album = self._browse_fixture()
+        artist, other = item.artist_mbid, album["id"]
+        cfg = dict(music="library", navidrome="fixture", comp_folder="COMP")
+        artists = {"A": dict(name=item.artist, musicBrainzId=artist),
+                   "B": dict(name="Guest", musicBrainzId=other)}
+        roles = {"artist": [{"id": "A", "name": item.artist}], "albumartist": [{"id": "B"}]}
+        data = dict(roles=roles, artist_id="A", album_artist_id="B", mbz_artist_id="")
+        item.path = Path("library/COMP/song.mp3")
+
+        def imported(credits, **changes):
+            keys = [c["id"] for c in credits["roles"]["artist"]]
+            row = library.Track("COMP/song.mp3", "album", "COMP", item.artist, item.title, item.recording_mbid,
+                                "", 1, "", "key", json.dumps(credits), library.song_key(item.title, keys), keys)
+            return Directory(cfg, dict(artists=artists, fingerprint="fixture"), [replace(row, **changes)])
+
+        directory = imported(data)
+        self.assertEqual(directory.comp_artist_mbid("album", "key", item), artist)
+        self.assertFalse(directory.comp_artist_mbid("other", "key", item))
+        self.assertFalse(directory.comp_artist_mbid("album", "missing", item))
+        for field, bad in (("path", Path("library/other/song.mp3")), ("artist", "Guest"),
+                           ("artist_mbid", other), ("artist_mbid", artist + "; " + other),
+                           ("artist_mbid", ""), ("recording_mbid", other), ("title", "Live version")):
+            with self.subTest(field=field, bad=bad), patch.object(item, field, bad):
+                self.assertFalse(directory.comp_artist_mbid("album", "key", item))
+        for mismatch in (dict(data, artist_id="B"), dict(data, mbz_artist_id=other),
+                         dict(data, roles=dict(roles, artist=[dict(id="A", mbzArtistId=other)])),
+                         dict(data, roles=dict(roles, artist=[dict(id="A"), dict(id="B")]))):
+            self.assertFalse(imported(mismatch).comp_artist_mbid("album", "key", item))
+        self.assertFalse(imported(data, recording="").comp_artist_mbid("album", "key", item))
+        with patch.dict(artists["A"], musicBrainzId=""):
+            self.assertFalse(imported(data).comp_artist_mbid("album", "key", item))
+        row = dict(title=item.title, artist=item.artist, recording=item.recording_mbid, participants=json.dumps(data))
+        self.assertTrue(directory.matches_import(item, row))
+        with patch.object(item, "artist_mbid", other):
+            self.assertFalse(directory.matches_import(item, row))
 
     def _browse_fixture(self):
         from types import SimpleNamespace
