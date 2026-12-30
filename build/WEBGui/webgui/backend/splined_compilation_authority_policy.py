@@ -52,6 +52,7 @@ _MBID_PATTERN = re.compile(
 _EXCLUDED_SECONDARY = {"dj-mix", "live", "mixtape/street", "remix"}
 _MAX_WORK_RECORDING_LOOKUPS = 8
 _MUSICBRAINZ_EMBEDDED_RELEASE_LIMIT = 25
+_COMP_BROWSE_PAGES_PER_LINK = 2
 _ADVANCED_EDITIONS_PER_FAMILY = 20
 _ADVANCED_EDITION_LIMIT = 100
 _INSTALLED = False
@@ -1299,6 +1300,80 @@ def _advanced_discovery_candidates(candidates):
     ))
 
 
+def _album_track_recordings(release, tagged_id, artist_id, title):
+    """An Artist's discography is not evidence that an album contains this song."""
+    wanted = normalize("NFKC", title).strip().casefold()
+    for medium in release.get("media") or []:
+        if not isinstance(medium, dict):
+            continue
+        for track in medium.get("tracks") or []:
+            if not isinstance(track, dict) or not isinstance(track.get("recording"), dict):
+                continue
+            recording = track["recording"]
+            recording_id = str(recording.get("id") or "").casefold()
+            if not _MBID_PATTERN.fullmatch(recording_id):
+                continue
+            if artist_id not in _credit_mbids(recording.get("artist-credit")):
+                continue
+            if track.get("artist-credit") and artist_id not in _credit_mbids(track["artist-credit"]):
+                continue
+            if recording_id == tagged_id or (
+                wanted and normalize("NFKC", str(recording.get("title") or "")).strip().casefold() == wanted
+            ):
+                yield recording
+
+
+def _browse_comp_albums(core, http, headers, options, tagged, artist_id):
+    """Recover release IDs without another indexed search or an HTML scrape."""
+    policy = comp_report_policy()["recording_search"]
+    tagged_id = tagged["id"].casefold()
+    title = str(tagged.get("title") or "")
+    found = []
+    # Check the exact recording first. Only request full track lists when
+    # necessary, and bound both walks even for very large discographies.
+    for link, mbid in (("recording", tagged_id), ("artist", artist_id)):
+        offset = 0
+        for _ in range(_COMP_BROWSE_PAGES_PER_LINK):
+            page, error = _request_musicbrainz_entity(
+                http, f"{core.MB_BASE}/release",
+                {link: mbid, "status": "official", "type": "album", "fmt": "json",
+                 "inc": "artist-credits+release-groups" + ("+recordings" if link == "artist" else ""),
+                 "limit": "100", "offset": str(offset)},
+                headers, options, "Album releases",
+            )
+            if page is None:
+                return found, error
+            releases = page.get("releases")
+            if not isinstance(releases, list):
+                return found, "MusicBrainz returned invalid Album releases"
+            for release in releases:
+                if not isinstance(release, dict) or not isinstance(release.get("release-group"), dict):
+                    continue
+                group = release["release-group"]
+                credit = release.get("artist-credit") or group.get("artist-credit")
+                if artist_id not in _credit_mbids(credit):
+                    continue
+                recordings = (tagged,) if link == "recording" else _album_track_recordings(
+                    release, tagged_id, artist_id, title)
+                for recording in recordings:
+                    exact = recording["id"].casefold() == tagged_id
+                    found.extend(_project_discovery_candidates(
+                        dict(recording, releases=[release]),
+                        score=policy["exact_recording_score" if exact else "maximum_non_exact_score"],
+                        focused_artist_mbid=artist_id, comp_release_only=True, artist_releases_only=True,
+                        match_basis="exact-recording" if exact else "same-artist-title",
+                    ))
+            if any(item.artist_album for item in found):
+                return found, ""
+            # MusicBrainz caps the number of tracks per page, so a short
+            # release list need not be the last page.
+            offset += len(releases)
+            count = page.get("release-count")
+            if not releases or not isinstance(count, int) or offset >= count:
+                break
+    return found, ""
+
+
 def _search_recording_candidates(
     core: Any,
     http: Any,
@@ -1314,6 +1389,8 @@ def _search_recording_candidates(
     checked_details: set[tuple[str, str]] | None = None,
     tagged_details: dict[str, Any] | None = None,
 ) -> tuple[list[DiscoveryCandidate], str]:
+    lookup = provider_requests.current_musicbrainz_lookup()
+    previous_failure = lookup.failure if lookup else ""
     payload, error = _request_musicbrainz_entity(
         http,
         f"{core.MB_BASE}/recording/",
@@ -1327,6 +1404,21 @@ def _search_recording_candidates(
         "Recording search",
     )
     if payload is None:
+        if (automatic_artist_search and tagged_details and error == "MusicBrainz returned HTTP 503"
+                and not provider_requests.musicbrainz.failures.remaining("server")):
+            choices, browse_error = _browse_comp_albums(
+                core, http, headers, options, tagged_details, artist_mbid)
+            recovered = any(item.artist_album for item in choices)
+            core.debug_log(
+                f"compilation.manual.browse search_status=503 artist_album={recovered} "
+                f"families={_discovery_family_count(choices)}"
+            )
+            if recovered:
+                # Preserve any earlier, unrelated failure and all attempt counts.
+                if lookup:
+                    lookup.failure = previous_failure
+                return choices, ""
+            return choices, browse_error or error
         return [], error
     found: list[DiscoveryCandidate] = []
     detailed = 0

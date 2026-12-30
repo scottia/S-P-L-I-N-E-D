@@ -133,6 +133,11 @@ class MusicBrainzLookup:
 _active_lookup = ContextVar("musicbrainz_lookup", default=None)
 
 
+def current_musicbrainz_lookup():
+    """Return the current operation's Retry state, if discovery owns one."""
+    return _active_lookup.get()
+
+
 @contextmanager
 def musicbrainz_lookup(retry=False):
     """Keep operator retries and temporary failures scoped to one search."""

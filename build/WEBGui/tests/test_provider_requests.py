@@ -943,6 +943,174 @@ class ProviderRequests(TestCase):
                 else:
                     self.assertIsNone(lookup.retry_info())
 
+    def _browse_fixture(self):
+        from types import SimpleNamespace
+        artist, recording, hits, album, group = [f"{i:08x}-bbbb-4bbb-bbbb-bbbbbbbbbbbb" for i in range(1, 6)]
+        track = SimpleNamespace(artist="Bobby Vinton", title="Blue Velvet",
+                                artist_mbid=artist, recording_mbid=recording)
+        credit = [{"artist": {"id": artist, "name": track.artist}}]
+        collection = {"id": hits, "title": "Billboard", "status": "Official",
+                      "release-group": {"primary-type": "Album", "secondary-types": ["Compilation"]}}
+        tagged = {"id": recording, "title": track.title, "artist-credit": credit, "releases": [collection]}
+        edition = {"id": album, "title": "Blue Velvet", "status": "Official", "artist-credit": credit,
+                   "release-group": {"id": group, "primary-type": "Album"}}
+        self.enterContext(patch.object(core, "mb_headers", return_value=({}, None)))
+        return track, tagged, edition
+
+    def test_comp_exhausted_search_browses_verified_recording_with_shared_pacing(self):
+        track, tagged, album = self._browse_fixture()
+        starts = []
+        replies = iter([reply(200, tagged), *[reply(503)] * 3, reply(503, **{"Retry-After": "2"}),
+                        reply(200, {"release-count": 2, "releases": tagged["releases"]}),
+                        reply(200, {"release-count": 2, "releases": [album]})])
+
+        def respond(url, **kwargs):
+            starts.append(self.now)
+            self.assertEqual(kwargs["timeout"], self.options.recording_timeout)
+            return next(replies)
+
+        self.http.get.side_effect = respond
+        with providers.musicbrainz_lookup() as lookup:
+            result = compilation.resolve_interactive_identity_matches(
+                core, self.http, None, {}, track, self.options)
+        calls = self.http.get.call_args_list
+        self.assertEqual(len(calls), 7)
+        self.assertEqual([c.args[0].split("/ws/2/")[1] for c in calls],
+                         ["recording/" + track.recording_mbid] + ["recording/"] * 4 + ["release"] * 2)
+        self.assertTrue(all(c.kwargs["params"] == calls[1].kwargs["params"] for c in calls[1:5]))
+        for offset, call in enumerate(calls[5:]):
+            self.assertEqual(call.kwargs["params"], {
+                "recording": track.recording_mbid, "inc": "artist-credits+release-groups",
+                "fmt": "json", "status": "official", "type": "album", "limit": "100", "offset": str(offset)})
+        for i in range(1, len(starts)):
+            self.assertAlmostEqual(starts[i] - starts[i - 1], 2 if i == 5 else self.options.min_delay)
+        self.assertEqual([(c.release_mbid, c.recording_mbid, c.artist_album) for c in result.candidates],
+                         [(album["id"], tagged["id"], True), (tagged["releases"][0]["id"], tagged["id"], False)])
+        self.assertEqual(result.candidates[0].release_group_mbid, album["release-group"]["id"])
+        self.assertFalse(result.warnings)
+        self.assertNotIn("incomplete", result.identity_message)
+        self.assertIsNone(lookup.retry_info())
+
+    def test_comp_artist_browse_requires_track_and_credit_evidence(self):
+        track, tagged, album = self._browse_fixture()
+        alternate = "66666666-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
+        wrong = [{"artist": {"id": alternate, "name": track.artist}}]
+        song = {"id": alternate, "title": track.title, "artist-credit": tagged["artist-credit"]}
+
+        def edition(index, recording, **fields):
+            return {**album, "id": f"{index:08x}" + album["id"][8:],
+                    "media": [{"tracks": [{"recording": recording}]}], **fields}
+
+        rows = [edition(10, dict(song, title="Other song")), edition(11, {**song, "artist-credit": wrong}),
+                edition(12, song, **{"artist-credit": wrong}), edition(13, song, status="Bootleg"),
+                edition(14, dict(song, id="")), edition(15, song)]
+        self.http.get.side_effect = [
+            reply(200, tagged), *[reply(503)] * 4,
+            reply(200, {"releases": [{**album, "artist-credit": wrong}]}),
+            reply(200, {"releases": rows})]
+        with providers.musicbrainz_lookup() as lookup:
+            result = compilation.resolve_interactive_identity_matches(
+                core, self.http, None, {}, track, self.options)
+        params = self.http.get.call_args.kwargs["params"]
+        self.assertEqual(params["artist"], track.artist_mbid)
+        self.assertIn("recordings", params["inc"].split("+"))
+        self.assertEqual(result.identity_status, "valid")
+        self.assertEqual([(c.release_mbid, c.recording_mbid, c.match_basis, c.score) for c in result.candidates],
+                         [(tagged["releases"][0]["id"], tagged["id"], "exact-recording", 100),
+                          (rows[-1]["id"], alternate, "same-artist-title", 94)])
+        self.assertIsNone(lookup.retry_info())
+        import splined_scan as scan
+        options = scan._manual_discovery_options(result.candidates)
+        self.assertEqual((options[0]["id"], options[0]["match_basis"]), (rows[-1]["id"], "same-artist-title"))
+        self.assertEqual(track.recording_mbid, tagged["id"])
+
+    def test_comp_browse_uses_confirmed_redirect_and_keeps_unrelated_retry(self):
+        track, tagged, album = self._browse_fixture()
+        new_id = "88888888-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
+        destination = core.MB_BASE + "/recording/" + new_id
+        success = reply(200, dict(tagged, id=new_id))
+        success.url = destination
+        self.http.get.side_effect = [reply(301, Location=destination), success, *[reply(503)] * 4,
+                                     reply(200, {"releases": [album]})]
+        with providers.musicbrainz_lookup() as lookup:
+            lookup.failure = "Earlier unrelated failure"
+            result = compilation.resolve_interactive_identity_matches(
+                core, self.http, None, {}, track, self.options)
+        self.assertEqual(self.http.get.call_args.kwargs["params"]["recording"], new_id)
+        self.assertEqual([(c.release_mbid, c.recording_mbid) for c in result.candidates if c.artist_album],
+                         [(album["id"], new_id)])
+        self.assertEqual(lookup.retry_info()["message"], "Earlier unrelated failure")
+        self.assertEqual(list(lookup.attempts.values()), [1, 4, 1])
+
+    def test_comp_browse_failure_keeps_original_choice_and_retry(self):
+        track, tagged, album = self._browse_fixture()
+        self.http.get.side_effect = [reply(200, tagged), *[reply(503)] * 8]
+        with providers.musicbrainz_lookup() as lookup:
+            result = compilation.resolve_interactive_identity_matches(
+                core, self.http, None, {}, track, self.options)
+        self.assertEqual(self.http.get.call_count, 9)
+        self.assertIn("503", lookup.retry_info()["message"])
+        self.assertIn("incomplete", result.identity_message)
+        self.assertEqual([c.release_mbid for c in result.candidates], [tagged["releases"][0]["id"]])
+        self.assertEqual(result.retry_recording, tagged)
+        self.http.get.side_effect = [reply(200, {"recordings": [dict(tagged, releases=[album], score=100)]})]
+        with providers.musicbrainz_lookup(retry=True) as lookup:
+            resumed = compilation.resolve_interactive_identity_matches(
+                core, self.http, None, {}, track, self.options, resume=result)
+        self.assertEqual(self.http.get.call_count, 10)
+        self.assertTrue(self.http.get.call_args.args[0].endswith("/recording/"))
+        self.assertTrue(any(c.artist_album for c in resumed.candidates))
+        self.assertIsNone(lookup.retry_info())
+
+    def test_comp_browse_skips_auth_timeouts_server_pause_and_unverified_credits(self):
+        track, tagged, _ = self._browse_fixture()
+        for label, replies in (
+            ("401", [reply(401)]), ("403", [reply(403)]),
+            ("timeout", [requests.ReadTimeout()] * 4),
+            ("server pause", [reply(503, **{"Retry-After": "60"})]),
+            ("throttled", [reply(429)]),
+        ):
+            with self.subTest(label=label), providers.musicbrainz_lookup(), patch.object(
+                    providers, "musicbrainz", providers.MusicBrainzRequests()):
+                self.http.get.reset_mock()
+                self.http.get.side_effect = [reply(200, tagged), *replies]
+                result = compilation.resolve_interactive_identity_matches(
+                    core, self.http, None, {}, track, self.options)
+                self.assertEqual(self.http.get.call_count, 1 + len(replies))
+                self.assertIn("incomplete", result.identity_message)
+        self.http.get.reset_mock()
+        self.http.get.side_effect = [reply(200, {**tagged, "artist-credit": []}),
+                                     reply(200, tagged["artist-credit"][0]["artist"]), *[reply(503)] * 4,
+                                     reply(200, {"recordings": []})]
+        with providers.musicbrainz_lookup():
+            result = compilation.resolve_interactive_identity_matches(
+                core, self.http, None, {}, track, self.options)
+        self.assertEqual(result.recording_status, "invalid")
+        self.assertFalse(any(c.args[0].endswith("/release") for c in self.http.get.call_args_list))
+
+    def test_comp_browse_stops_before_followup_and_bounds_large_discographies(self):
+        track, tagged, _ = self._browse_fixture()
+        more = reply(200, {"release-count": 1000, "releases": tagged["releases"]})
+        self.http.get.side_effect = [reply(200, tagged), *[reply(503)] * 4, *[more] * 4]
+        with providers.musicbrainz_lookup() as lookup:
+            result = compilation.resolve_interactive_identity_matches(
+                core, self.http, None, {}, track, self.options)
+        params = [call.kwargs["params"] for call in self.http.get.call_args_list[5:]]
+        self.assertEqual([(p.get("recording") or p.get("artist"), p["offset"]) for p in params],
+                         [(tagged["id"], "0"), (tagged["id"], "1"),
+                          (track.artist_mbid, "0"), (track.artist_mbid, "1")])
+        self.assertIn("503", lookup.retry_info()["message"])
+        self.assertEqual(len(result.candidates), 1)
+
+        self.http.get.reset_mock()
+        self.http.get.side_effect = [reply(200, tagged), *[reply(503)] * 4, more]
+        with providers.musicbrainz_lookup(retry=True), patch.object(
+                core, "ui_cancelled", side_effect=lambda: self.http.get.call_count >= 6):
+            with self.assertRaises(core.InteractionCancelled):
+                compilation.resolve_interactive_identity_matches(
+                    core, self.http, None, {}, track, self.options)
+        self.assertEqual(self.http.get.call_count, 6)
+
     def test_comp_supplement_is_bounded_and_optional_for_identity_checks(self):
         from types import SimpleNamespace
         artist, recording, release = [f"{c*8}-aaaa-4aaa-aaaa-aaaaaaaaaaaa" for c in "abc"]
@@ -957,11 +1125,16 @@ class ProviderRequests(TestCase):
             with self.subTest(extra=extra), patch.object(core, "mb_headers", return_value=({}, None)), \
                  providers.musicbrainz_lookup() as lookup:
                 self.http.get.reset_mock()
-                self.http.get.side_effect = [reply(200, tagged), extra] if extra else [reply(200, tagged)]
+                responses = [reply(200, tagged)]
+                if extra:
+                    responses.append(extra)
+                    if extra.status_code == 503:
+                        responses.extend([reply(200, {"releases": []}) for _ in range(2)])
+                self.http.get.side_effect = responses
                 started = self.now
                 result = compilation.resolve_interactive_identity_matches(
                     core, self.http, None, {}, track, options, include_artist_albums=extra is not None)
-                self.assertEqual(self.http.get.call_count, 2 if extra else 1)
+                self.assertEqual(self.http.get.call_count, len(responses))
                 if extra:
                     self.assertGreaterEqual(self.now - started + 1e-6, options.min_delay)
                     self.assertEqual(self.http.get.call_args.kwargs["timeout"], options.recording_timeout)
@@ -1034,6 +1207,9 @@ class ProviderRequests(TestCase):
                         return reply(200, {"artists": [person]})
                     if url.endswith("/recording/" + recording):
                         return reply(200, dict(tagged, releases=[album]) if advanced else tagged)
+                    if url.endswith("/release"):
+                        self.assertFalse(advanced)
+                        return reply(200, {"releases": []})
                     self.assertEqual(params["query"], f'recording:"{title}" AND arid:{artist}')
                     count = sent.count(sent[-1])
                     if count <= 4:
@@ -1064,7 +1240,8 @@ class ProviderRequests(TestCase):
                         state={}, local_artwork_lookup=lambda *a, **kw: [], musicbrainz_results_first=True)
                 self.assertEqual(len(prompts), 2 + advanced)
                 self.assertEqual([url.split("/ws/2/")[1] for url, _ in sent],
-                                 ["recording/" + recording] + ["artist/"] * advanced + ["recording/"] * 5)
+                                 ["recording/" + recording] + ["artist/"] * advanced + ["recording/"] * 4
+                                 + ([] if advanced else ["release", "release"]) + ["recording/"])
                 self.assertFalse(track.path.exists())
 
     def test_comp_exact_and_alias_search_share_recording_details(self):
