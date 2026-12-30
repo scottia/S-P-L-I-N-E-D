@@ -20,7 +20,7 @@ TERMINAL_STATES = {"done", "failed", "cancelled"}
 
 def album_search_retry_notice(event, payload):
     if event == "activity" and payload.get("category") == "authority" and payload.get("source") == "musicbrainz":
-        if payload.get("state") == "retry":
+        if payload.get("state") in ("retry", "recovered"):
             return payload["message"]
         if payload.get("state") in ("searching", "renewed"):
             return "Searching MusicBrainz…"

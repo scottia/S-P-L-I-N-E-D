@@ -1716,6 +1716,30 @@ class Postgres(unittest.TestCase):
             http.assert_not_called()
         self.assertEqual(target.read_bytes(), original)
 
+    def test_comp_local_only_credit_check_excludes_operator_and_incomplete_evidence(self):
+        from webgui.services import core
+        service, payload, _, source, _ = self.direct_comp_pair()
+        checked = Mock(identity_status="valid", artist_status="valid", recording_status="valid")
+        with patch.object(core, "compilation_credential_options"), \
+             patch.object(core, "compilation_resolve_interactive_identity", return_value=checked):
+            self.assertTrue(service.embed_comp_track(payload)["completed"])
+        with patch.object(core, "mb_headers") as auth, patch.object(core.Http, "get") as remote:
+            def verified():
+                return service._comp_identity_verifier()(RECORDING, {ARTIST}, local_only=True)
+
+            self.assertTrue(verified())
+            other = "cccccccc-cccc-4ccc-accc-cccccccccccc"
+            for kind, credit in (("operator-accepted-existing-artwork", ARTIST),
+                                 ("navidrome-existing-artwork", ARTIST),
+                                 ("webgui-selected-artwork", other),
+                                 ("webgui-selected-artwork", ARTIST + "; " + other)):
+                with self.subTest(kind=kind, credit=credit), service.catalog.connect() as db:
+                    db.execute("UPDATE compilation_track_artwork SET artist_mbid=?,source_kind=? WHERE track_path=?",
+                               (credit, kind, str(source)))
+                self.assertFalse(verified())
+            auth.assert_not_called()
+            remote.assert_not_called()
+
     def test_direct_comp_edit_requires_same_verified_front_recording_and_complete_credit(self):
         from webgui.services import core
         service, payload, targets, source, _ = self.direct_comp_pair()

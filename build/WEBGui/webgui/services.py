@@ -3477,7 +3477,7 @@ class Services:
         recording_credits = {}
         musicbrainz = None
 
-        def verified_identity(recording, artists, *, lookup=None):
+        def verified_identity(recording, artists, *, lookup=None, local_only=False):
             nonlocal musicbrainz
             if recording not in saved_identities:
                 with closing(self.runtime.database.connect()) as db:
@@ -3500,6 +3500,8 @@ class Services:
                 }
             if frozenset(artists) in saved_identities[recording]:
                 return True
+            if local_only:
+                return recording in recording_credits and recording_credits[recording][0] == artists
             if recording not in recording_credits:
                 if musicbrainz is None:
                     try:
@@ -4685,15 +4687,18 @@ class Services:
         pending_verifications = {}
         verify_identity = self._comp_identity_verifier()
 
-        def verify_comp_identity(track):
-            if callable(progress):
-                progress({"message": "Checking track credits · " + str(track.title or track.path.name)})
-            if self._navidrome_comp_match(track):
-                return True
+        def verify_comp_identity(track, *, local_only=False):
+            if not local_only:
+                if callable(progress):
+                    progress({"message": "Checking track credits · " + str(track.title or track.path.name)})
+                if self._navidrome_comp_match(track):
+                    return True
             recording = core.valid_mbid(str(track.recording_mbid or ""))
             artists = compilation._mbids(track.artist_mbid or "")
             if not recording or not artists:
                 return False
+            if local_only:
+                return verify_identity(recording, artists, local_only=True)
             with provider_requests.musicbrainz_lookup() as lookup:
                 verified = verify_identity(recording, artists, lookup=lookup)
             if not verified and lookup.failure:

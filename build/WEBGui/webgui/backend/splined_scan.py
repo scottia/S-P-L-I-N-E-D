@@ -1858,6 +1858,9 @@ def run_manual_compilation_album(
                                     cfg,
                                     discovery_track,
                                     options,
+                                    selected_artist_mbid=(
+                                        selected_artist_authority if artist_ids == [selected_artist_authority] else ""
+                                    ),
                                     resume=resume,
                                 )
                             )
@@ -2167,6 +2170,21 @@ def run_manual_compilation_album(
                         authority_completion_validated
                         and discovered_item.recording_mbid != authority["recording_id"]
                     )
+                    # An Official search hit can identify an edition after a
+                    # Recording 503. Only independent evidence for the complete,
+                    # unchanged destination credit can confirm the write.
+                    if (mode == "write" and direct_release_embed and not artwork_only and not authority_edit_pending
+                            and not authority_completion_validated and not selected_artist_authority
+                            and verify_comp_identity and persist_track_authority
+                            and discovery_identity and discovery_identity.recording_busy
+                            and discovery_identity.artist_status == "valid"
+                            and recording_ids == [discovered_item.recording_mbid]
+                            and authority["recording_id"] == discovered_item.recording_mbid
+                            and artist_ids == candidate_artist_ids == [focused_artist_id]
+                            and authority["artist_id"] == focused_artist_id
+                            and verify_comp_identity(track, local_only=True)):
+                        persist_track_authority(track, authority["recording_id"], focused_artist_id)
+                        authority_completion_validated = True
                     authority["release_id"] = discovered_item.release_mbid
                     if not artwork_only:
                         authority.update(

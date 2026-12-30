@@ -2396,24 +2396,38 @@ def musicbrainz_request(http, url, *, params, headers, options):
     if entity not in {"artist", "recording", "release", "work"}:
         entity = "userinfo" if url == "https://musicbrainz.org/oauth2/userinfo" else "other"
 
+    retry_attempt = 0
+
     def report(attempt, limit, reason, wait, cooldown=0):
+        nonlocal retry_attempt
         debug_log(
             f"musicbrainz.request endpoint={entity} attempt={attempt}/{limit} "
             f"reason={reason} retry_seconds={wait:g} cooldown_seconds={cooldown:g}"
         )
         if attempt < limit and not cooldown:
+            retry_attempt = attempt + 1
             delay = f" in {wait:g}s" if wait else ""
             emit_ui(
                 "activity", category="authority", state="retry", source="musicbrainz",
                 message=f"MusicBrainz retry {attempt + 1}/{limit}{delay}",
             )
 
-    return provider_requests.musicbrainz.get(
+    endpoint = entity + ("-search" if "query" in params else "")
+    response = provider_requests.musicbrainz.get(
         http, url, params=params, headers=headers, options=options,
         report=report, check_cancelled=_check_request_cancelled,
-        timing=_mb_timing(entity + ("-search" if "query" in params else ""), options,
+        timing=_mb_timing(endpoint, options,
                           "bearer" if headers.get("Authorization", "").startswith("Bearer ") else "anonymous"),
     )
+    # Report transport recovery after the request lock is released. A 200
+    # does not establish a match or clear another query's Retry prompt.
+    if retry_attempt and response.status_code == 200:
+        debug_log(f"musicbrainz.recovered endpoint={endpoint} attempt={retry_attempt}/{options.retry_max}")
+        emit_ui(
+            "activity", category="authority", state="recovered", source="musicbrainz",
+            message=f"MusicBrainz {endpoint.replace('-', ' ')} · HTTP 200 on attempt {retry_attempt}/{options.retry_max}",
+        )
+    return response
 
 
 def _mb_get(http, url, params, headers, settings, operation):
