@@ -1069,7 +1069,8 @@ def local_artwork_choices(rows, cache, cover_stem):
                 "comp_match": row.get("comp_match", ""),
                 "related": row.get("related", ""),
                 "year": row.get("year", ""),
-                "verified_comp": verified_comp,
+                "verified_comp": verified_comp and not row.get("corroborated"),
+                "corroborated": bool(row.get("corroborated")),
                 "match_keys": row.get("match_keys", []),
                 "album_ref": hashlib.sha256(identity.encode("utf-8")).hexdigest()
                              if (artist_album or verified_comp) and not row.get("related") else "",

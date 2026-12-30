@@ -1419,7 +1419,7 @@ def create_app(storage=None, *, token=None, start_worker=True):
                        for k in ("album_id", "track_key")) for t in tracks)
                 or (not artist_id and len({t["album_id"] for t in tracks}) != 1)):
             raise ValueError("Choose indexed tracks from one COMP report")
-        return context.require().comp_local_matches(artist_id, tracks)
+        return context.require().comp_local_matches(artist_id, tracks, count_only=payload.get("count_only") is True)
 
     @app.post("/api/fallback/save-existing-artwork")
     def save_existing_comp_artwork(payload: dict):

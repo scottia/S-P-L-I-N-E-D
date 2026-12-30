@@ -3,6 +3,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from hashlib import sha256
+from io import BytesIO
 import json
 import os
 import logging
@@ -11,6 +12,7 @@ import threading
 from typing import NamedTuple
 
 import splined as core
+from PIL import Image, ImageChops, ImageOps
 
 from . import database, library
 from .comp_report_policy import artist_names_compatible
@@ -25,6 +27,33 @@ def _review_title(title):
 
 def _credit_text(text):
     return tuple(part.strip().casefold() for part in re.split(r"[;•\\]+|//", text or "") if part.strip())
+
+
+def _distinct_front(path, raw):
+    from .catalog import Catalog
+    from splined_scan import _distinct_comp_artwork
+    covers = list(Catalog._comp_cover_entries(path.parent, fresh=True))
+    return (not Catalog.comp_album_front(path.parent, raw, sha256(raw).hexdigest(), entries=covers)
+            and _distinct_comp_artwork(BytesIO(raw), path.parent, "cover"))
+
+
+def _same_artwork(front, reference):
+    """Accept identical pixels or the exact standard embedding of the reference."""
+    from . import imaging
+    if front == reference:
+        return True
+    with Image.open(BytesIO(front)) as actual, Image.open(BytesIO(reference)) as original:
+        if actual.size == original.size:
+            left = ImageOps.exif_transpose(actual).convert("RGBA")
+            right = ImageOps.exif_transpose(original).convert("RGBA")
+            if left.size == right.size and not ImageChops.difference(left, right).getbbox(alpha_only=False):
+                return True
+        if actual.width != actual.height:
+            return False
+        # Reproduce the existing transformation at the observed size. Never
+        # change the configured output size or accept a perceptual near match.
+        thumbnail = imaging.prepare_embedded_thumbnail(original, actual.width)
+        return front == imaging.encode(thumbnail, "jpeg")
 
 
 class _CompSong(NamedTuple):
@@ -234,26 +263,128 @@ class Directory:
     @staticmethod
     def _song_sources(connection, keys, exclude_album=""):
         return connection.raw.execute("""
-            SELECT s.*, a.artwork_sha256, a.release_mbid AS saved_release
+            SELECT s.*, a.release_mbid AS saved_release, a.outcome, a.source_kind,
+                   a.artist_mbid AS saved_artists, a.recording_mbid AS saved_recording,
+                   CASE WHEN a.outcome IN ('embedded-existing','embedded-replaced')
+                        AND a.source_kind <> 'operator-accepted-existing-artwork'
+                        AND (s.recording='' OR lower(a.recording_mbid)=s.recording)
+                        THEN a.artwork_sha256 END AS artwork_sha256
             FROM public.tracks s
             LEFT JOIN splined_workspace.tracks t ON t.track_key=s.source_track
-            LEFT JOIN splined_workspace.compilation_track_artwork a
-              ON a.track_path=t.path AND a.outcome IN ('embedded-existing','embedded-replaced')
-              AND a.source_kind <> 'operator-accepted-existing-artwork'
-              AND (s.recording='' OR lower(a.recording_mbid)=s.recording)
+            LEFT JOIN splined_workspace.compilation_track_artwork a ON a.track_path=t.path
             WHERE s.song_key=ANY(%s) AND s.album_key<>%s
             ORDER BY s.compilation, s.album_key, s.path
         """, (sorted(keys), exclude_album)).fetchall()
 
+    def _checked_song_path(self, row, credits):
+        """Require the physical file to confirm every imported credit, including guests."""
+        from .backend.splined_compilation_authority_policy import _mbids
+        try:
+            path = library.media({"music": self.music}, row["path"])
+            if not self.contains_track(row["album_key"], row["source_track"], str(path)):
+                return None
+            track = core.read_track(path)
+        except (OSError, ValueError, core.SplinedError):
+            return None
+        if (not self.matches_import(track, row) or _mbids(track.artist_mbid) != credits
+                or library.mbid(track.recording_mbid or "") != row["recording"]
+                or (track.album_mbid and library.mbid(track.album_mbid) != row["release_id"])):
+            return None
+        return path
+
+    def _local_front_matches(self, rows, targets):
+        """Corroborate a pending front against independent evidence for this song only.
+
+        Results belong to this scan. Never add them to the completion ledger or use
+        one pending picture to validate another, even within the same report.
+        """
+        from .backend.splined_compilation_authority_policy import _mbids
+        from .catalog import embedded_track_artwork_bytes
+        wanted = {(song.identity, song.recording) for k in targets
+                  if (song := self.comp_song.get(k)) and song.recording}
+        groups = defaultdict(list)
+        for row in rows:
+            if not row["recording"]:
+                continue
+            data = json.loads(row["participants"])
+            roles = data["roles"]["artist"]
+            credits = frozenset(self.identities[c["id"]] for c in roles)
+            song = (library.song_title(row["title"]), credits)
+            if ((song, row["recording"]) not in wanted or not credits
+                    or data.get("artist_id") not in {c["id"] for c in roles}
+                    or len(roles) != len(credits)
+                    or not all(library.mbid(c) for c in credits)
+                    or any(c.get("mbzArtistId") and _mbids(c["mbzArtistId"]) != {self.identities[c["id"]]}
+                           for c in roles)):
+                continue
+            groups[song, row["recording"]].append(row)
+        result = {}
+        for ((_, credits), recording), group in groups.items():
+            destinations = [r for r in group if r["source_track"] in targets]
+            pending = [r for r in group if r["source_track"] in self.comp_song and not r["outcome"]
+                       and any(d["album_key"] != r["album_key"] for d in destinations)]
+            if not pending:
+                continue
+            references = []
+            for row in group:
+                if row["release_id"] and self._collection(
+                        row["path"], self.albums[row["album_key"]][0], credits):
+                    references.append(dict(row, compilation=0))
+                elif (row["compilation"] and row["artwork_sha256"]
+                      and row["source_kind"] != "navidrome-existing-artwork"
+                      and library.mbid(row["saved_recording"] or "") == recording
+                      and _mbids(row["saved_artists"]) == credits):
+                    references.append(row)
+            if not references:
+                continue
+            checked = {r["source_track"] for r in destinations if self._checked_song_path(r, credits)}
+            if not checked:
+                continue
+            evidence = []
+            for ref in references:
+                try:
+                    path = self._checked_song_path(ref, credits)
+                    if not path:
+                        continue
+                    if not ref["compilation"]:
+                        album, = self.local_covers(None, self.music, "", "", matches=[ref])
+                        if album["cover_path"]:
+                            evidence.append((ref["album_key"], Path(album["cover_path"]).read_bytes()))
+                    else:
+                        raw = embedded_track_artwork_bytes(path, strict=True)
+                        if (raw and sha256(raw).hexdigest() == ref["artwork_sha256"]
+                                and _distinct_front(path, raw)):
+                            evidence.append((ref["album_key"], raw))
+                except (OSError, ValueError, core.SplinedError, Image.DecompressionBombError):
+                    continue
+            if not evidence:
+                continue
+            for row in pending:
+                keys = {k for k in checked if self.track_locations[k][0] != row["album_key"]}
+                if not keys:
+                    continue
+                try:
+                    path = self._checked_song_path(row, credits)
+                    raw = embedded_track_artwork_bytes(path, strict=True) if path else None
+                    if raw and _distinct_front(path, raw) and any(
+                            album != row["album_key"] and _same_artwork(raw, image) for album, image in evidence):
+                        result[row["source_track"]] = dict(row, artwork_sha256=sha256(raw).hexdigest(),
+                                                          corroborated_keys=sorted(keys))
+                except (OSError, ValueError, core.SplinedError, Image.DecompressionBombError):
+                    continue
+        return result
+
     def report_sources(self, connection, targets):
-        """One indexed read of candidate songs, with no provider or audio requests."""
+        """One indexed read. Only check pending files with an independent local reference."""
         wanted = {song.identity: song.review_title for k in targets if (song := self.comp_song.get(k))}
         keys = {key for title in wanted.values() for key in self.song_keys[title]}
         if not keys:
             return
         rows = self._song_sources(connection, keys)
+        additional = self._local_front_matches(rows, targets)
         missing = verified = 0
         for source in rows:
+            source = additional.get(source["source_track"], source)
             data = json.loads(source["participants"])
             credits = frozenset(self.identities[c["id"]] for c in data["roles"]["artist"])
             song = (library.song_title(source["title"]), credits)
@@ -261,6 +392,8 @@ class Directory:
                 continue
             matched = {k for k in self.comp_by_song[song] if k in targets
                        and self.track_locations[k][0] != source["album_key"]}
+            if source.get("corroborated_keys"):
+                matched.intersection_update(source["corroborated_keys"])
             if not matched:
                 continue
             if source["compilation"]:
@@ -274,13 +407,14 @@ class Directory:
             yield source, matched
         if missing or verified:
             core.debug_log(f"comp.local.sources indexed_comp={verified + missing} "
-                           f"eligible_evidence={verified} no_eligible_evidence={missing}")
+                           f"eligible_evidence={verified} no_eligible_evidence={missing} "
+                           f"corroborated={len(additional)}")
 
     def song_matches(self, connection, track, *, review=False):
         """Look up this imported song, with artist albums before saved COMP fronts."""
         path = Path(track.path)
         dest = connection.raw.execute(
-            "SELECT title, artist, recording, album_key, participants, song_key FROM public.tracks "
+            "SELECT title, artist, recording, album_key, participants, song_key, source_track FROM public.tracks "
             "WHERE path=%s AND compilation=1", (path.relative_to(self.music).as_posix(),)
         ).fetchone()
         if not dest:
@@ -296,9 +430,13 @@ class Directory:
         title = library.song_title(dest["title"])
         credits = {self.identities[c["id"]] for c in meta["roles"]["artist"]}
         keys = self.song_keys.get(_review_title(dest["title"]), {key})
-        rows = self._song_sources(connection, keys, dest["album_key"])
+        rows = self._song_sources(connection, keys, "" if review else dest["album_key"])
+        additional = self._local_front_matches(rows, {dest["source_track"]}) if review else {}
         albums, collections, verified, related = [], [], [], []
         for row in rows:
+            if row["album_key"] == dest["album_key"]:
+                continue
+            row = additional.get(row["source_track"], row)
             source = json.loads(row["participants"])
             artists = {self.identities[c["id"]] for c in source["roles"]["artist"]}
             same_title = library.song_title(row["title"]) == title
@@ -374,7 +512,9 @@ class Directory:
                     track_artist=source["artist"], album_path=str(path.parent), album_name=source["album"],
                     album_artist=source["artist"], musicbrainz_albumid=source["saved_release"] or "",
                     source_album_key=source["album_key"], source_track_key=source["source_track"],
-                    match_keys=sorted(k for k in keys if self.track_locations[k][0] != source["album_key"]),
+                    corroborated=bool(source.get("corroborated_keys")),
+                    match_keys=source.get("corroborated_keys") or sorted(
+                        k for k in keys if self.track_locations[k][0] != source["album_key"]),
                     embedded_track=True, artwork_sha256=source["artwork_sha256"], comp_match="navidrome"))
                 continue
             if release and source["release_id"] != release:

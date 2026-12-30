@@ -2770,7 +2770,7 @@ function renderFallbackOverview() {
 
 // These report reads can overlap. Stopping them must not cancel queue jobs
 // or start a fresh verification of the entire album.
-const compReads = {checks: null, preview: null, renders: new Set()};
+const compReads = {checks: null, preview: null, renders: new Set(), local: null};
 
 // Only interactive preview reads take priority. Never cancel a write, a
 // verification or a provider job when switching the image being viewed.
@@ -2861,6 +2861,7 @@ function abortCompChecks() {
 }
 function abortCompReads() {
   compRowView = null;
+  clearLocalCount();
   abortCompChecks();
   compReads.preview?.controller.abort();
   compReads.preview = null;
@@ -2919,6 +2920,7 @@ async function checkCompTracks(targets, isCurrent, onBatch, overview = false) {
   // Overview checks are background work and never own the report controls.
   const controller = new AbortController();
   if (!overview) {
+    clearLocalCount();
     abortCompChecks();
     compReads.checks = {controller, targets};
     for (const {track} of targets) {
@@ -2964,6 +2966,7 @@ async function probeFallbackStatuses({resume = false} = {}) {
   const completed = await checkCompTracks(targets, isCurrent, patchCompChecks);
   if (!completed || !isCurrent()) return;
   refreshCompLibraryStatus(); renderHero();
+  countLocalMatches();
   const failures = tracks.filter(track => track.checkError).length;
   const validated = tracks.filter(compTrackVerified).length;
   setStatus(`COMP report ready · ${state.fallbackTracks.length} tracks · ${validated} verified${failures ? ` · ${failures} retry needed` : ""}`, failures ? "error" : "ready");
@@ -3051,6 +3054,7 @@ async function resetCompCoverMatches(targets, artistId) {
     $("fallbackReport").scrollTop = 0;
     if (artistId) syncSelectedArtistStatus();
     renderReview();
+    countLocalMatches();
     setStatus(`Reopened ${result.reopened} track${result.reopened === 1 ? "" : "s"} · Choose Reapply Matching in Needs art`);
   } catch (error) { setStatus(error.message || "Unable to reset cover matches", "error"); }
   finally { state.compBusy = false; renderLibrary(); renderHero(); renderCandidates(); renderProcessingStatus(); }
@@ -3269,6 +3273,38 @@ function searchCompRows() {
   syncCompReviewActions(view);
 }
 
+function clearLocalCount() {
+  compReads.local?.controller.abort();
+  compReads.local = null;
+}
+
+// Count eligible destinations once per report, without launching a job or
+// retaining image handles. Filtering only narrows this set in the browser.
+async function countLocalMatches() {
+  clearLocalCount();
+  const scope = visibleCompPreferenceScope();
+  if (!scope || state.server?.mode !== "write") return;
+  const entries = compReportGroups().flatMap(group => group.tracks.filter(compLocalTarget)
+    .map(track => ({group, track})));
+  if (!entries.length) return;
+  const request = {scope, controller: new AbortController(), matches: new Map()};
+  compReads.local = request;
+  const tracks = entries.map(({group, track}) => ({album_id:group.id, track_key:track.key}));
+  try {
+    const result = await post("/api/comp/local-matches", {
+      tracks, artist_id:state.compReportVisible ? state.artist.id : "", count_only:true
+    }, {signal:request.controller.signal, priority:"low"});
+    if (request.controller.signal.aborted || request !== compReads.local || scope !== visibleCompPreferenceScope()) return;
+    if (!Array.isArray(result.keys)) return;
+    const matched = new Set(result.keys);
+    for (const {track} of entries) request.matches.set(track, matched.has(track.key));
+    if (compRowView) syncCompReviewActions(compRowView);
+  } catch {
+    // A failed count is unknown. Leave the manual scan available.
+    if (!request.controller.signal.aborted && request === compReads.local) clearLocalCount();
+  }
+}
+
 function syncCompReviewActions(view) {
   // Track search updates the list without rebuilding the toolbar. Snapshot
   // the current selection before activating a job redraws this report.
@@ -3276,7 +3312,11 @@ function syncCompReviewActions(view) {
   const selected = track => view.artist || !state.fallbackTrackSelection || state.fallbackTrackSelection.has(track.key);
   const local = $("reportLocal"), launch = $("reportLaunch");
   const reviewable = track => compReviewTarget(track) && selected(track);
-  local.hidden = !ready || !view.visible.some(({track}) => compLocalTarget(track));
+  const localTracks = view.visible.map(row => row.track).filter(compLocalTarget);
+  local.hidden = !ready || !localTracks.length;
+  const count = compReads.local;
+  local.textContent = count && count.scope === visibleCompPreferenceScope() && localTracks.every(t => count.matches.has(t))
+    ? `Local Matches (${localTracks.filter(t => count.matches.get(t)).length})` : "Local Matches";
   launch.hidden = !ready || state.compFilter !== "needsArt" || !view.visible.some(({track}) => reviewable(track));
   local.disabled = launch.disabled = !ready;
   local.title = "Compare local artwork for unfinished tracks in this view. Only Apply Results writes selected matches.";
@@ -3700,6 +3740,7 @@ async function probeArtistCompStatuses({overview = false, resume = false} = {}) 
   else refreshLibraryArtistRow(artistId);
   renderHero();
   if (overview || !state.compReportVisible || report !== state.compReportRequest) return;
+  countLocalMatches();
   const tracks = groups.flatMap(group => group.tracks);
   const failures = tracks.filter(track => track.checkError).length;
   const validated = tracks.filter(compTrackVerified).length;
@@ -3979,7 +4020,7 @@ function visibleCompPreferenceScope() {
 }
 function compPreferenceSource(item) {
   return !!item?.album_ref && (["artist-album-cover", "artist-album-cover-title"].includes(item.kind)
-    || (item.kind === "embedded-track" && item.verified_comp === true));
+    || (item.kind === "embedded-track" && (item.verified_comp === true || item.corroborated === true)));
 }
 function matchingCompTracks(item, decision) {
   const scope = queuedCompDecisionScope(decision);
@@ -4196,7 +4237,7 @@ function renderMusicBrainzWorkspace() {
       card.append(node("strong", "", item.title || "Existing Album"), node("span", "", details),
         node("small", "", item.related ? "Review cover · " + item.related
           : item.comp_match === "navidrome"
-          ? (item.verified_comp ? "Verified COMP artwork" : item.kind === "embedded-track" ? "Existing COMP artwork" : "Artist album cover") + " · Navidrome song match"
+          ? (item.corroborated ? "Matched COMP artwork" : item.verified_comp ? "Verified COMP artwork" : item.kind === "embedded-track" ? "Existing COMP artwork" : "Artist album cover") + " · Navidrome song match"
           : item.comp_match === "isrc" ? "Existing COMP artwork · ISRC, artist and title match"
           : item.comp_match === "recording" ? "Existing COMP artwork · Recording and artist match"
           : item.kind === "embedded-track" ? "Embedded front artwork"

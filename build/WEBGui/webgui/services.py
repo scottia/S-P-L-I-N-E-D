@@ -4427,14 +4427,15 @@ class Services:
             return self._run_comp_with_pinned_policy(payload, adapter)
 
     @serialized
-    def comp_local_matches(self, artist_id, targets):
+    def comp_local_matches(self, artist_id, targets, *, count_only=False):
         with _temporary_workspace(self.runtime, "comp-work") as cache:
             started = time.perf_counter()
-            offers = comp_matches.describe(self, artist_id, targets, cache)
+            offers = comp_matches.describe(self, artist_id, targets, cache, count_only=count_only)
             matched = {key for offer in offers for key in offer["keys"]}
             core.debug_log(f"comp.local.scan tracks={len(targets)} sources={len(offers)} "
-                           f"matched={len(matched)} elapsed_ms={round((time.perf_counter() - started) * 1000)}")
-            return offers
+                           f"matched={len(matched)} elapsed_ms={round((time.perf_counter() - started) * 1000)} "
+                           f"count_only={count_only}")
+            return {"keys": sorted(matched)} if count_only else offers
 
     def _confirmed_report_scope(self, album_id, keys, verified):
         # Check saved tracks before the first write, even when the selection

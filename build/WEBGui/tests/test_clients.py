@@ -2757,6 +2757,126 @@ class Postgres(unittest.TestCase):
                     self.assertEqual(Path(first["cover_path"]), music / "Record/cover.png")
                 self.assertEqual(choose.call_count, 2)
 
+    def test_pending_comp_front_requires_independent_matching_artwork(self):
+        from webgui.services import core, imaging
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root / "v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        artists = [dict(id="A", name="Artist", roles=["artist", "albumartist"], musicBrainzId=ARTIST),
+                   dict(id="Owner", name="Various Artists", roles=["albumartist"], musicBrainzId=RECORDING)]
+        rows = navidrome_api(self, store, artists=artists)
+        release = "eeeeeeee-eeee-4eee-aeee-eeeeeeeeeeee"
+        rows[0].update(albumArtistId="A", mbzAlbumId=release)
+        for row in rows:
+            row["participants"] = {"artist": [{"id": "A", "name": "Artist"}],
+                                   "albumartist": [{"id": row["albumArtistId"]}]}
+        target = music / rows[1]["path"]
+        for key in ("Pending", "Saved", "Another"):
+            path = music / "Compilations" / key / "track.mp3"
+            path.parent.mkdir()
+            path.write_bytes(target.read_bytes())
+            rows.append(dict(rows[1], id=key, albumId=key, album=key, path=path.relative_to(music).as_posix()))
+        pending, saved, another = [music / row["path"] for row in rows[2:]]
+        album = music / "Record/cover.png"
+        folder = pending.parent / "cover.png"
+        Image.new("RGB", (80, 80), "blue").save(folder)
+        app = create_app(store, token=TOKEN, start_worker=False)
+        client = self.enterContext(TestClient(app))
+        enroll(client)
+        context = app.state.context
+        service = context.require()
+        service.runtime.cfg["mode"] = "write"
+        side = service.catalog.comp_thumbnail_side
+        with Image.open(album) as image:
+            pixels = imaging.encode(imaging.prepare_embedded_thumbnail(image, side), "jpeg")
+        wrong = imaging.encode(Image.new("RGB", (side, side), "purple"), "jpeg")
+
+        def front(path, body):
+            tags = ID3(path)
+            tags.setall("APIC", [APIC(mime="image/jpeg", type=3, data=body)])
+            tags.save(path)
+
+        front(pending, wrong)
+        context.navidrome_imports.refresh(manual=True)
+        dest = dict(album_id="nd:house:1:Compilations", track_key="Compilations1")
+        other = dict(album_id="nd:house:1:Another", track_key="Another")
+
+        def offers():
+            return [r for r in service.comp_local_matches("", [dest]) if r["corroborated"]]
+
+        def individual():
+            return [r for r in service._comp_local_artwork_rows(
+                store.config_file, {}, core.read_track(target), current_album_path=target.parent,
+                include_artist_albums=True) if r.get("corroborated")]
+
+        def save_reference(kind):
+            self.assertTrue(core.compilation_record_application(
+                store.config_file, service.runtime.cfg, core.read_track(saved), source_kind=kind,
+                source_locator="fixture", release_mbid=release, artwork=pixels,
+                outcome="embedded-replaced", authority_validated=True))
+
+        with patch.object(core.Http, "get", side_effect=AssertionError("unexpected remote request")):
+            self.assertFalse(offers())  # Right recording and credits, wrong picture.
+            self.assertFalse(individual())
+            front(pending, pixels)
+            before = [p.read_bytes() for p in (pending, target, another)]
+            offer, = offers()
+            self.assertFalse(offer["verified_comp"])
+            self.assertIsNone(offer["preview_track"])
+            for size in ("thumb", "large"):
+                preview = client.get(offer["image"], params={"comp_preview": size})
+                self.assertEqual(preview.status_code, 200)
+                self.assertEqual(preview.headers["content-type"], "image/jpeg")
+            self.assertEqual(individual()[0]["source_track_key"], "Pending")
+            both = service.comp_local_matches("A", [dest, other])
+            self.assertEqual(next(r["keys"] for r in both if r["corroborated"]), ["Another", "Compilations1"])
+            for artist_id, targets in (("", [dest]), ("A", [dest, other])):
+                count = client.post("/api/comp/local-matches", json=dict(
+                    tracks=targets, artist_id=artist_id, count_only=True))
+                self.assertEqual(count.json(), {"keys": sorted(t["track_key"] for t in targets)})
+            self.assertEqual([p.read_bytes() for p in (pending, target, another)], before)
+            self.assertFalse(service.catalog.comp_track_status("nd:house:1:Pending", "Pending")["completed"])
+            folder.write_bytes(pixels)
+            self.assertFalse(offers())
+            Image.new("RGB", (80, 80), "blue").save(folder)
+            for field in ("recording_mbid", "artist_mbid"):
+                read = core.read_track
+
+                def conflicting(path):
+                    item = read(path)
+                    if path == pending:
+                        setattr(item, field, release)
+                    return item
+
+                with patch.object(core, "read_track", side_effect=conflicting):
+                    self.assertFalse(offers())
+            # The same embedded image on two unfinished copies cannot bootstrap trust.
+            album.unlink()
+            front(saved, pixels)
+            self.assertFalse(offers())
+            front(another, pixels)
+            save_reference("operator-accepted-existing-artwork")
+            self.assertFalse(offers())
+            save_reference("musicbrainz")
+            self.assertTrue(any(r["ref"] == offer["ref"] for r in offers()))
+            front(saved, wrong)
+            self.assertFalse(offers())
+            adapter = Mock()
+            adapter.cancelled.return_value = False
+            keys = [dest["track_key"]]
+            job = dict(album_id=dest["album_id"], track_keys=keys,
+                       local_matches=[dict(track_keys=keys, ref=offer["ref"])])
+            with self.assertRaisesRegex(ValueError, "changed"):
+                service.run_comp(job, adapter)
+            self.assertEqual(target.read_bytes(), before[1])
+            front(saved, pixels)
+            self.assertEqual(service.run_comp(job, adapter)["installed"], 1)
+            self.assertEqual(ID3(target).getall("APIC")[0].data, pixels)
+            self.assertEqual(pending.read_bytes(), before[0])
+            self.assertFalse(service.catalog.comp_track_status("nd:house:1:Pending", "Pending")["completed"])
+
     def test_comp_uses_linked_navidrome_artist_without_promoting_recording(self):
         from webgui import provider_requests as providers
         from webgui.services import compilation, core, scan

@@ -1276,7 +1276,11 @@ function localMatchText(value) {
 }
 
 function localMatchCompilation(source) {
-  return source.verified_comp || /^(various artists|v\/?a)$/.test(localMatchText(source.album_artist || source.artist));
+  return source.verified_comp || source.corroborated || /^(various artists|v\/?a)$/.test(localMatchText(source.album_artist || source.artist));
+}
+
+function localMatchEvidence(source) {
+  return source.corroborated ? "Matched artwork" : source.verified_comp ? "Verified COMP" : "";
 }
 
 // Keep display grouping separate from eligibility. Only the original per-song
@@ -1513,7 +1517,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   }
   const families = [
     {compilation:false, label:"Artist album families"},
-    {compilation:true, label:"Various artists & verified COMP"}
+    {compilation:true, label:"Various artists & COMP"}
   ];
   const noAlbums = node("p", "local-match-empty", "No matching albums.");
   sources.append(noAlbums);
@@ -1578,7 +1582,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
       const info = node("label", "local-match-copy");
       info.htmlFor = check.id;
       const years = new Set(card.sources.map(s => s.year).filter(Boolean));
-      const detail = [artist, years.size === 1 ? [...years][0] : "", source.verified_comp ? "Verified COMP" : ""].filter(Boolean).join(" · ");
+      const detail = [artist, years.size === 1 ? [...years][0] : "", localMatchEvidence(source)].filter(Boolean).join(" · ");
       card.badge = node("span", "local-match-badge");
       info.append(node("strong", "", source.title), node("small", "", detail), card.badge);
       info.title = source.title + " · " + detail;
@@ -1617,7 +1621,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
       const group = node("optgroup");
       group.label = label;
       for (const source of options) if (localMatchCompilation(source) === compilation) {
-        const detail = [source.title, source.year, source.verified_comp ? "Verified COMP" : source.artist,
+        const detail = [source.title, source.year, localMatchEvidence(source) || source.artist,
           localMatchSize(source.width, source.height)];
         group.append(new Option(detail.filter(Boolean).join(" · "), source.ref));
       }
@@ -1732,8 +1736,14 @@ async function reviewLocalMatches(targets, signal, localOnly = false) {
   if (!scope || !entries.length || signal?.aborted) return true;
   const tracks = entries.map(({group,track}) => ({album_id:group.id, track_key:track.key}));
   setStatus("Scanning local artwork for " + tracks.length + " COMP tracks…", "busy");
+  const count = compReads.local;
+  count?.controller.abort();
   const offers = await post("/api/comp/local-matches", {artist_id, tracks}, {signal});
   if (signal?.aborted || scope !== visibleCompPreferenceScope()) return true;
+  if (count && count === compReads.local && count.scope === scope) {
+    const matched = new Set(offers.flatMap(o => o.keys));
+    for (const {track} of entries) count.matches.set(track, matched.has(track.key));
+  }
   if (!offers.length) {
     if (localOnly) setStatus("No matching local artwork for these tracks");
     return localOnly;

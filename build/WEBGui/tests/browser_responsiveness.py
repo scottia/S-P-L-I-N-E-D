@@ -527,7 +527,7 @@ def exercise(browser):
     assert grades.evaluate_all("badges=>badges.map(b=>b.dataset.grade)") == ["below", "ready", "convert", "below"]
     assert grades.last.inner_text() == "2 tracks · 1200 × 1200"
     assert dialog.locator(".local-match-family").all_text_contents() == [
-        "Artist album families · 3", "Various artists & verified COMP · 1"]
+        "Artist album families · 3", "Various artists & COMP · 1"]
     assert grades.first.inner_text() == "2 tracks · 1200 × 1200"
     pairs = dialog.locator(".local-match-pair")
     assert pairs.nth(1).locator(".current").inner_text().endswith("1200 × 1200")
@@ -749,6 +749,11 @@ def exercise(browser):
           return Response.json({reopened:data.tracks.length,thumbnails:{}});
         }
         if(url==="/api/comp/local-matches") {
+          if(data.count_only) {
+            check(data.tracks.length===69 && data.tracks.every(t=>Number(t.track_key.slice(1))<69),
+              "Only count reset tracks eligible for local review");
+            return Response.json({keys:["t67","t68"]});
+          }
           sent.push(["local",data.tracks.map(t=>t.track_key)]);
           return Response.json([]);
         }
@@ -782,6 +787,11 @@ def exercise(browser):
           sent.length=0;
           check(state.compFilter==="needsArt"&&compRowView.needsArt===71&&compRowView.covers===0,"Reset switches tabs");
           check(!$("reportLocal").hidden&&!$("reportLaunch").hidden,"Both manual controls after reset");
+          await new Promise(r=>setTimeout(r,0));
+          check($("reportLocal").textContent==="Local Matches (2)", "Display unique eligible matches");
+          $("trackSearch").value="Title 67";searchCompRows();
+          check($("reportLocal").textContent==="Local Matches (1)", "Count follows active search");
+          $("trackSearch").value="";searchCompRows();
           await $("reportLocal").onclick();
           check(sent.length===1&&sent[0][0]==="local"&&sent[0][1].length===69&&
             sent[0][1].every(key=>Number(key.slice(1))<69),"Local targets exclude verified tracks");
@@ -1108,17 +1118,22 @@ def exercise(browser):
         page.wait_for_function("()=>directSignal.aborted && !processingBlocked()",timeout=3000)
         page.evaluate("()=>{window.fetch=oldFetch}")
 
-    # Leave both kinds of report untouched while the initial checks finish.
-    # A pending track with no local match must never auto-start a review.
+    # Count matches once on either report without opening a picker or starting a job.
     page.evaluate("""async () => {
       state.libraryMode="fallback";
       window.autoWork=[];
+      window.counts=[];
       window.pendingTrack={key:"pending",title:"Pending",file:"pending.mp3",status:"blue"};
       window.fetch=async (url,options)=>{
         if(url.startsWith("/api/album?"))return Response.json({
           id:"manual",name:"Album",fallback:true,tracks:1,candidates:[]});
         if(url.startsWith("/api/fallback/tracks?"))return Response.json([pendingTrack]);
         if(url.includes("track-status"))return Response.json({status:"blue",completed:false,artwork_present:false});
+        if(url==="/api/comp/local-matches" && JSON.parse(options.body).count_only){
+          const data=JSON.parse(options.body);
+          counts.push(data);
+          return Response.json({keys:data.artist_id?[]:["pending"]});
+        }
         if(url==="/api/comp/local-matches" || url.startsWith("/api/jobs") && options?.method==="POST"){
           autoWork.push(url);
           return Response.json([]);
@@ -1138,11 +1153,28 @@ def exercise(browser):
             }""")
         page.wait_for_function("""()=>!compReads.checks && compRowView.visible[0]?.track.artwork_present===false""",
                                timeout=5000)
+        page.wait_for_function("n=>$('reportLocal').textContent==='Local Matches ('+n+')'", arg=0 if artist else 1)
         assert page.evaluate("()=>!state.compTrack && !state.fallbackTrack && !state.launchActive && !autoWork.length")
         assert local_button.is_visible() and page.locator("#reportLaunch").is_hidden()
         assert page.locator("#needsArt").inner_text().endswith("(1)")
         page.locator("#needsArt").click()
         assert page.locator("#reportLaunch").is_visible()
+        assert local_button.inner_text() == ("Local Matches (0)" if artist else "Local Matches (1)")
+    assert page.evaluate("counts.map(c=>[c.artist_id,c.tracks.map(t=>t.track_key)])") == [
+        ["", ["pending"]], ["solo", ["pending"]]]
+    # A late response from a superseded scan must not overwrite this report.
+    page.evaluate("""async () => {
+      const prior=window.fetch;
+      let finish;
+      window.fetch=()=>new Promise(r=>{finish=r});
+      const earlier=countLocalMatches();
+      window.fetch=()=>Promise.resolve(Response.json({keys:[]}));
+      await countLocalMatches();
+      finish(Response.json({keys:["pending"]}));
+      await earlier;
+      window.fetch=prior;
+    }""")
+    assert local_button.inner_text() == "Local Matches (0)"
     local_button.click()
     page.wait_for_function("()=>autoWork.length && !state.launchActive", timeout=4000)
     assert page.evaluate("autoWork") == ["/api/comp/local-matches"]

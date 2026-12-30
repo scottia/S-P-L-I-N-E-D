@@ -49,7 +49,7 @@ def sources(service, keys, cache):
     return offers
 
 
-def describe(service, artist_id, targets, cache):
+def describe(service, artist_id, targets, cache, *, count_only=False):
     selected = service._comp_artwork_selection(artist_id, targets)
     keys = set()
     directory = service.catalog.navidrome_directory
@@ -63,8 +63,13 @@ def describe(service, artist_id, targets, cache):
             keys.add(key)
     result = []
     for ref, source in sources(service, keys, cache).items():
+        if count_only:
+            result.append(dict(keys=sorted(source["match_keys"])))
+            continue
         album = source["source_album_key"]
-        verified = source.get("source_track_key")
+        # Only saved tracks have a recorded-thumbnail endpoint. Pending
+        # matches use the actual checked image for both the still and zoom.
+        verified = None if source.get("corroborated") else source.get("source_track_key")
         if verified:
             image = service.catalog.fallback_thumbnail_url(album, verified)
         elif source.get("embedded_track"):
@@ -80,7 +85,8 @@ def describe(service, artist_id, targets, cache):
         result.append(dict(ref=ref, album_ref=source["album_ref"], title=source["album_name"], artist=source["album_artist"],
                            album_artist=album_artist,
                            preview_track=dict(album_id=album, key=verified) if verified else None,
-                           year=source.get("year"), verified_comp=bool(verified), image=image,
+                           year=source.get("year"), verified_comp=bool(verified),
+                           corroborated=bool(source.get("corroborated")), image=image,
                            width=source["cover_width"], height=source["cover_height"],
                            side=service.catalog.comp_thumbnail_side,
                            keys=sorted(source["match_keys"]), originals=[
