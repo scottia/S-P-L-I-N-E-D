@@ -10,7 +10,7 @@ import splined_scan as scan
 from .catalog import inside
 
 
-def sources(service, keys, cache):
+def sources(service, keys, cache, *, include_reviews=False):
     directory = service.catalog.navidrome_directory
     if not directory:
         return {}
@@ -23,7 +23,12 @@ def sources(service, keys, cache):
     stem = str(service.runtime.cfg.get("output", {}).get("file_name") or "cover")
     for row, matches in rows:
         album = row["album_key"]
-        source = None if row["compilation"] else folders.get(album)
+        # Only describe() includes title suggestions. Apply Results can never
+        # resolve their references, even for an album with other exact matches.
+        review = bool(row.get("related"))
+        if review and not include_reviews:
+            continue
+        source = None if row["compilation"] or review else folders.get(album)
         if source is None:
             try:
                 local = directory.local_covers(None, service.runtime.music, "", "", matches=[row])
@@ -34,6 +39,10 @@ def sources(service, keys, cache):
             if not eligible:
                 continue
             source = eligible[0]
+            if review:
+                ref = "review-" + row["source_track"]
+                offers[ref] = dict(source, ref=ref, album_ref="", match_keys=matches, originals={})
+                continue
             if not source.get("cover_sha256"):
                 continue
             identity = [album, row["source_track"] if source.get("embedded_track") else "",
@@ -62,7 +71,7 @@ def describe(service, artist_id, targets, cache, *, count_only=False):
                 raise ValueError("This COMP report changed. Reload it before matching.")
             keys.add(key)
     result = []
-    for ref, source in sources(service, keys, cache).items():
+    for ref, source in sources(service, keys, cache, include_reviews=True).items():
         if count_only:
             result.append(dict(keys=sorted(source["match_keys"])))
             continue
@@ -86,7 +95,7 @@ def describe(service, artist_id, targets, cache, *, count_only=False):
                            album_artist=album_artist,
                            preview_track=dict(album_id=album, key=verified) if verified else None,
                            year=source.get("year"), verified_comp=bool(verified),
-                           corroborated=bool(source.get("corroborated")), image=image,
+                           corroborated=bool(source.get("corroborated")), related=source.get("related", ""), image=image,
                            width=source["cover_width"], height=source["cover_height"],
                            side=service.catalog.comp_thumbnail_side,
                            keys=sorted(source["match_keys"]), originals=[

@@ -455,11 +455,16 @@ def exercise(browser):
           {kind:"embedded-track",title:"Verified song",verified_comp:true,comp_match:"navidrome",
            album_ref:"two",match_keys:["k6"]},
           {kind:"embedded-track",title:"Current embedded cover"},
+          {kind:"artist-album-cover-title",title:"Symbol album",related:"title variant",album_ref:"",match_keys:[]},
         ],
       };
       renderMusicBrainzWorkspace();
     }""")
     buttons = page.locator("#musicbrainzReview button").filter(has_text="Prefer for matches")
+    variant = page.locator(".musicbrainz-existing-card").filter(has_text="Symbol album")
+    assert "Review cover · title variant" in variant.inner_text()
+    assert variant.locator("button").all_text_contents() == ["Use cover"]
+    assert page.locator("#musicbrainzReview").get_by_text("Search MusicBrainz", exact=True).count() == 1
     assert buttons.all_text_contents() == ["Prefer for matches (2)", "Prefer for matches (1)"]
     for index, count in enumerate((2, 1)):
         buttons.nth(index).evaluate("button => button.click()")
@@ -620,6 +625,46 @@ def exercise(browser):
         "album_id": "x", "track_keys": ["k6"], "local_matches": [
             {"ref": "album", "track_keys": ["k6"], "verified_keys": [],
              "original_keys": ["original"], "confirm_originals": True}]}}}
+    # A title suggestion opens a scoped review. Select All and album
+    # preferences can still apply exact songs without including this one.
+    page.evaluate("""() => {
+      window.requests=[];
+      const art={image:state.fallbackTracks[6].thumbnail,width:1000,height:1000,side:1200,originals:[]};
+      window.fetch=async(url,opts)=>{
+        if(url==="/api/audit/events")return savedFetch(url,opts);
+        requests.push({url,payload:JSON.parse(opts.body)});
+        if(url==="/api/comp/local-matches")return Response.json([
+          {...art,ref:"variant",title:"Symbol album",artist:"Solo",keys:["k6"],related:"title variant"},
+          {...art,ref:"exact",title:"Exact album",artist:"Duo",keys:["k7"]}
+        ]);
+        return Response.json({id:"apply"});
+      };
+      window.variantReview=reviewLocalMatches([state.fallbackTracks[6],state.fallbackTracks[7]],null,true);
+    }""")
+    dialog.wait_for(timeout=4000)
+    assert dialog.get_by_text("Title variants · review individually · 1").is_visible()
+    assert selected.count() == 1 and albums.count() == 1
+    dialog.get_by_text("Select All", exact=True).click()
+    assert apply.inner_text() == "Apply Results (1)"
+    dialog.get_by_text("Select Preferred", exact=True).click()
+    assert apply.inner_text() == "Apply Results (1)"
+    selected.first.uncheck()
+    dialog.get_by_text("Review title variant", exact=True).click()
+    page.evaluate("()=>variantReview")
+    assert page.evaluate("requests.slice(1)") == [{"url": "/api/jobs", "payload": {
+        "kind": "comp", "payload": {"album_id": "x", "track_keys": ["k6"]}}}]
+    page.evaluate("""() => {
+      const track=state.fallbackTracks[6];
+      window.onlyVariants=localMatchDialog([{group:state.album,track}],["First","Second"].map(title=>({
+        title,ref:title,artist:"Solo",keys:["k6"],image:track.thumbnail,related:"title variant",originals:[]
+      })),null,true);
+    }""")
+    dialog.wait_for(timeout=4000)
+    assert dialog.get_by_text("Review title variants (2)", exact=True).is_visible()
+    assert not selected.count() and not albums.count() and apply.is_disabled()
+    assert not dialog.get_by_text("Select Preferred", exact=True).is_visible()
+    dialog.get_by_text("Cancel", exact=True).click()
+    assert page.evaluate("()=>onlyVariants") is None
     page.evaluate("() => {window.fetch=savedFetch;reviewJob=savedReview}")
 
     # All Tracks remains available for browsing. Only unfinished destinations

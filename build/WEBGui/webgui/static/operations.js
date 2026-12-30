@@ -1356,11 +1356,13 @@ function enlargeLocalMatch(parent, url, label, track) {
 }
 
 function localMatchDialog(entries, offers, signal, localOnly = false) {
-  const byKey = new Map(entries.map(e => [e.track.key, {...e, options: [], verified: compTrackVerified(e.track) || e.track.completed === true}]));
-  for (const source of offers) for (const key of source.keys) byKey.get(key)?.options.push(source);
-  const matches = [...byKey.values()].filter(e => e.options.length);
+  const byKey = new Map(entries.map(e => [e.track.key, {...e, options: [], reviews: [], verified: compTrackVerified(e.track) || e.track.completed === true}]));
+  for (const source of offers) for (const key of source.keys)
+    byKey.get(key)?.[source.related ? "reviews" : "options"].push(source);
+  const matches = [...byKey.values()].filter(e => e.options.length || e.reviews.length);
   if (!matches.length) return Promise.resolve(null);
-  const cards = localMatchCards(offers, byKey);
+  const cards = localMatchCards(offers.filter(s => !s.related), byKey);
+  const reviews = localMatchCards(offers.filter(s => s.related), byKey);
   const side = offers[0].side || matches[0].track.side;
   const target = localMatchSize(side, side);
   const dialog = node("dialog", "local-match-dialog");
@@ -1411,6 +1413,11 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   const guide = node("div", "local-match-guide");
   guide.append(node("span", "", "Embed size · " + target), node("span", "current", "Current"),
     node("span", "", "/"), node("span", "chosen", "Chosen"));
+  if (!cards.length) {
+    prefer.hidden = matched.hidden = toggle.hidden = true;
+    legend.textContent = "Open a track to choose its artwork.";
+    guide.replaceChildren(node("span", "", "Same artist · recording unconfirmed"), node("span", "current", "Current"));
+  }
   albums.append(albumTools, legend, sources);
   songs.append(tools, guide, list);
   columns.append(switcher, albums, songs);
@@ -1426,7 +1433,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   const note = node("small"), resolveCover = node("button", "local-match-resolve");
   note.setAttribute("role", "status");
   resolveCover.onclick = () => {
-    const pending = matches.find(e => e.check.checked && !e.source);
+    const pending = matches.find(e => e.check?.checked && !e.source);
     if (!pending) return;
     if (pending.row.hidden) { filter.value = ""; filter.oninput(); }
     showPane("tracks");
@@ -1447,7 +1454,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   let selectAllActive = false, matchedActive = false;
   function updateVisible() {
     const shown = matches.filter(e => !e.row.hidden);
-    const visible = shown.filter(e => !e.verified);
+    const visible = shown.filter(e => !e.verified && e.options.length);
     empty.hidden = !!shown.length;
     trackCount.textContent = "COMP tracks · " + shown.length;
     const resolved = visible.filter(e => e.source);
@@ -1461,15 +1468,16 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   }
   function update() {
     updateVisible();
-    const checked = matches.filter(e => e.check.checked);
+    const checked = matches.filter(e => e.check?.checked);
     selected = checked.filter(e => e.source);
     const unresolved = checked.length - selected.length;
     apply.disabled = !selected.length || !!unresolved;
     resolveCover.hidden = !unresolved;
     note.hidden = !!unresolved;
     if (unresolved) resolveCover.textContent = "Choose cover · " + unresolved + (unresolved === 1 ? " track" : " tracks") + " remaining →";
-    else note.textContent = selected.length + " COMP selected · " +
-      (localOnly ? "Unfinished tracks only." : "Verified tracks require individual selection.");
+    else note.textContent = !cards.length ? "Review title variants one track at a time."
+      : selected.length + " COMP selected · " +
+        (localOnly ? "Unfinished tracks only." : "Verified tracks require individual selection.");
     eligible = new Map();
     for (const e of selected) for (const original of e.source.originals) {
       if (original.keys.includes(e.track.key)) eligible.set(original.key, {source:e.source, original});
@@ -1521,13 +1529,18 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   ];
   const noAlbums = node("p", "local-match-empty", "No matching albums.");
   sources.append(noAlbums);
+  const reviewHeader = node("h3", "local-match-family");
   const cardBySource = new Map();
   function updatePreferences() {
     const visible = cards.filter(c => !c.row.hidden);
     const count = cards.filter(c => c.check.checked).length;
-    albumCount.textContent = matches.length + " of " + entries.length + " tracks matched · " +
-      cards.length + (cards.length === 1 ? " album · " : " albums · ") + count + " preferred";
-    noAlbums.hidden = !!visible.length;
+    const visibleReviews = reviews.filter(c => !c.row.hidden);
+    reviewHeader.hidden = !visibleReviews.length;
+    reviewHeader.textContent = "Title variants · review individually · " + visibleReviews.length;
+    const total = cards.length + reviews.length;
+    albumCount.textContent = matches.length + " of " + entries.length + (reviews.length ? " tracks with local artwork · " : " tracks matched · ") +
+      total + (total === 1 ? " album · " : " albums · ") + count + " preferred";
+    noAlbums.hidden = !!visible.length || !!visibleReviews.length;
     prefer.disabled = !visible.length;
     prefer.textContent = visible.length && visible.every(c => c.check.checked) ? "Unselect Preferred" : "Select Preferred";
     for (const family of families) {
@@ -1539,7 +1552,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   function showAlbum(card) {
     const rows = card.targets.filter(e => !e.row.hidden);
     card.row.hidden = !rows.length || !card.search.includes(localMatchText(albumFilter.value));
-    if (card.row.hidden) return;
+    if (card.row.hidden || card.source.related) return;
     const grade = localMatchGrade(rows, side);
     card.badge.dataset.grade = grade;
     card.badge.textContent = rows.length + (rows.length === 1 ? " track" : " tracks") + " · " + target;
@@ -1592,11 +1605,50 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
       sources.append(row);
     }
   }
+  // Title variants can open one review. Never put them in a preferred
+  // album, bulk selection, original-track list or Apply Results payload.
+  let reviewTarget = null;
+  if (reviews.length) sources.append(reviewHeader);
+  for (const card of reviews) {
+    const {source, artist} = card;
+    const row = card.row = node("div", "local-match-source");
+    const info = node("div", "local-match-copy");
+    const detail = [artist, source.year, localMatchSize(source.width, source.height)].filter(Boolean).join(" · ");
+    info.append(node("strong", "", source.title), node("small", "", detail));
+    row.append(node("span", "", "♪"), localMatchArt(source.image, source.title,
+      () => enlargeLocalMatch(dialog, source.image, source.title)), info);
+    sources.append(row);
+  }
   for (const e of matches) {
     const {track, group, options, verified} = e;
     const row = e.row = node("div", "local-match-track");
-    const label = node("label", "local-match-select"), check = e.check = node("input");
     const copy = node("div", "local-match-copy");
+    const detail = [verified ? "Verified" : "", track.artist, group.name].filter(Boolean).join(" · ");
+    copy.title = compTrackTitle(track) + " · " + detail;
+    copy.append(node("strong", "", compTrackTitle(track)), node("small", verified ? "verified" : "", detail));
+    e.search = localMatchText([compTrackTitle(track), track.artist, group.name,
+      ...[...options, ...e.reviews].flatMap(s => [s.title, s.artist, s.album_artist])].join(" "));
+    if (e.reviews.length) {
+      const review = node("button", "local-match-review", "Review title variant" + (e.reviews.length > 1 ? "s (" + e.reviews.length + ")" : ""));
+      review.type = "button";
+      review.onclick = () => {
+        if (matches.some(item => item.check?.checked) &&
+            !window.confirm("Open this track individually and discard the current selection?")) return;
+        reviewTarget = {album_id:group.id, track_key:track.key};
+        dialog.close();
+      };
+      copy.append(review);
+      if (!options.length) {
+        const current = node("div", "local-match-pair"), slot = node("div", "current");
+        compareArt(slot, track.thumbnail || track.image, localMatchSize(track.width, track.height),
+          "Current · " + compTrackTitle(track), {album_id:group.id, key:track.key});
+        current.append(slot);
+        row.append(copy, current);
+        list.append(row);
+        continue;
+      }
+    }
+    const label = node("label", "local-match-select"), check = e.check = node("input");
     check.type = "checkbox";
     check.onchange = () => {
       if (e.beforePreference) e.beforePreference.checked = check.checked;
@@ -1604,9 +1656,6 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
     };
     check.setAttribute("aria-label", "Select " + compTrackTitle(track) + (verified ? " · Verified" : ""));
     label.append(check);
-    const detail = [verified ? "Verified" : "", track.artist, group.name].filter(Boolean).join(" · ");
-    copy.title = compTrackTitle(track) + " · " + detail;
-    copy.append(node("strong", "", compTrackTitle(track)), node("small", verified ? "verified" : "", detail));
     const pair = node("div", "local-match-pair");
     const current = node("div", "current");
     e.chosen = node("div", "chosen");
@@ -1636,10 +1685,10 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
     };
     copy.append(select);
     row.append(copy, pair, label); list.append(row);
-    e.search = localMatchText([compTrackTitle(track), track.artist, group.name, ...options.flatMap(s => [s.title, s.artist, s.album_artist])].join(" "));
   }
   function filterAlbums() {
     for (const card of cards) showAlbum(card);
+    for (const card of reviews) showAlbum(card);
     sources.scrollTop = 0;
     updatePreferences();
   }
@@ -1665,7 +1714,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   };
   matched.onclick = () => {
     for (const e of matches) {
-      if (e.row.hidden || e.verified || (matchedActive && !e.source)) continue;
+      if (!e.check || e.row.hidden || e.verified || (matchedActive && !e.source)) continue;
       e.check.checked = !matchedActive && !!e.source;
       if (e.beforePreference) e.beforePreference.checked = false;
     }
@@ -1676,7 +1725,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   toggle.onclick = () => {
     selectAllActive = !selectAllActive;
     matchedActive = false;
-    for (const e of matches) if (!e.row.hidden && !e.verified) {
+    for (const e of matches) if (e.check && !e.row.hidden && !e.verified) {
       e.check.checked = selectAllActive;
       if (e.beforePreference) e.beforePreference.checked = selectAllActive;
     }
@@ -1714,7 +1763,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
     dialog.addEventListener("close", () => {
       signal?.removeEventListener("abort", abort);
       dialog.querySelector(".local-match-zoom[open]")?.close();
-      dialog.remove(); resolve(answer);
+      dialog.remove(); resolve(reviewTarget || answer);
     }, {once:true});
     (document.fullscreenElement || document.body).append(dialog);
     dialog.showModal(); cancel.focus();
@@ -1755,6 +1804,10 @@ async function reviewLocalMatches(targets, signal, localOnly = false) {
   if (!groups) { setStatus("Local review cancelled"); return true; }
   if (artist_id) state.compPreviewMode = false;
   else state.fallbackPreviewMode = false;
+  if (groups.track_key) {
+    await enqueueComp(groups.album_id, [groups.track_key], artist_id, signal);
+    return true;
+  }
   setStatus("Applying selected local artwork…", "busy");
   const result = artist_id ? await post("/api/jobs/comp-batch", {artist_id, groups})
     : await post("/api/jobs", {kind:"comp", payload:groups[0]});

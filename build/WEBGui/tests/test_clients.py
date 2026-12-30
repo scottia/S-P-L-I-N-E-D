@@ -2991,6 +2991,80 @@ class Postgres(unittest.TestCase):
             self.assertFalse(service.comp_local_matches("", targets))
             self.assertFalse(service._navidrome_comp_match(track))
 
+    def test_comp_title_variant_is_local_review_only(self):
+        from webgui.services import core, scan
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root / "v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        artists = [dict(id="A", name="Artist", roles=["artist", "albumartist"], musicBrainzId=ARTIST),
+                   dict(id="Owner", name="Various Artists", roles=["albumartist"])]
+        rows = navidrome_api(self, store, artists=artists)
+        rows[0].update(title="Sign “☮\ufe0e” the Times", albumArtistId="A",
+                       mbzAlbumId="eeeeeeee-eeee-4eee-aeee-eeeeeeeeeeee",
+                       mbzRecordingID="dddddddd-dddd-4ddd-addd-dddddddddddd")
+        rows[1].update(title="Sign 'o' the Times")
+        # The Artist Album has embedded artwork only, with its own recording ID.
+        cover = music / "Record/cover.png"
+        for row in rows:
+            row["participants"] = {"artist": [{"id": "A", "name": "Artist"}],
+                                   "albumartist": [{"id": row["albumArtistId"]}]}
+            path = music / row["path"]
+            tags = ID3(path)
+            tags.add(TIT2(encoding=3, text=row["title"]))
+            tags.add(UFID(owner="http://musicbrainz.org", data=row["mbzRecordingID"].encode()))
+            if row is rows[0]:
+                tags.add(APIC(mime="image/png", type=3, data=cover.read_bytes()))
+            tags.save(path)
+        cover.unlink()
+        path = music / rows[1]["path"]
+        before = path.read_bytes()
+        track = core.read_track(path)
+        dest = dict(album_id="nd:house:1:Compilations", track_key="Compilations1")
+        app = create_app(store, token=TOKEN, start_worker=False)
+        client = self.enterContext(TestClient(app))
+        enroll(client)
+        service = app.state.context.require()
+        service.runtime.cfg["mode"] = "write"
+        imports = app.state.context.navidrome_imports
+        imports.refresh(manual=True)
+        with patch.object(core.Http, "get", side_effect=AssertionError("unexpected remote request")):
+            for artist in ("", "A"):
+                self.assertEqual(service.comp_local_matches(artist, [dest], count_only=True),
+                                 {"keys": ["Compilations1"]})
+                offer, = service.comp_local_matches(artist, [dest])
+                self.assertEqual(offer["related"], "title variant")
+                self.assertEqual((offer["width"], offer["height"]), (100, 80))
+                self.assertFalse(offer["album_ref"] or offer["verified_comp"] or offer["originals"])
+            self.assertFalse(service._navidrome_comp_match(track))
+            with patch.object(core, "emit_ui"), patch.object(scan, "_manual_musicbrainz_options") as mb, \
+                    patch.object(scan, "_manual_choose_release", return_value=("exit-album", None, {})) as choose:
+                scan.run_manual_compilation_album(
+                    core.AlbumDir(path.parent, [path]), [track], http=Mock(), config_file=store.config_file,
+                    cfg={"mode": "read"}, sources=[], cache=root, format_order=[], summary=core.Summary(),
+                    api_queried=set(), unresolved_items=[], state={},
+                    target_track_paths={str(path)}, local_artwork_lookup=service._comp_local_artwork_rows,
+                    musicbrainz_results_first=True)
+            mb.assert_not_called()
+            self.assertTrue(choose.call_args.kwargs["local_first"])
+            item = choose.call_args.kwargs["existing_rows"][0]
+            self.assertEqual(item["related"], "title variant")
+            self.assertFalse(item["comp_match"] or item["match_keys"])
+            keys = [dest["track_key"]]
+            job = dict(album_id=dest["album_id"], track_keys=keys,
+                       local_matches=[dict(track_keys=keys, ref=offer["ref"])])
+            with self.assertRaisesRegex(ValueError, "cover or song changed"):
+                service.run_comp(job, Mock())
+            self.assertEqual(path.read_bytes(), before)
+            rows[0]["participants"]["artist"].append({"id": "Owner"})
+            imports.refresh(manual=True)
+            self.assertFalse(service.comp_local_matches("", [dest]))
+            rows[0]["participants"]["artist"].pop()
+            rows[0]["title"] += " (Live)"
+            imports.refresh(manual=True)
+            self.assertFalse(service.comp_local_matches("", [dest]))
+
     def test_related_covers_keep_musicbrainz_fallback(self):
         from types import SimpleNamespace
         from webgui.services import core, scan

@@ -25,6 +25,16 @@ def _review_title(title):
     return library.song_title(re.sub(r"\s*(?:\([^()]+\)|\[[^\[\]]+\])\s*$", "", title))
 
 
+def _symbol_title(title):
+    """Pair a standalone peace sign and letter O for cover review only."""
+    token = re.search(r"(?<!\w)(☮[\ufe0e\ufe0f]?|[oO])(?!\w)", title)
+    if token:
+        before = library.song_title(title[:token.start()])
+        after = library.song_title(title[token.end():])
+        if before and after:
+            return before, after, token[0].startswith("☮")
+
+
 def _credit_text(text):
     return tuple(part.strip().casefold() for part in re.split(r"[;•\\]+|//", text or "") if part.strip())
 
@@ -132,10 +142,15 @@ class Directory:
         for key, ids in credit_ids.items():
             if len(ids) == 1:
                 self.identities[key] = next(iter(ids))
+        review_targets = defaultdict(set)
+        self.title_reviews = defaultdict(dict)
         for t in tracks:
             if t.compilation and t.song_key and not t.release_id:
                 song = self._song_identity(t)
                 pending[song].add(t.source_track)
+                if variant := _symbol_title(t.title):
+                    before, after, symbol = variant
+                    review_targets[before, after, not symbol, song[1]].add(t.source_track)
                 self.comp_song[t.source_track] = _CompSong(
                     song, _review_title(t.title), t.recording,
                     self._linked_artist_key(json.loads(t.participants), t.artist) if len(t.credits) == 1 else "",
@@ -146,10 +161,17 @@ class Directory:
         self.comp_by_album = defaultdict(set)
         for t in tracks:
             if t.song_key and (not t.compilation or t.release_id):
-                keys = pending.get(self._song_identity(t))
+                identity = self._song_identity(t)
+                keys = pending.get(identity)
                 if keys and (not t.compilation or self._collection(
                         t.path, self.albums[t.album_key][0], {self.identities[c] for c in t.credits})):
                     self.comp_by_album[t.album_key].update(keys)
+                # Keep title suggestions out of exact song keys and album preferences.
+                if (review_targets and not t.compilation and t.release_id
+                        and self.identities[self.albums[t.album_key][0]] in identity[1]
+                        and (variant := _symbol_title(t.title))):
+                    for target in review_targets.get((*variant, identity[1]), ()):
+                        self.title_reviews[target][t.source_track] = t.song_key
         self.updated = ""
         self.restoring_artwork = False
 
@@ -378,6 +400,11 @@ class Directory:
         """One indexed read. Only check pending files with an independent local reference."""
         wanted = {song.identity: song.review_title for k in targets if (song := self.comp_song.get(k))}
         keys = {key for title in wanted.values() for key in self.song_keys[title]}
+        reviews = defaultdict(set)
+        for target in targets:
+            for source, key in self.title_reviews.get(target, {}).items():
+                keys.add(key)
+                reviews[source].add(target)
         if not keys:
             return
         rows = self._song_sources(connection, keys)
@@ -385,6 +412,8 @@ class Directory:
         missing = verified = 0
         for source in rows:
             source = additional.get(source["source_track"], source)
+            if source["source_track"] in reviews:
+                yield dict(source, related="title variant"), reviews[source["source_track"]]
             data = json.loads(source["participants"])
             credits = frozenset(self.identities[c["id"]] for c in data["roles"]["artist"])
             song = (library.song_title(source["title"]), credits)
@@ -430,6 +459,9 @@ class Directory:
         title = library.song_title(dest["title"])
         credits = {self.identities[c["id"]] for c in meta["roles"]["artist"]}
         keys = self.song_keys.get(_review_title(dest["title"]), {key})
+        reviews = self.title_reviews.get(dest["source_track"], {}) if review else {}
+        if reviews:
+            keys = keys.union(reviews.values())
         rows = self._song_sources(connection, keys, "" if review else dest["album_key"])
         additional = self._local_front_matches(rows, {dest["source_track"]}) if review else {}
         albums, collections, verified, related = [], [], [], []
@@ -456,6 +488,8 @@ class Directory:
                 row = dict(row, compilation=0)
             if same_title and same_credits:
                 (collections if collection else albums).append(row)
+            elif row["source_track"] in reviews and same_credits:
+                related.append(dict(row, related="title variant"))
             elif review and ((same_title and credits < artists)
                              or (same_credits and _review_title(row["title"]) == title)):
                 related.append(dict(row, related="extra credits" if same_title else "alternate version"))
@@ -519,6 +553,14 @@ class Directory:
                 continue
             if release and source["release_id"] != release:
                 continue
+            if source.get("related") == "title variant":
+                try:
+                    track = core.read_track(path)
+                except core.SplinedError:
+                    continue
+                if (not self.matches_import(track, source)
+                        or (track.album_mbid and library.mbid(track.album_mbid) != source["release_id"])):
+                    continue
             # The import describes the songs. Artwork can be added or converted
             # between imports, so look in this specific album folder now.
             folder = Path(source["path"]).parent

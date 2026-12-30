@@ -1816,11 +1816,16 @@ def run_manual_compilation_album(
                     row.get("kind", "").startswith("artist-album-cover") and not row.get("related")
                     for row in discovery_existing_rows
                 )
-                # Keep suggestions on screen while looking up a different version or credit.
-                related_only = not local_match_found and any(row.get("related") for row in discovery_existing_rows)
+                # Offer same-credit title variants before remote discovery, but
+                # never count one as recording evidence. Other versions and
+                # extra credits still need the normal MusicBrainz lookup.
+                local_review = local_match_found or any(
+                    row.get("related") == "title variant" for row in discovery_existing_rows
+                )
+                related_only = not local_review and any(row.get("related") for row in discovery_existing_rows)
                 local_first = (
-                    (musicbrainz_results_first or local_match_found) and not remote_search_requested
-                    and not related_only and (target_track_paths is None or local_match_found)
+                    (musicbrainz_results_first or local_review) and not remote_search_requested
+                    and not related_only and (target_track_paths is None or local_review)
                     and not discovery_results and bool(discovery_existing_rows)
                     and comp_report_policy()["existing_artwork"]["show_before_remote_search"]
                 )

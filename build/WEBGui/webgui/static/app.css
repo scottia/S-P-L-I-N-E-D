@@ -443,6 +443,7 @@ html[data-theme=light] dialog.local-match-dialog[open]{
 .local-match-copy{display:block;min-width:0}
 .local-match-copy strong,.local-match-copy small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:1.4}
 .local-match-copy small.verified{color:var(--green)}
+.local-match-dialog .local-match-review{margin-top:6px;color:var(--cyan);border-color:color-mix(in srgb,var(--cyan) 44%,transparent)}
 .local-match-copy select{width:100%;max-width:430px;display:block;margin-top:5px;font-size:.93em;cursor:pointer;text-overflow:ellipsis;min-height:34px}
 .local-match-badge{display:block;font-size:.88em;font-weight:600;margin-top:5px;font-variant-numeric:tabular-nums}
 .local-match-dialog .local-match-art{position:relative;width:66px;min-height:0;padding:0;border:0;aspect-ratio:1;display:grid;place-items:center;background:var(--window);border-radius:8px;overflow:hidden;color:var(--muted)}
