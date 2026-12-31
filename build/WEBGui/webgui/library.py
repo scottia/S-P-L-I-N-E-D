@@ -112,9 +112,15 @@ def read_track(cfg, rel, imported=None, *, covers=None):
     if (not rel or "\\" in rel or ":" in rel or path.suffix.lower() not in FORMATS
             or Path(rel).as_posix() != rel):
         raise ValueError("Expected a library-relative track")
+    return track_record(cfg, rel, imported, cover)
+
+
+def track_record(cfg, rel, imported, cover=""):
+    """Build the same credit and song keys for live and imported metadata."""
+    folder = Path(rel).parent
     comp = bool(cfg["comp_folder"]) and folder.is_relative_to(cfg["comp_folder"])
     if imported is None:
-        record = metadata(path)
+        record = metadata(media(cfg, rel))
         key = "folder:" + (folder.as_posix() if folder.parts else "")
         credits = list(filter(None, map(mbid, record["credits"])))
     else:
