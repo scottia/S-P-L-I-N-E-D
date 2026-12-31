@@ -191,7 +191,7 @@ const displayProfiles = (() => {
   const query = selector => document.querySelector(selector);
   const library = query(".library");
   const history = [];
-  let libraryOpen = false, queueOpen = false, mounted = false, sidebar = true;
+  let libraryOpen = false, mounted = false, sidebar = true;
   let task = "", lastTrack = "", sheetMode = "", returning = false, reportSidebar = false;
   let previousMode, previousDecision;
   // Every profile now shares the same controls and their existing handlers.
@@ -250,7 +250,7 @@ const displayProfiles = (() => {
   function snapshot() {
     const track = state.compTrack || state.fallbackTrack;
     return {
-      task, libraryOpen, queueOpen, sidebar, home, albumScope, scroll: offsets(), mode: state.libraryMode,
+      task, libraryOpen, sidebar, home, albumScope, scroll: offsets(), mode: state.libraryMode,
       artist: state.artist?.id, album: state.album?.id || track?.albumId, track: track?.key,
       category: state.libraryCategory, search: [$("artistSearch").value, $("albumSearch").value],
       focus: capture(focusFields), edits: capture(editFields), query: $("candidateSearch").value,
@@ -285,7 +285,7 @@ const displayProfiles = (() => {
     keepDraft();
     if (next === "artist") history.length = 0;
     remember();
-    libraryOpen = queueOpen = false;
+    libraryOpen = false;
     home = false;
     if (next === "artist") sidebar = true;
     if (next === "album" || next === "art") {
@@ -344,7 +344,7 @@ const displayProfiles = (() => {
     resetFocusAdjustments();
     history.length = 0;
     lastTrack = "";
-    libraryOpen = queueOpen = home = false;
+    libraryOpen = home = false;
     state.album = null;
     state.workspace = "find";
     state.editorMode = "artist";
@@ -378,14 +378,13 @@ const displayProfiles = (() => {
     if (request === state.selectionRequest && artist === state.artist?.id) returnToArtist();
   }
   function back() {
-    if (task === "artist" && !queueOpen && !libraryOpen && !home && state.artistInfoExpanded) {
+    if (task === "artist" && !libraryOpen && !home && state.artistInfoExpanded) {
       $("artistInfoToggle").click();
       return;
     }
-    if (home && !queueOpen && !libraryOpen) { home = false; sync(); return; }
-    if (queueOpen || libraryOpen && !hasSide()) {
-      if (queueOpen) queueOpen = false;
-      else libraryOpen = false;
+    if (home && !libraryOpen) { home = false; sync(); return; }
+    if (libraryOpen && !hasSide()) {
+      libraryOpen = false;
       sync();
       return;
     }
@@ -439,7 +438,6 @@ const displayProfiles = (() => {
       restoreEdit(prior);
       sidebar = prior.sidebar; home = prior.home; albumScope = prior.albumScope;
       libraryOpen = prior.libraryOpen;
-      queueOpen = prior.queueOpen;
       for (const [i, id] of ["artistSearch", "albumSearch"].entries()) {
         if ($(id).value === prior.search[i]) continue;
         $(id).value = prior.search[i];
@@ -673,10 +671,10 @@ const displayProfiles = (() => {
       $(albumScope ? "albumSearch" : "artistSearch").focus();
     };
     $("libraryHome").onclick = () => {
-      if (state.artist && !home && !queueOpen) return runAction(libraryDestination);
+      if (state.artist && !home) return runAction(libraryDestination);
       if (phone()) { $("artistList").scrollTop = 0; return; }
       home = !home;
-      libraryOpen = queueOpen = false;
+      libraryOpen = false;
       sync();
     };
     for (const kind of ["media","candidate"]) {
@@ -767,7 +765,7 @@ const displayProfiles = (() => {
     place($("packageOptions"), "currentRadio", "unknownArtist", "themedPackaging");
     $("currentRadio").textContent = "Current Package";
     $("unknownArtist").textContent = "Unknown Artist";
-    place(shell, "embedView");
+    place(document.body, "embedView", "advancedDialog");
     place($("taskEditor"), "reviewSplitter", "candidateSplitter");
     for (const [id, pane] of [["tracksSplitter", "trackList"], ["albumsSplitter", "albumReviewList"]])
       installSplitter(id, "x", 1, () => $(pane).offsetWidth);
@@ -783,7 +781,7 @@ const displayProfiles = (() => {
   }
   function setText(el, value) { if (el.textContent !== value) el.textContent = value; }
   function revealTrack() {
-    if (!mounted || task !== "report" || queueOpen) return;
+    if (!mounted || task !== "report") return;
     const list = $("fallbackReport");
     const row = list.querySelector(".fallback-track.selected");
     if (!row || !row.offsetHeight) return;
@@ -882,7 +880,7 @@ const displayProfiles = (() => {
     $("recents").hidden = !artists || !tiles.length || !!state.artistQuery || !!state.artistLetter || !!$("albumSearch").value;
     setText(query("#recents h2"), available.length ? "Recently viewed" : "Albums");
     albumTiles(query("#recents .album-rail"), tiles, true);
-    $("overviewRecent").hidden = phone() || !available.length;
+    $("overviewRecent").hidden = !artists || phone() || !available.length;
     if (!phone()) albumTiles(query("#overviewRecent .album-rail"), available.slice(0, 5), true);
     if (home) {
       setText(query("#catalogHome h1"), available.length ? "Recently viewed" : state.artist?.name || "Media Library");
@@ -893,7 +891,9 @@ const displayProfiles = (() => {
     // Leave release order intact by default, including projected COMP Albums.
     // Alternate sorts only reorder cards within the original groups.
     const order = new Map();
-    if (albumOrder && state.artist) {
+    if (albumOrder && state.libraryMode === "albums" && !state.album) {
+      completedVariousAlbums(albumOrder).forEach((item,i) => order.set(String(item.id),i));
+    } else if (albumOrder && state.artist) {
       const group = item => albumPresentationGroup(item, state.artist);
       const sorted = artistOverviewAlbums(state.artist).sort((a,b) => group(a) - group(b) ||
         (albumOrder === 1 && (parseInt(a.year, 10) || 0) - (parseInt(b.year, 10) || 0)) || compareAlbumTitles(a,b));
@@ -911,10 +911,10 @@ const displayProfiles = (() => {
     const artist = state.artist, album = state.album;
     const who = artist?.name || "";
     const list = root.dataset.library === "full";
-    setText($("navTitle"), queueOpen ? "Queue" : home || list || !artist && !album ? "Media Library" :
+    setText($("navTitle"), home || list || !artist && !album ? "Media Library" :
       {artist: "Artist Overview", art: "Artist Art", album: "Album Artwork", report: "Comp Report"}[task]);
     const prior = history.at(-1);
-    setText($("backLabel"), queueOpen || home ? "Back" : task === "artist" || prior?.libraryOpen ? "Library" :
+    setText($("backLabel"), home ? "Back" : task === "artist" || prior?.libraryOpen ? "Library" :
       phone() ? "Artist" : who || "Back");
     const count = artist?.albums?.length || 0;
     setText($("artistSummary"), artist ? [count + (count === 1 ? " album" : " albums"),
@@ -976,6 +976,7 @@ const displayProfiles = (() => {
     const summary = task !== "report" || !$("reportSummary").hidden;
     const footer = report.classList.contains("show-tracks") ? report : $("taskCommit");
     place(summary ? $("reviewNext").parentElement : footer, "reportActions");
+    syncReportWheel();
   }
   function syncStop() {
     const button = $("displayStop");
@@ -1072,16 +1073,26 @@ const displayProfiles = (() => {
   }
   function showStaged() {
     if (!mounted || home || libraryOpen) return;
-    queueOpen = state.jobs.some(item => item.kind === "embed-album" && item.state === "staged");
-    sync();
+    if (state.jobs.some(item => item.kind === "embed-album" && item.state === "staged")) openStaging();
+  }
+  function openStaging() {
+    guardBack();
+    renderQueue();
+    if (!$("embedView").open) $("embedView").showModal();
   }
   function sync() {
     if (!mounted) return;
     const decision = activeArtworkDecision();
+    if ($("advancedDialog").open && $("advancedDialog").review !== decision) $("advancedDialog").close();
     const report = state.compReportVisible || state.editorMode === "fallback" && state.album;
     // Keep unrelated previews out of the filtered tabs without discarding edits.
     // An active decision always keeps its editor, even if the search changes.
-    const outsideMatches = report && state.compFilter !== "allTracks" && $("trackSteps").hidden && !decision;
+    // Readback removes the current row from Needs art before the next prompt
+    // arrives. Keep the editor mounted for the intervening queue polls.
+    const advancing = report && (state.pendingCompWrite || state.queuedDecisionPending ||
+      state.jobs.some(job => job.kind === "comp" && job.id === state.reviewJobId &&
+        ["queued", "running", "waiting"].includes(job.state)));
+    const outsideMatches = report && !advancing && state.compFilter !== "allTracks" && $("trackSteps").hidden && !decision;
     const track = outsideMatches ? null : state.compReportVisible ? state.compTrack : state.fallbackTrack;
     const active = report ? "report" : artistArtworkActive() ? "art" :
       state.editorMode === "album" && state.album ? "album" : "artist";
@@ -1091,18 +1102,21 @@ const displayProfiles = (() => {
       if (previousMode) { history.length = 0; libraryOpen = true; home = false; }
       previousMode = state.libraryMode;
     }
-    if (decision && decision.jobId !== previousDecision?.jobId) queueOpen = libraryOpen = home = false;
+    if (decision && decision.jobId !== previousDecision?.jobId) {
+      $("embedView").close();
+      libraryOpen = home = false;
+    }
     previousDecision = decision;
     const listOnly = !state.artist && !state.album && !state.pendingAlbumSelection && !state.pendingArtistSelection;
-    const front = !hasSide() && (libraryOpen || listOnly) && !queueOpen;
+    const front = !hasSide() && (libraryOpen || listOnly);
     const drawer = front && !phone() && !listOnly;
     const albumPanel = hasAlbumPanel();
     if (changed && (report || albumPanel)) reportSidebar = false;
-    const side = hasSide() && (report || albumPanel ? reportSidebar : sidebar) && !queueOpen;
+    const side = hasSide() && (report || albumPanel ? reportSidebar : sidebar);
     const full = front && !drawer;
     const split = horizontal() && (phone() || current.width >= 960);
     setFlags({task, library:side ? "side" : front ? (drawer ? "drawer" : "full") : "closed",
-      split, phone:phone(), queue:queueOpen, home});
+      split, phone:phone(), home});
     // In stacked and short windows keep the preview in view by borrowing
     // the results space for the expanded controls.
     const fitHost = report || split && current.height > 600 ? $("artFit") : $("taskEditor");
@@ -1112,24 +1126,21 @@ const displayProfiles = (() => {
     const desktopBar = prefs.profile === "auto" && phone() && !navigator.maxTouchPoints && !coarse.matches;
     const brandHost = desktopBar ? query(".app-header") : full ? $("navLeft") : $("libraryHead");
     if (brandHost.firstElementChild !== brand) brandHost.prepend(brand);
-    $("taskBody").inert = drawer || queueOpen;
-    $("taskBody").hidden = queueOpen || full || home;
-    $("catalogHome").hidden = !home || queueOpen || full;
+    $("taskBody").inert = drawer;
+    $("taskBody").hidden = full || home;
+    $("catalogHome").hidden = !home || full;
     $("catalogHome").inert = drawer;
-    $("embedView").hidden = !queueOpen;
     const onArtist = task === "artist" && state.artist && !full && !drawer && !home;
     const staging = $("displayQueue");
     if (onArtist && !stopAction()) place($("albumActions"), staging);
     else if (staging.parentElement !== $("workspaceControls")) $("workspaceControls").prepend(staging);
-    staging.hidden = queueOpen;
     const staged = state.jobs.filter(item => item.kind === "embed-album" && item.state === "staged").length;
     staging.classList.toggle("has-staged", staged > 0);
     staging.title = staged + " staged · Open embedding queue";
     staging.setAttribute("aria-label", "Staging · " + staged + " Albums staged");
-    staging.setAttribute("aria-pressed", String(queueOpen));
-    $("displayLibrary").setAttribute("aria-pressed", String(!queueOpen && (side || front)));
-    $("displayLibrary").hidden = queueOpen || full;
-    $("displayBack").hidden = !queueOpen && !home && !drawer && (listOnly || full && !history.length ||
+    $("displayLibrary").setAttribute("aria-pressed", String(side || front));
+    $("displayLibrary").hidden = full;
+    $("displayBack").hidden = !home && !drawer && (listOnly || full && !history.length ||
       task === "artist" && !phone() && side && !history.length);
     $("displayBack").disabled = false;
     const scan = state.jobs.find(job => job.id === state.reviewJobId);
@@ -1154,8 +1165,9 @@ const displayProfiles = (() => {
     const settingsHost = side || full || drawer ? $("libraryActions") : $("navRight");
     if ($("settingsButton").parentNode !== settingsHost) settingsHost.prepend($("settingsButton"));
     $("taskReport").hidden = !report;
-    albumReview(albumPanel && !between && !side && !queueOpen);
+    albumReview(albumPanel && !between && !side);
     $("taskEditor").hidden = between || task === "artist" || !!(report && !track);
+    $("reportAdvancing").hidden = !(advancing && !track);
     const parent = report ? $("taskReport") : $("taskBody");
     if ($("taskEditor").parentElement !== parent) parent.append($("taskEditor"));
     syncStop();
@@ -1188,6 +1200,7 @@ const displayProfiles = (() => {
     place(compactInfo ? $("artInfo") : $("review"), "artMetadata", "reviewExtra");
     if (task !== "artist") artEditor.sync(task);
     identity(track);
+    if (advancing && !track) $("reportSummary").hidden = true;
     if (full || side || drawer || home || task === "artist") browsing();
     else if (task === "album" && changed) browsing();
     const music = decision?.kind === "musicbrainz-results";
@@ -1224,7 +1237,6 @@ const displayProfiles = (() => {
   function updateWorkspace({mode}, old) {
     if (!mounted) {
       libraryOpen = !old && mode === "single";
-      queueOpen = state.workspace === "embed";
       if (old) history.length = 0;
       mount();
     }
@@ -1255,15 +1267,17 @@ const displayProfiles = (() => {
   }).observe($("workspaceDialog"), {attributes: true, attributeFilter: ["open"]});
   window.addEventListener("popstate", () => {
     if (!mounted) return;
-    if ($("artistLetters").open) $("artistLetters").close();
+    if ($("advancedDialog").open) $("advancedDialog").close();
+    else if ($("artistLetters").open) $("artistLetters").close();
     else if ($("filterSheet").open) sheet("");
     else if ($("workspaceDialog").open) $("closeDialog").click();
+    else if ($("embedView").open) $("embedView").close();
     else back();
-    if (history.length || queueOpen || activeArtworkDecision() || $("workspaceDialog").open)
+    if (history.length || $("embedView").open || activeArtworkDecision() || $("workspaceDialog").open)
       window.history.pushState({splined: true}, "");
   });
   $("displayBack").addEventListener("click", () => {
-    if (!queueOpen && !home && !libraryOpen && state.artist && (state.jobs.some(ownsBatch) ||
+    if (!home && !libraryOpen && state.artist && (state.jobs.some(ownsBatch) ||
         state.launchActive || state.artistArtSearch || task !== "artist" && $("backLabel").textContent === "Library"))
       return runAction(libraryDestination);
     back();
@@ -1275,16 +1289,14 @@ const displayProfiles = (() => {
       $("artistInfoToggle").click();
     }
   });
-  $("displayQueue").addEventListener("click", () => {
-    queueOpen = !queueOpen;
-    if (queueOpen) { guardBack(); renderQueue(); }
-    sync();
-  });
+  $("displayQueue").addEventListener("click", openStaging);
+  $("embedTab").addEventListener("click", openStaging);
+  $("closeStaging").onclick = () => $("embedView").close();
+  $("resumeArtistReview").addEventListener("click", () => $("embedView").close());
   $("displayLibrary").addEventListener("click", () => {
     if (hasSide() && (task === "report" || hasAlbumPanel())) reportSidebar = !reportSidebar;
-    else if (hasSide()) sidebar = queueOpen || !sidebar;
-    else libraryOpen = queueOpen || !libraryOpen;
-    queueOpen = false;
+    else if (hasSide()) sidebar = !sidebar;
+    else libraryOpen = !libraryOpen;
     sync();
   });
   shell.addEventListener("click", event => {
@@ -1299,9 +1311,6 @@ const displayProfiles = (() => {
       requestAnimationFrame(() => {
         if (mounted && current.mode === "single" && current.width < 700) $("taskChoices").scrollTop = 0;
       });
-    } else if (event.target.closest("#resumeArtistReview")) {
-      queueOpen = false;
-      sync();
     }
   }, true);
 
@@ -1327,7 +1336,7 @@ const displayProfiles = (() => {
   document.addEventListener("focusout", () => setTimeout(schedule, 300));
   update();
   function written(taskName, request) {
-    if (!mounted || task !== taskName || request !== state.selectionRequest || queueOpen ||
+    if (!mounted || task !== taskName || request !== state.selectionRequest ||
         libraryOpen || home || activeArtworkDecision() || state.launchActive) return;
     if (!state.artist) return;
     const key = editKey();

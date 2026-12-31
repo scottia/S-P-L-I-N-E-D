@@ -20,7 +20,7 @@ TERMINAL_STATES = {"done", "failed", "cancelled"}
 
 def album_search_retry_notice(event, payload):
     if event == "activity" and payload.get("category") == "authority" and payload.get("source") == "musicbrainz":
-        if payload.get("state") == "retry":
+        if payload.get("state") in ("retry", "recovered"):
             return payload["message"]
         if payload.get("state") in ("searching", "renewed"):
             return "Searching MusicBrainz…"
@@ -124,6 +124,9 @@ class JobAdapter:
             if notice is not None:
                 subject = self.context.get("track_title") or self.context.get("album")
                 progress["message"] = " · ".join(filter(None, [notice or "Searching artwork sources", subject]))
+            elif (self.kind == "comp" and event == "activity" and payload.get("category") == "provider"
+                  and payload.get("source") == "candidates" and payload.get("message")):
+                progress["message"] = payload["message"]
         self.progress(progress)
 
     def progress(self, value):

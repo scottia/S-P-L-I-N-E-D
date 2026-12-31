@@ -5187,10 +5187,11 @@ class Catalog:
                 continue
         return digests
 
-    def comp_album_front(self, folder: Path, artwork: bytes, digest: str, *, entries=None) -> bool:
+    @classmethod
+    def comp_album_front(cls, folder: Path, artwork: bytes, digest: str, *, entries=None) -> bool:
         """A compilation front is a placeholder, never a Save COMP resize source."""
         if entries is None:
-            entries = list(self._comp_cover_entries(folder))
+            entries = list(cls._comp_cover_entries(folder))
         if not entries or not artwork:
             return False
         if any(_cached_comp_cover_digest(path, stamp) == digest for path, stamp in entries):
