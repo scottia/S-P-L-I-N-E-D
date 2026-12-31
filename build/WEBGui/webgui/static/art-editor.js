@@ -66,6 +66,12 @@ const artEditor = (() => {
       sync("art");
     }
   }
+  function defaultPackaging() {
+    // A phone starts on Portrait. Keep the default for the Package tab
+    // without changing the part the owner is currently editing.
+    book().themed = true;
+    if (state.radioArtist && state.radioBanner) state.themedPackaging = true;
+  }
   function open(resumed) {
     const session = book();
     if (!resumed) {
@@ -788,7 +794,7 @@ const artEditor = (() => {
       if ($("fileSizes") && event.target.matches(".selected-image")) sizes();
     }, true);
   }
-  return {sync, open, bind, canSaveAlbum, saveLabel, prepare, beforeCandidate, afterCandidate, active,
+  return {sync, open, defaultPackaging, bind, canSaveAlbum, saveLabel, prepare, beforeCandidate, afterCandidate, active,
     refreshFit, rasterPng, outputFit, fitCover, gestureTarget, placement, squareEdited,
     target: () => component, currentFiles};
 })();

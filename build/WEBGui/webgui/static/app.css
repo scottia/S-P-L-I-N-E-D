@@ -443,6 +443,7 @@ html[data-theme=light] dialog.local-match-dialog[open]{
 .local-match-copy{display:block;min-width:0}
 .local-match-copy strong,.local-match-copy small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:1.4}
 .local-match-copy small.verified{color:var(--green)}
+.local-match-dialog .local-match-review{margin-top:6px;color:var(--cyan);border-color:color-mix(in srgb,var(--cyan) 44%,transparent)}
 .local-match-copy select{width:100%;max-width:430px;display:block;margin-top:5px;font-size:.93em;cursor:pointer;text-overflow:ellipsis;min-height:34px}
 .local-match-badge{display:block;font-size:.88em;font-weight:600;margin-top:5px;font-variant-numeric:tabular-nums}
 .local-match-dialog .local-match-art{position:relative;width:66px;min-height:0;padding:0;border:0;aspect-ratio:1;display:grid;place-items:center;background:var(--window);border-radius:8px;overflow:hidden;color:var(--muted)}
@@ -586,6 +587,9 @@ html[data-theme=light] dialog.local-match-dialog[open]{
 .musicbrainz-results-controls>strong{color:var(--text);font-size:11px}.musicbrainz-filters{display:flex;gap:5px}.musicbrainz-filter{display:flex;align-items:center;gap:4px;color:var(--muted);font-size:10px}
 .musicbrainz-result-section{margin-top:6px}.musicbrainz-result-section>h3{padding:4px 5px;border:1px solid var(--line);border-radius:3px;background:var(--selected);color:var(--cyan);font-size:10px}
 .musicbrainz-result-section.existing>h3{color:var(--green)}
+.comp-song-albums{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0}
+.comp-song-albums select{min-width:0;flex:1 1 180px;min-height:36px;font:inherit}
+.comp-song-albums button{min-height:36px;padding:4px 12px}
 .musicbrainz-family{margin-top:5px}.musicbrainz-family h4{padding:4px 5px;color:var(--green);font-size:11px}
 .musicbrainz-release-row{display:flex;width:100%;align-items:center;gap:7px;margin:3px 0;padding:6px 8px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--text);text-align:left}
 .musicbrainz-release-row:hover,.musicbrainz-release-row.selected{border-color:var(--cyan);background:var(--selected)}.musicbrainz-release-row.current{border-color:var(--green)}

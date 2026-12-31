@@ -8,10 +8,11 @@ import splined as core
 import splined_scan as scan
 
 from .catalog import inside
+from .navidrome_library import comp_directory
 
 
-def sources(service, keys, cache):
-    directory = service.catalog.navidrome_directory
+def sources(service, keys, cache, *, include_reviews=False, directory=None):
+    directory = directory or comp_directory(service.catalog, keys)
     if not directory:
         return {}
     with closing(service.catalog.connect()) as db:
@@ -23,7 +24,12 @@ def sources(service, keys, cache):
     stem = str(service.runtime.cfg.get("output", {}).get("file_name") or "cover")
     for row, matches in rows:
         album = row["album_key"]
-        source = None if row["compilation"] else folders.get(album)
+        # Only describe() includes title suggestions. Apply Results can never
+        # resolve their references, even for an album with other exact matches.
+        review = bool(row.get("related"))
+        if review and not include_reviews:
+            continue
+        source = None if row["compilation"] or review else folders.get(album)
         if source is None:
             try:
                 local = directory.local_covers(None, service.runtime.music, "", "", matches=[row])
@@ -34,6 +40,10 @@ def sources(service, keys, cache):
             if not eligible:
                 continue
             source = eligible[0]
+            if review:
+                ref = "review-" + row["source_track"]
+                offers[ref] = dict(source, ref=ref, album_ref="", match_keys=matches, originals={})
+                continue
             if not source.get("cover_sha256"):
                 continue
             identity = [album, row["source_track"] if source.get("embedded_track") else "",
@@ -44,12 +54,14 @@ def sources(service, keys, cache):
             if not source.get("embedded_track"):
                 folders[album] = source
         source["match_keys"].update(matches)
-        if not row["compilation"] and core.valid_mbid(row["release_id"] or ""):
+        if (not row["compilation"] and core.valid_mbid(row["release_id"] or "")
+                and service.catalog.navidrome_directory.contains_track(
+                    album, row["source_track"], str(service.runtime.music / row["path"]))):
             source["originals"][row["source_track"]] = (row, matches)
     return offers
 
 
-def describe(service, artist_id, targets, cache):
+def describe(service, artist_id, targets, cache, *, count_only=False):
     selected = service._comp_artwork_selection(artist_id, targets)
     keys = set()
     directory = service.catalog.navidrome_directory
@@ -62,9 +74,17 @@ def describe(service, artist_id, targets, cache):
                 raise ValueError("This COMP report changed. Reload it before matching.")
             keys.add(key)
     result = []
-    for ref, source in sources(service, keys, cache).items():
+    if not keys:
+        return []
+    directory = comp_directory(service.catalog, keys)
+    for ref, source in sources(service, keys, cache, include_reviews=True, directory=directory).items():
+        if count_only:
+            result.append(dict(keys=sorted(source["match_keys"])))
+            continue
         album = source["source_album_key"]
-        verified = source.get("source_track_key")
+        # Only saved tracks have a recorded-thumbnail endpoint. Pending
+        # matches use the actual checked image for both the still and zoom.
+        verified = None if source.get("corroborated") else source.get("source_track_key")
         if verified:
             image = service.catalog.fallback_thumbnail_url(album, verified)
         elif source.get("embedded_track"):
@@ -80,7 +100,8 @@ def describe(service, artist_id, targets, cache):
         result.append(dict(ref=ref, album_ref=source["album_ref"], title=source["album_name"], artist=source["album_artist"],
                            album_artist=album_artist,
                            preview_track=dict(album_id=album, key=verified) if verified else None,
-                           year=source.get("year"), verified_comp=bool(verified), image=image,
+                           year=source.get("year"), verified_comp=bool(verified),
+                           corroborated=bool(source.get("corroborated")), related=source.get("related", ""), image=image,
                            width=source["cover_width"], height=source["cover_height"],
                            side=service.catalog.comp_thumbnail_side,
                            keys=sorted(source["match_keys"]), originals=[
@@ -125,7 +146,8 @@ def apply(service, payload, adapter, cache):
     choices = payload["local_matches"]
     if not isinstance(choices, list) or not choices:
         raise ValueError("Choose at least one local match")
-    available = sources(service, keys, cache)
+    directory = comp_directory(service.catalog, keys)
+    available = sources(service, keys, cache, directory=directory)
     selected, verified = set(), set()
     plans = []
     for choice in choices:
@@ -152,7 +174,8 @@ def apply(service, payload, adapter, cache):
     for source, choice, original in plans:
         service._embed_comp_matches(payload.get("artist_id", ""), choice["track_keys"][0],
                                     source, choice, adapter, applied, results,
-                                    report_album_id=payload["album_id"], original=original, batch_scope=scope)
+                                    report_album_id=payload["album_id"], original=original, batch_scope=scope,
+                                    match_directory=directory)
         if original:
             originals += len(original[1])
     return dict(installed=len(results), originals=originals, verified=sum(r["completed"] for r in results))

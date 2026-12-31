@@ -1069,7 +1069,8 @@ def local_artwork_choices(rows, cache, cover_stem):
                 "comp_match": row.get("comp_match", ""),
                 "related": row.get("related", ""),
                 "year": row.get("year", ""),
-                "verified_comp": verified_comp,
+                "verified_comp": verified_comp and not row.get("corroborated"),
+                "corroborated": bool(row.get("corroborated")),
                 "match_keys": row.get("match_keys", []),
                 "album_ref": hashlib.sha256(identity.encode("utf-8")).hexdigest()
                              if (artist_album or verified_comp) and not row.get("related") else "",
@@ -1228,6 +1229,25 @@ def _uploaded_comp_choice(payload: Any):
     }
 
 
+def _failover_album(local_rows, results, parent, comp_title=""):
+    """Use a real album relationship even if its folder has no usable cover."""
+    for row in local_rows:
+        if (row.get("kind") == "artist-album-cover" and row.get("comp_match") == "navidrome"
+                and not row.get("related") and row.get("album_name") and row.get("album_artist")
+                and Path(row["track_path"]).parent != parent):
+            release = core.compilation_release_from_local(row)
+            release.mbid = core.valid_mbid(release.mbid) or ""
+            release.release_group_id = core.valid_mbid(release.release_group_id)
+            return release
+    # Partial MB results can still contain an eligible edition. Keep their
+    # existing order. A title suggestion alone cannot pick a remote edition.
+    for item in results:
+        if (item.match_basis == "exact-recording" and item.release_title and item.release_artist
+                and core.valid_mbid(item.release_mbid) and not core.same_text(item.release_title, parent.name)
+                and not core.same_text(item.release_title, comp_title or "")):
+            return core.compilation_release_from_candidate(item)
+
+
 def _manual_choose_release(
     items: list[Any],
     *,
@@ -1244,6 +1264,10 @@ def _manual_choose_release(
     verified_recording_id: str = "",
     discovery_artist_ids: str = "",
     musicbrainz_retry: dict | None = None,
+    candidate_results: dict | None = None,
+    more_songs: Any | None = None,
+    retry_sources: Any | None = None,
+    search_album: Any | None = None,
 ) -> tuple[str, Any | None, dict[str, Any]]:
     options = _manual_discovery_options(
         items,
@@ -1265,7 +1289,8 @@ def _manual_choose_release(
         )
     while True:
         raw_answer = core.read_input(
-            "Review existing library artwork" if local_first else "    MusicBrainz release #: ",
+            ("Review song artwork" if candidate_results else "Review existing library artwork")
+            if local_first else "    MusicBrainz release #: ",
             kind="musicbrainz-results",
             advanced_search=advanced_search,
             options=options,
@@ -1303,8 +1328,56 @@ def _manual_choose_release(
             can_back=bool(can_back),
             local_first=local_first,
             musicbrainz_retry=musicbrainz_retry,
+            candidate_results=candidate_results,
+            can_retry_sources=bool(retry_sources and not local_first),
         ).strip()
         answer = raw_answer.lower()
+        selection = re.fullmatch(r"__comp_album_([0-9]{1,3})__", answer)
+        if answer == "__retry_sources__" and retry_sources and not local_first:
+            # A separate, explicit search. Keep the MB prompt and its Retry
+            # authority intact even when the album is still unidentified.
+            refreshed = retry_sources()
+            if refreshed and (refreshed.get("candidates") or refreshed.get("albums") or not candidate_results):
+                candidate_results = refreshed
+            if not (refreshed and (refreshed.get("candidates") or refreshed.get("albums"))):
+                if not candidate_results:
+                    candidate_results = dict(candidates=[], albums=[])
+                candidate_results["warnings"] = ["No new covers or matching albums found. Try MusicBrainz Advanced."]
+            continue
+        if selection and search_album and candidate_results:
+            albums = candidate_results.get("albums", [])
+            number = int(selection.group(1))
+            if not 1 <= number <= len(albums):
+                raise ValueError("Choose an album returned for this song.")
+            album = albums[number - 1]
+            extend = (candidate_results.get("more_album_sources") and not musicbrainz_retry
+                      and candidate_results.get("selected_album") == album["album_key"])
+            if extend:
+                found = search_album(album, True, extend=True)
+                candidate_results["candidates"].extend(found["candidates"])
+                candidate_results["warnings"].extend(found["warnings"])
+                candidate_results["more_album_sources"] = False
+                if not found["candidates"] and not found["warnings"]:
+                    candidate_results["warnings"].append("No additional album artwork found.")
+            else:
+                found = search_album(album, not musicbrainz_retry)
+                candidate_results.update(found, selected_album=album["album_key"],
+                                         more_album_sources=bool(found.get("more_album_sources")))
+            continue
+        if answer == "__comp_nl__" and more_songs and candidate_results and candidate_results.get("offer_nl"):
+            extra = more_songs()
+            candidate_results["offer_nl"] = False
+            if extra:
+                from webgui.comp_songs import album_choices
+                albums = album_choices(candidate_results["albums"] + extra["albums"])
+                candidate_results["albums"] = albums
+                if not candidate_results.get("selected_album"):
+                    covers = {item["album_key"]: item for item in extra["candidates"]}
+                    covers.update({item["album_key"]: item for item in candidate_results["candidates"]
+                                   if item.get("album_key")})
+                    candidate_results["candidates"] = [covers[a["album_key"]] for a in albums if a["album_key"] in covers]
+                candidate_results["warnings"].extend(extra["warnings"])
+            continue
         if answer in {"__cancel__", "__manual_album_exit__"}:
             return "exit-album", None, {}
         if answer == "__manual_candidates__":
@@ -1321,6 +1394,23 @@ def _manual_choose_release(
             payload = None
         if uploaded := _uploaded_comp_choice(payload):
             return "uploaded", uploaded[0], uploaded[1]
+        if isinstance(payload, dict) and payload.get("action") == "webgui-embed-candidate":
+            choices = (candidate_results or {}).get("candidates", [])
+            number = payload.get("number")
+            if type(number) is not int or not 1 <= number <= len(choices):
+                raise ValueError("Candidate changed. Review the track again.")
+            item = choices[number - 1]
+            if not item.get("image") or item["image"] != payload.get("source_image"):
+                raise ValueError("Candidate image changed. Review the track again.")
+            # Same prepared-image, readback and original-credit checks as a
+            # manual picture. A provider result supplies no release authority.
+            choice = _uploaded_comp_choice(dict(payload, action="webgui-embed-upload"))
+            if not choice:
+                raise ValueError("Choose a valid candidate image")
+            candidate, changes = choice
+            candidate.ref.source = item["provider"]
+            candidate.ref.id = "candidate"
+            return "candidate", candidate, changes
         if isinstance(payload, dict) and payload.get("action") == "manual-advanced-search":
             return "advanced-search", None, payload
         if (
@@ -1600,6 +1690,10 @@ def run_manual_compilation_album(
     refresh_verified_track: Any | None = None,
     embed_matching_tracks: Any | None = None,
     local_artwork_lookup: Any | None = None,
+    local_artist_lookup: Any | None = None,
+    candidate_failover: Any | None = None,
+    song_candidates: Any | None = None,
+    search_song_album: Any | None = None,
     verify_comp_identity: Any | None = None,
     musicbrainz_results_first: bool = False,
     selected_artist_name: str = "",
@@ -1716,6 +1810,11 @@ def run_manual_compilation_album(
             "release_id": "",
             "recording_id": recording_ids[0] if recording_ids else "",
         }
+        # Keep a directory credit separate from the owner-selected Artist.
+        # It may focus the title query after a 503, never validate a write.
+        local_artist = ""
+        if not selected_artist_id and not selected_artist_name and local_artist_lookup:
+            local_artist = local_artist_lookup(track)
         indexed_artist_ids = set(artist_ids)
         if selected_artist_authority:
             indexed_artist_ids.add(selected_artist_authority)
@@ -1760,6 +1859,9 @@ def run_manual_compilation_album(
         authority_completion_validated = False
         retry_musicbrainz = False
         retry_identity = None
+        candidate_results = None
+        song_checked = failover_checked = False
+        lastfm_checked = False
         leave_track_unchanged = False
 
         while True:
@@ -1799,6 +1901,7 @@ def run_manual_compilation_album(
                     album_tracks=state.setdefault("comp_local_album_tracks", {}),
                 )
                 library_candidates = sum(bool(row.get("source_album_key")) for row in discovery_existing_rows)
+                album_rows = discovery_existing_rows
                 discovery_existing_rows = _manual_emit_existing_artwork(
                     discovery_existing_rows,
                     cache,
@@ -1809,14 +1912,53 @@ def run_manual_compilation_album(
                     row.get("kind", "").startswith("artist-album-cover") and not row.get("related")
                     for row in discovery_existing_rows
                 )
-                # Keep suggestions on screen while looking up a different version or credit.
-                related_only = not local_match_found and any(row.get("related") for row in discovery_existing_rows)
+                # Offer same-credit title variants before remote discovery, but
+                # never count one as recording evidence. Other versions and
+                # extra credits still need the normal MusicBrainz lookup.
+                local_review = local_match_found or any(
+                    row.get("related") == "title variant" for row in discovery_existing_rows
+                )
+                related_only = not local_review and any(row.get("related") for row in discovery_existing_rows)
                 local_first = (
-                    (musicbrainz_results_first or local_match_found) and not remote_search_requested
-                    and not related_only and (target_track_paths is None or local_match_found)
+                    (musicbrainz_results_first or local_review) and not remote_search_requested
+                    and not related_only and (target_track_paths is None or local_review)
                     and not discovery_results and bool(discovery_existing_rows)
                     and comp_report_policy()["existing_artwork"]["show_before_remote_search"]
                 )
+                if (not song_checked and not remote_search_requested
+                        and not local_review and not local_first and not discovery_results
+                        and advanced_search is None and not authority_edit_pending):
+                    song_checked = True
+                    # A live song link can supply a real edition even if there
+                    # is no usable local image. Offer its configured sources
+                    # before entering the Artist/Recording retry loop.
+                    linked = _failover_album(album_rows, [], album.path)
+                    if linked and candidate_failover:
+                        candidate_results = candidate_failover(linked, None)
+                        local_first = bool(candidate_results.get("candidates"))
+                        # This is the same edition the 503 branch would request.
+                        # Do not repeat it automatically after an empty result.
+                        failover_checked = True
+                    enabled = [s for s in sources if s == "lastfm"] if linked else sources
+                    if not local_first and song_candidates and {"itunes", "lastfm"}.intersection(enabled):
+                        suggestions = song_candidates(track, enabled, "US")
+                        lastfm_checked = not suggestions or not suggestions["albums"] or bool(suggestions.get("lastfm"))
+                        if suggestions:
+                            candidate_results = suggestions
+                            local_first = bool(suggestions["albums"])
+                # A local or iTunes hit paused the initial pass. On Search
+                # MusicBrainz, finish assistance once, including on a re-edit.
+                if (not local_first and not lastfm_checked and "lastfm" in sources and song_candidates
+                        and not authority_edit_pending and advanced_search is None and not discovery_results):
+                    lastfm_checked = True
+                    extra = song_candidates(track, ["lastfm"], "US")
+                    if extra and extra.get("lastfm"):
+                        if candidate_results:
+                            from webgui.comp_songs import album_choices
+                            candidate_results["albums"] = album_choices(candidate_results.get("albums", []) + extra["albums"])
+                            candidate_results["lastfm"] = extra["lastfm"]
+                        else:
+                            candidate_results = extra
                 if not local_first and advanced_search is None and not discovery_results and cache_key in discovery_cache:
                     discovery_results = list(discovery_cache[cache_key])
                     discovery_identity = identity_cache.get(cache_key)
@@ -1851,6 +1993,11 @@ def run_manual_compilation_album(
                                 artist_id=discovery_artist_ids,
                                 recording_id=authority["recording_id"],
                             )
+                            focus = selected_artist_authority
+                            if (local_artist and not authority_edit_pending
+                                    and recording_ids == [authority["recording_id"]]
+                                    and artist_ids == [authority["artist_id"]]):
+                                focus = local_artist
                             discovery_identity = (
                                 core.compilation_resolve_interactive_identity(
                                     http,
@@ -1858,6 +2005,7 @@ def run_manual_compilation_album(
                                     cfg,
                                     discovery_track,
                                     options,
+                                    selected_artist_mbid=focus if artist_ids == [focus] else "",
                                     resume=resume,
                                 )
                             )
@@ -1904,6 +2052,31 @@ def run_manual_compilation_album(
                             cache,
                             str(cfg.get("output", {}).get("file_name") or "cover"),
                         )
+                if (candidate_failover and lookup.candidate_failover and not local_first
+                        and advanced_search is None and not authority_edit_pending and not failover_checked):
+                    failover_checked = True
+                    candidate_album = _failover_album(album_rows, discovery_results, album.path, track.album)
+                    hint = (candidate_results or {}).get("lastfm")
+                    # A 503 must not rerun the same name-only provider search.
+                    # An exact release with new ID evidence still qualifies.
+                    if not candidate_album and hint and candidate_results.get("selected_album") != hint["album_key"]:
+                        candidate_album = core.Release("", hint["title"], hint["artist"], None, None)
+                    if candidate_album:
+                        additional = candidate_failover(candidate_album, lookup, song_album=bool(
+                            (candidate_results or {}).get("lastfm") and not candidate_album.mbid))
+                        if candidate_results:
+                            # Preserve the original labels when combining two searches.
+                            for candidate in candidate_results["candidates"]:
+                                candidate.setdefault("artist", candidate_results.get("artist"))
+                                candidate.setdefault("title", candidate_results.get("album"))
+                            additional["candidates"] = candidate_results["candidates"] + additional["candidates"]
+                            for field in ("offer_nl", "lastfm", "albums"):
+                                additional[field] = candidate_results.get(field)
+                        candidate_results = additional
+                    elif hint:
+                        core.debug_log("candidate.failover skipped=album-already-searched")
+                    else:
+                        core.debug_log("candidate.failover skipped=no-linked-album")
                 diagnostics = [search_error, *(getattr(discovery_identity, "warnings", ()) or ())]
                 http_codes = sorted(set(re.findall(r"\bHTTP\s+(\d{3})\b", " ".join(map(str, diagnostics)))))
                 core.debug_log(
@@ -1963,6 +2136,16 @@ def run_manual_compilation_album(
                         track.artist_mbid = authority["artist_id"]
                         authority_edit_pending = False
                         authority_completion_validated = True
+                    def retry_sources():
+                        linked = _failover_album(album_rows, discovery_results, album.path, track.album)
+                        if linked and candidate_failover:
+                            return candidate_failover(linked, lookup)
+                        if not song_candidates:
+                            return None
+                        # Recheck the live song context. Without an album, ask
+                        # song providers first, then let the owner pick an edition.
+                        return song_candidates(track, sources, "US", retry=True)
+
                     decision, discovered_item, changes = _manual_choose_release(
                         discovery_results,
                         current_release_id=authority["release_id"],
@@ -1994,6 +2177,11 @@ def run_manual_compilation_album(
                         verified_recording_id=authority["recording_id"] if authority_completion_validated else "",
                         discovery_artist_ids=artist_discovery_ids,
                         musicbrainz_retry=lookup.retry_info(),
+                        candidate_results=candidate_results,
+                        more_songs=(lambda: song_candidates(track, sources, "NL")) if song_candidates else None,
+                        retry_sources=retry_sources if song_candidates or candidate_failover else None,
+                        search_album=(lambda item, allow_mb, **kw: search_song_album(item, sources, allow_mb, **kw))
+                        if search_song_album else None,
                     )
                     if decision == "retry-musicbrainz":
                         # Only the next Retry on this track can continue the
@@ -2010,6 +2198,7 @@ def run_manual_compilation_album(
                         remote_search_requested = True
                         continue
                     if decision == "advanced-search":
+                        candidate_results = None
                         if getattr(discovery_identity, "artist_status", "") == "valid":
                             advanced_artist_id = discovery_identity.focused_artist_mbid or ""
                             advanced_artist_name = discovery_identity.friendly_artist or ""
@@ -2029,7 +2218,9 @@ def run_manual_compilation_album(
                         resolved_tracks += 1
                         leave_track_unchanged = True
                         break
-                    if decision == "uploaded":
+                    if decision in ("uploaded", "candidate"):
+                        if decision == "candidate":
+                            release = None
                         selected = discovered_item
                         selected_artwork_request = changes["webgui_artwork"]
                         break
@@ -2070,6 +2261,7 @@ def run_manual_compilation_album(
                         leave_track_unchanged = True
                         break
                     if decision == "requery":
+                        candidate_results = None
                         advanced_search = None
                         remote_search_requested = True
                         new_values = {
@@ -2167,6 +2359,21 @@ def run_manual_compilation_album(
                         authority_completion_validated
                         and discovered_item.recording_mbid != authority["recording_id"]
                     )
+                    # An Official search hit can identify an edition after a
+                    # Recording 503. Only independent evidence for the complete,
+                    # unchanged destination credit can confirm the write.
+                    if (mode == "write" and direct_release_embed and not artwork_only and not authority_edit_pending
+                            and not authority_completion_validated and not selected_artist_authority
+                            and verify_comp_identity and persist_track_authority
+                            and discovery_identity and discovery_identity.recording_busy
+                            and discovery_identity.artist_status == "valid"
+                            and recording_ids == [discovered_item.recording_mbid]
+                            and authority["recording_id"] == discovered_item.recording_mbid
+                            and artist_ids == candidate_artist_ids == [focused_artist_id]
+                            and authority["artist_id"] == focused_artist_id
+                            and verify_comp_identity(track, local_only=True)):
+                        persist_track_authority(track, authority["recording_id"], focused_artist_id)
+                        authority_completion_validated = True
                     authority["release_id"] = discovered_item.release_mbid
                     if not artwork_only:
                         authority.update(
@@ -2354,57 +2561,8 @@ def run_manual_compilation_album(
                 # supplied its Cover Art Archive image. Do not run the normal
                 # provider candidate search (or wait for a second picker) just
                 # to obtain metadata for the same write.
-                #
-                # When discovery recovered a stale/missing Recording or Artist
-                # ID, however, the selected result is still pending authority.
-                # Revalidate that exact Recording/Artist/Release tuple before
-                # completing the write. The callback validates only this
-                # operation's authority; it never saves audio tags.
-                if (
-                    authority_edit_pending
-                    and not authority_completion_validated
-                    and persist_track_authority is not None
-                ):
-                    options = _manual_musicbrainz_options(
-                        config_file, cfg, state
-                    )
-                    validation = (
-                        core.compilation_resolve_release_id(
-                            http,
-                            config_file,
-                            cfg,
-                            authority_track,
-                            authority["release_id"],
-                            options,
-                        )
-                        if options is not None
-                        else None
-                    )
-                    if validation is not None and validation.candidates:
-                        persist_track_authority(
-                            track,
-                            authority["recording_id"],
-                            authority["artist_id"],
-                        )
-                        track.recording_mbid = authority["recording_id"]
-                        track.artist_mbid = authority["artist_id"]
-                        authority_edit_pending = False
-                        authority_completion_validated = True
-                        core.emit_ui(
-                            "authority_saved",
-                            recording_mbid=authority["recording_id"],
-                            artist_mbids=authority["artist_id"],
-                            message=(
-                                "Validated the selected MusicBrainz release "
-                                "for this Recording and Artist; audio tags "
-                                "were not changed."
-                            ),
-                        )
-                    elif validation is not None and validation.error:
-                        core.emit_ui(
-                            "diagnostics",
-                            items=[("musicbrainz", validation.error)],
-                        )
+                # An unverified edition can supply the selected image only.
+                # Never query it again to authorize an explicit artwork write.
                 artwork_url = str(
                     (selected_artwork_request or {}).get("image") or ""
                 )
@@ -2634,15 +2792,14 @@ def run_manual_compilation_album(
                     selected, cfg
                 )
             if mode == "write":
-                # A local cover, upload or release link supplies artwork, not
-                # recording credits. Verify the destination's original tags once
-                # before writing. Never validate an unconfirmed ID edit.
+                # The WebGUI selection authorizes artwork only. Reuse existing
+                # identity evidence locally, never a pending correction.
                 if (verify_comp_identity and not authority_completion_validated
                         and not authority_edit_pending and len(recording_ids) == 1
                         and authority["recording_id"] == recording_ids[0]
                         and authority["artist_id"] in artist_ids):
                     before = track.path.stat()
-                    authority_completion_validated = verify_comp_identity(track)
+                    authority_completion_validated = verify_comp_identity(track, local_only=True)
                     after = track.path.stat()
                     if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
                         raise ValueError("Track changed during verification. Reopen the report and check it again")
@@ -2673,6 +2830,8 @@ def run_manual_compilation_album(
                     artwork=artwork,
                     outcome="embedded-replaced",
                     authority_validated=authority_completion_validated,
+                    operator_accepted=bool(selected_artwork_request and prepare_selected_artwork
+                                           and verify_embedded_artwork),
                     album_path=str(album.path),
                     total_tracks=len(tracks),
                     completed_tracks=len(next_completed),
