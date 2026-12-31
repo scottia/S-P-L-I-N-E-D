@@ -995,7 +995,11 @@ class Postgres(unittest.TestCase):
         edition.json.return_value = {"id": release, "title": "Cover source"}
         destination = Mock(status_code=200, url=url)
         destination.json.return_value = {"id": canonical, "artist-credit": [{"artist": {"id": ARTIST}}]}
-        http.get.side_effect = [edition, Mock(status_code=301, headers={"Location": url}), destination]
+        # The selected song misses locally. Keep that one search separate
+        # from the manual release lookup and recording redirect below.
+        service.runtime.cfg["sources"]["cover_sources"] = ["itunes", "musicbrainz"]
+        song = Mock(status_code=200, headers={}, json=lambda: {"results": []})
+        http.get.side_effect = [song, edition, Mock(status_code=301, headers={"Location": url}), destination]
         choices = [json.dumps(dict(action="manual-advanced-search", link=f"https://musicbrainz.org/release/{release}")),
                    json.dumps(dict(action="webgui-embed-release", number=1,
                                    artwork={"image": service.catalog.image(image.getvalue())}))]
@@ -1009,7 +1013,11 @@ class Postgres(unittest.TestCase):
              patch.object(providers, "musicbrainz", providers.MusicBrainzRequests()):
             result = service.run_comp(dict(artist_id="A", album_id=group["id"], track_keys=[key]), Mock())
         self.assertEqual((result["installed"], result["unresolved"]), (1, 0))
-        self.assertEqual(http.get.call_count, 3)
+        song_call, *mb_calls = http.get.call_args_list
+        self.assertEqual(song_call.args[0], "https://itunes.apple.com/search")
+        self.assertEqual(song_call.kwargs["params"]["entity"], "song")
+        self.assertEqual([call.args[0] for call in mb_calls], [
+            f"{core.MB_BASE}/release/{release}", f"{core.MB_BASE}/recording/{RECORDING}", url])
         self.assertEqual(core.read_track(path).recording_mbid, RECORDING)
         self.assertEqual(core.read_track(path).artist_mbid, ARTIST)
         self.assertEqual(service.catalog.comp_track_status(group["id"], key)["status"], "green")
