@@ -279,7 +279,43 @@ def check_artwork_presets(browser):
     page.close()
 
 
+def check_album_assist(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("() => typeof chooseMusicBrainz === 'function' && !!state.server")
+    page.evaluate("""async () => {
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write"};
+      state.editorMode="album";state.libraryMode="artists";
+      state.album={id:"a",name:"Still on My Mind",artist_name:"Dido",tracks:12,artist_id:"artist",candidates:[]};
+      state.artist={id:"artist",name:"Dido",albums:[state.album]};
+      window.albumsRequested=0;
+      postAlbumSearch=async () => {
+        albumsRequested++;
+        const sources=["Amazon","Last.fm","Navidrome","iTunes"];
+        return {releases:[{title:state.album.name,id:"edition",artist:"Dido",release_class:"Album"}],
+          candidates:sources.map((source,i)=>({source,kind:"cover",image:"/fresh?"+i,width:1500,height:1500}))};
+      };
+      renderWorkspace();displayProfiles.sync();
+      await chooseMusicBrainz();
+      displayProfiles.sync();
+    }""")
+    assert page.locator("#musicbrainzReview .musicbrainz-release-row").count() == 1
+    page.locator("#musicbrainzReview .album-assist").tap(timeout=3000)
+    assert page.evaluate("albumsRequested") == 1
+    filters = page.locator("#candidateResultControls .album-source-filters label")
+    assert filters.count() == 5
+    assert "Navidrom" in filters.nth(1).inner_text()
+    labels = page.locator("#candidateGrid .candidate-source-label")
+    assert labels.all_text_contents() == ["Amazon", "Last.fm", "Navidrome", "iTunes"]
+    assert labels.evaluate_all("items=>new Set(items.map(el=>getComputedStyle(el).color)).size") == 4
+    page.close()
+
+
 def exercise(browser):
+    check_album_assist(browser)
     check_edited_artwork(browser)
     check_artwork_presets(browser)
     check_comp_album_colors(browser)
@@ -480,6 +516,11 @@ def exercise(browser):
       renderMusicBrainzWorkspace();
     }""")
     picker = page.locator("#musicbrainzReview .comp-song-albums")
+    assert page.locator("#musicbrainzReview .song-search").all_text_contents() == [
+        "Find album artwork", "Search iTunes NL"]
+    assert page.locator("#musicbrainzReview .artwork-source[data-provider=itunes]").count() == 1
+    assert page.locator("#musicbrainzReview .musicbrainz-review-heading :is(button,a)").evaluate_all(
+        "items => new Set(items.map(el => getComputedStyle(el).font)).size") == 1
     assert picker.locator("optgroup").evaluate_all("rows=>rows.map(x=>x.label)") == [
         "Artist Releases", "Soundtracks", "Various Artists", "Live / Compilations"]
     picker.locator("select").evaluate("el=>{el.selectedIndex=3;el.onchange()}")
@@ -948,7 +989,10 @@ def exercise(browser):
     assert page.evaluate("savedPreview.height===1200 && !state.fallbackTrack")
     assert page.locator("#trackProgress").inner_text() == "561 of 994 verified"
     assert page.locator("#needsArt").inner_text().endswith("(433)")
-    assert save.is_hidden() and rematch.is_visible() and rematch.inner_text() == "Reapply Matching (432)"
+    assert save.is_hidden() and page.locator("#reportWheel").is_visible()
+    reapply = page.locator('#reportWheel [data-action="reportReapply"]')
+    assert reapply.get_attribute("aria-label") == "Reapply Matching (432)"
+    assert reapply.get_attribute("aria-disabled") == "false"
     assert page.evaluate("compRowLabel(state.fallbackTracks[561])") == "Skipped"
     page.evaluate("""() => {
       window.fetch=savedFetch;
@@ -1151,7 +1195,7 @@ def exercise(browser):
     }""")
     assert page.evaluate("""()=>releaseCalls===1 && processingBlocked()
       && $("processingPhase").textContent==="In process"
-      && $("processingDetail").textContent.includes("Searching MusicBrainz")
+      && $("processingDetail").textContent.includes("Searching artwork sources")
       && $("musicbrainzButton").getAttribute("aria-disabled")==="true" """)
     page.evaluate("""()=>releaseResult(Response.json([]))""")
     page.wait_for_function("()=>!processingBlocked()",timeout=3000)
@@ -1241,11 +1285,20 @@ def exercise(browser):
                                timeout=5000)
         page.wait_for_function("n=>$('reportLocal').textContent==='Local Matches ('+n+')'", arg=0 if artist else 1)
         assert page.evaluate("()=>!state.compTrack && !state.fallbackTrack && !state.launchActive && !autoWork.length")
-        assert local_button.is_visible() and page.locator("#reportLaunch").is_hidden()
+        wheel = page.locator("#reportWheel")
+        local = wheel.locator('[data-action="reportLocal"]')
+        launch = wheel.locator('[data-action="reportLaunch"]')
+        assert wheel.is_visible() and wheel.locator("g").count() == 8
+        assert local.get_attribute("aria-disabled") == "false"
+        assert launch.get_attribute("aria-disabled") == "true"
+        launch.locator("text").click(force=True)
+        launch.locator("text").click(force=True)
+        assert wheel.get_attribute("data-tone") == "invalid" and not page.evaluate("autoWork.length")
         assert page.locator("#needsArt").inner_text().endswith("(1)")
         page.locator("#needsArt").click()
-        assert page.locator("#reportLaunch").is_visible()
-        assert local_button.inner_text() == ("Local Matches (0)" if artist else "Local Matches (1)")
+        assert launch.get_attribute("aria-disabled") == "false"
+        assert wheel.get_attribute("data-tone") == "idle"
+        assert local.get_attribute("aria-label") == ("Local Matches (0)" if artist else "Local Matches (1)")
     assert page.evaluate("counts.map(c=>[c.artist_id,c.tracks.map(t=>t.track_key)])") == [
         ["", ["pending"]], ["solo", ["pending"]]]
     # A late response from a superseded scan must not overwrite this report.
@@ -1260,8 +1313,12 @@ def exercise(browser):
       await earlier;
       window.fetch=prior;
     }""")
-    assert local_button.inner_text() == "Local Matches (0)"
-    local_button.click()
+    assert local.get_attribute("aria-label") == "Local Matches (0)"
+    local.locator("text").click()
+    assert wheel.get_attribute("data-tone") == "ready"
+    assert page.locator("#wheelAction").inner_text() == "Local Matches (0)"
+    assert not page.evaluate("autoWork.length")
+    local.press("Enter")
     page.wait_for_function("()=>autoWork.length && !state.launchActive", timeout=4000)
     assert page.evaluate("autoWork") == ["/api/comp/local-matches"]
     assert not errors, errors

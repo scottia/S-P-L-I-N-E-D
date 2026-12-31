@@ -848,6 +848,11 @@ function candidateVisible(candidate) {
   }
   return true;
 }
+function artworkSourceLabel(source) {
+  const label = node("span", "artwork-source", source);
+  label.dataset.provider = sourceKey(source);
+  return label;
+}
 function candidateFromSource(candidate, source) {
   return sourceKey(candidate.source) === source
     || (candidate.other_sources || []).some(provider => sourceKey(provider) === source);
@@ -3305,6 +3310,101 @@ async function countLocalMatches() {
   }
 }
 
+// The wheel is a compact view of the existing commands. The editor footer
+// still owns the same buttons, including all filtering and processing locks.
+const reportWheelActions = [
+  ["reviewNext", "Open", "#208779", "M4 5h16v14H4z M10 9l5 3-5 3z"],
+  ["reportLocal", "Local", "#1773a4", "M3 11l9-8 9 8 M5 10v10h14V10 M10 20v-6h4v6"],
+  ["reportLaunch", "Review", "#6255ba", "M6 3l14 9-14 9z"],
+  ["reportSave", "Save", "#238055", "M4 12l5 5L20 6"],
+  ["reportReapply", "Reapply", "#b86625", "M20 9a8 8 0 1 0 0 6 M20 3v6h-6"],
+  ["reportResetMatches", "Reset", "#ad485b", "M4 9a8 8 0 1 1 0 6 M4 3v6h6"],
+  ["reportMusicBrainzRetry", "MB Retry", "#994788", "M9 17V6l11-3v12 M9 17a3 3 0 1 1-3-3h3 M20 15a3 3 0 1 1-3-3h3"],
+  ["reportClose", "Close", "#a54433", "M5 5l14 14 M5 19L19 5"],
+];
+let wheelSelection = null;
+
+function createReportWheel() {
+  const svg = $("reportWheel").querySelector("svg");
+  $("wheelConfirm").onclick = () => {
+    if (wheelSelection?.valid) selectReportAction(wheelSelection.id);
+  };
+  const draw = (parent, tag, attrs) => {
+    const element = document.createElementNS(svg.namespaceURI, tag);
+    for (const [name, value] of Object.entries(attrs)) element.setAttribute(name, value);
+    parent.append(element);
+    return element;
+  };
+  const point = (radius, angle) => [200 + radius * Math.sin(angle), 200 - radius * Math.cos(angle)];
+  const step = 2 * Math.PI / reportWheelActions.length;
+  reportWheelActions.forEach(([id, label, color, icon], index) => {
+    const angle = index * step, a = angle - step / 2, b = angle + step / 2;
+    const slice = draw(svg, "g", {role:"button", tabindex:0, "data-action":id});
+    slice.style.setProperty("--slice", color);
+    draw(slice, "title", {});
+    const arc = (outer, inner) => "M" + point(outer,a) + " A" + outer + " " + outer + " 0 0 1 " +
+      point(outer,b) + " L" + point(inner,b) + " A" + inner + " " + inner + " 0 0 0 " + point(inner,a) + "Z";
+    draw(slice, "path", {d:arc(197,86), class:"wheel-face"});
+    draw(slice, "path", {d:arc(196,187), class:"wheel-edge"});
+    const [x,y] = point(139,angle);
+    draw(slice, "path", {d:icon, transform:"translate("+(x-12)+" "+(y-23)+")", class:"wheel-icon"});
+    draw(slice, "text", {x, y:y+18, "text-anchor":"middle"}).textContent = label;
+    slice.addEventListener("click", () => selectReportAction(id));
+    slice.addEventListener("keydown", event => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      if (!event.repeat) selectReportAction(id);
+    });
+  });
+}
+
+function wheelAvailable(button) {
+  return !button.hidden && !button.disabled && button.getAttribute("aria-disabled") !== "true";
+}
+function selectReportAction(id) {
+  syncReportWheel();
+  const button = $(id);
+  if (wheelSelection?.id === id && wheelSelection.valid && wheelAvailable(button)) {
+    wheelSelection = null;
+    syncReportWheel();
+    button.click();
+    return;
+  }
+  wheelSelection = {id, valid:wheelAvailable(button), label:button.textContent, view:compRowView,
+    query:$("trackSearch").value, filter:state.compFilter};
+  syncReportWheel();
+}
+
+function syncReportWheel() {
+  const wheel = $("reportWheel");
+  if (!wheel || !compRowView || $("reportSummary").hidden) { wheelSelection = null; return; }
+  if (!wheel.querySelector("g")) createReportWheel();
+  const choice = wheelSelection;
+  if (choice && (choice.view !== compRowView || choice.filter !== state.compFilter ||
+      choice.query !== $("trackSearch").value || choice.valid !== wheelAvailable($(choice.id)) ||
+      choice.label !== $(choice.id).textContent)) wheelSelection = null;
+  const signature = JSON.stringify([wheelSelection?.id, ...reportWheelActions.map(([id]) =>
+    [wheelAvailable($(id)), $(id).textContent])]);
+  if (wheel.rendered === signature) return;
+  wheel.rendered = signature;
+  for (const slice of wheel.querySelectorAll("g")) {
+    const id = slice.dataset.action, button = $(id);
+    const label = button.textContent || "Open track";
+    const valid = wheelAvailable(button);
+    slice.setAttribute("aria-disabled", String(!valid));
+    slice.setAttribute("aria-pressed", String(id === wheelSelection?.id));
+    slice.setAttribute("aria-label", label);
+    slice.querySelector("title").textContent = label + (valid ? "" : " · Unavailable");
+  }
+  wheel.dataset.tone = !wheelSelection ? "idle" : wheelSelection.valid ? "ready" : "invalid";
+  $("wheelConfirm").disabled = !wheelSelection?.valid;
+  const count = !$("reportLocal").hidden && $("reportLocal").textContent.includes("(");
+  $("wheelAction").textContent = wheelSelection
+    ? wheelSelection.label || "Open track" : count ? $("reportLocal").textContent : "Select action";
+  $("wheelHint").textContent = !wheelSelection ? "Tap a section" :
+    wheelSelection.valid ? "Tap again to run" : "Unavailable here";
+}
+
 function syncCompReviewActions(view) {
   // Track search updates the list without rebuilding the toolbar. Snapshot
   // the current selection before activating a job redraws this report.
@@ -3331,6 +3431,7 @@ function syncCompReviewActions(view) {
     if (tracks.length) return runAction(() => activateCandidateWork(signal => view.artist
       ? launchArtistComp(signal, null, tracks) : launchFallback(signal, "", tracks)));
   };
+  syncReportWheel();
 }
 
 function paintCompAlbumProgress(section) {
@@ -3867,16 +3968,28 @@ function renderCandidateResultControls(candidates, more) {
   controls.hidden = !candidates.length;
   if (controls.hidden) return;
   const sources = new Map();
+  const totals = new Map();
   for (const candidate of candidates) {
+    const keys = new Set();
     for (const source of [candidate.source, ...(candidate.other_sources || [])]) {
       const key = sourceKey(source);
+      keys.add(key);
       if (key && !sources.has(key)) sources.set(key, SOURCES.find(([, value]) => value === key)?.[0] || source);
     }
+    for (const key of keys) totals.set(key, (totals.get(key) || 0) + 1);
   }
   const group = node("div", "candidate-source-radios");
+  const album = state.editorMode === "album";
+  group.classList.toggle("album-source-filters", album);
+  // Only the filters move. Leave candidate ranking and edition order alone.
+  const filters = [...sources];
+  if (album) {
+    const priority = {local: 0, navidrome: 1, lastfm: 2};
+    filters.sort(([a], [b]) => (priority[a] ?? 3) - (priority[b] ?? 3));
+  }
   group.setAttribute("role", "radiogroup");
   group.setAttribute("aria-label", "Filter artwork by source");
-  for (const [key, name] of [["", "All Sources"], ...sources]) {
+  for (const [key, name] of [["", "All Sources"], ...filters]) {
     const label = node("label", "candidate-source-radio");
     const input = node("input"); input.type = "radio"; input.name = "candidate-result-source";
     input.checked = (state.quickCandidateSource ?? state.activeSource) === key;
@@ -3885,6 +3998,7 @@ function renderCandidateResultControls(candidates, more) {
       $("candidateResultControls").querySelector("input:checked")?.focus();
     });
     label.append(input, node("span", "", name));
+    if (album) label.append(node("small", "", String(key ? totals.get(key) : candidates.length)));
     group.append(label);
   }
   controls.append(group);
@@ -4165,6 +4279,14 @@ function renderMusicBrainzWorkspace() {
     artistId ? "https://musicbrainz.org/artist/" + encodeURIComponent(artistId)
     : "https://musicbrainz.org/search?query=" + encodeURIComponent(trackArtist) + "&type=artist&method=indexed");
   heading.append(copy, info); host.append(heading);
+  if (directAlbum && decision.assistedArtwork) {
+    const {candidates, showPictures} = decision.assistedArtwork;
+    const sources = [...new Set(candidates.map(candidate => candidate.source))].join(" · ");
+    const show = node("button", "album-assist", sources + " artwork (" + candidates.length + ")");
+    show.type = "button";
+    show.onclick = () => { if (activeArtworkDecision() === decision) showPictures(); };
+    host.append(show);
+  }
   const statusClass = identity.status === "valid" ? " valid" : identity.status === "failed" ? " failed" : " warning";
   const identityBand = node("div", "musicbrainz-identity" + statusClass);
   if (!comp) identityBand.append(node("strong", "", `${trackArtist} — ${trackTitle}`));
@@ -4173,7 +4295,7 @@ function renderMusicBrainzWorkspace() {
       ? `Album Artist · ${identity.artist_status || "ready"} · Release search · ${identity.recording_status || "ready"}`
       : `Artist ID · ${identity.artist_status || "unresolved"} · Recording ID · ${identity.recording_status || "unresolved"}`),
     node("span", "", identity.message || (decision.context?.local_first && suggestions
-      ? "Review song artwork. Recording and Artist IDs still require verification." : decision.context?.local_first
+      ? "Choose artwork to embed. Album suggestions do not verify recording or artist IDs." : decision.context?.local_first
       ? "Review matching library artwork or search MusicBrainz." : "MusicBrainz identity lookup completed."))); host.append(identityBand);
   if (comp && decision.context?.musicbrainz_retry) {
     const info = decision.context.musicbrainz_retry;
@@ -4191,7 +4313,7 @@ function renderMusicBrainzWorkspace() {
       && state.compPreferredAlbum?.scope && state.compPreferredAlbum.scope === compPreferenceScope(decision.payload)
       && decision.existingArtwork?.some(item => item?.kind === "artist-album-cover-title"
         && item.album_ref === state.compPreferredAlbum.albumRef)) {
-    identityBand.append(node("span", "", "Check this Track’s Artist and Recording IDs or choose a MusicBrainz release. Reusing the cover alone will leave this Track pending."));
+    identityBand.append(node("span", "", "Embedding this cover alone does not verify the recording or artist IDs."));
   }
   if (decision.context?.advanced_search && identity.verified_recording_id)
     identityBand.append(node("span", "", `Verified Track Recording ID ${identity.verified_recording_id}`));
@@ -4240,7 +4362,7 @@ function renderMusicBrainzWorkspace() {
       const details = [item.artist || trackArtist, item.year].filter(Boolean).join(" · ");
       card.append(node("strong", "", item.title || "Existing Album"), node("span", "", details),
         node("small", "", item.candidateNumber
-          ? [item.source, item.edition, item.width + " × " + item.height, item.recommended ? "Recommended" : item.policy_reason].filter(Boolean).join(" · ")
+          ? [item.edition, item.width + " × " + item.height, item.recommended ? "Recommended" : item.policy_reason].filter(Boolean).join(" · ")
           : item.related ? "Review cover · " + item.related
           : item.comp_match === "navidrome"
           ? (item.corroborated ? "Matched COMP artwork" : item.verified_comp ? "Verified COMP artwork" : item.kind === "embedded-track" ? "Existing COMP artwork" : "Artist album cover") + " · Navidrome song match"
@@ -4248,6 +4370,8 @@ function renderMusicBrainzWorkspace() {
           : item.comp_match === "recording" ? "Existing COMP artwork · Recording and artist match"
           : item.kind === "embedded-track" ? "Embedded front artwork"
           : ["recording-match", "artist-album-cover"].includes(item.kind) ? "Recording and Artist ID match" : "Artist and title match"));
+      if (item.candidateNumber && item.source)
+        card.querySelector("small").prepend(artworkSourceLabel(item.source), " · ");
       if (decision.jobKind === "comp") {
         const select = node("button", "musicbrainz-existing-select", selected ? "Selected" : "Use cover"); select.type = "button";
         select.addEventListener("click", () => runAction(() => selectExistingMusicBrainzArtwork(index)));
@@ -4309,7 +4433,7 @@ function renderMusicBrainzWorkspace() {
           group.append(option);
         });
         choose.onchange = () => { decision.songAlbum = suggestions.albums[choose.selectedIndex].album_key; };
-        const search = node("button", "musicbrainz-existing-select", "Find album artwork");
+        const search = node("button", "song-search", "Find album artwork");
         search.type = "button";
         search.dataset.processingControl = "";
         search.onclick = () => runAction(() => {
@@ -4326,7 +4450,7 @@ function renderMusicBrainzWorkspace() {
           ? "Choose an album to search enabled sources." : "No artwork found from configured sources."));
       if (suggestions.warnings?.length) section.append(node("p", "musicbrainz-empty", suggestions.warnings.join(" · ")));
       if (suggestions.offer_nl) {
-        const market = node("button", "musicbrainz-existing-select", "Search iTunes NL");
+        const market = node("button", "song-search", "Search iTunes NL");
         market.type = "button";
         market.dataset.processingControl = "";
         market.onclick = () => runAction(() => {
@@ -4448,7 +4572,7 @@ function renderMusicBrainzWorkspace() {
     stop.disabled = state.launchStopping; stop.addEventListener("click", () => runAction(stopCandidateWork)); actions.append(stop);
   }
   if (decision.context?.local_first) {
-    const search = node("button", "", "Search MusicBrainz"); search.type = "button";
+    const search = node("button", "musicbrainz-info-link", "Search MusicBrainz"); search.type = "button";
     search.dataset.processingControl = "";
     search.addEventListener("click", () => runAction(() => submitQueuedDecision("m")));
     if (comp) heading.append(search);
@@ -4794,7 +4918,9 @@ function renderCandidates() {
     const main = node("button", "candidate-image-button"); main.type = "button"; main.setAttribute("aria-label", "Preview " + description);
     if (candidate.image) main.append(image(candidate.image, "", description));
     if (candidate.other_sources?.length) main.title = "Also available from " + candidate.other_sources.join(", ");
-    main.append(node("span", "candidate-source-label", candidate.source));
+    const sourceLabel = artworkSourceLabel(candidate.source);
+    sourceLabel.classList.add("candidate-source-label");
+    main.append(sourceLabel);
     const album = state.editorMode === "album" && $("compareCovers");
     const comparing = album?.checked;
     const toggleCompare = () => {

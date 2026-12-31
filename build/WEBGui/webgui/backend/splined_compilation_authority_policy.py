@@ -2635,6 +2635,7 @@ def record_application(
     artwork: bytes,
     outcome: str,
     authority_validated: bool,
+    operator_accepted: bool = False,
     album_path: str = "",
     total_tracks: int = 0,
     completed_tracks: int = 0,
@@ -2645,7 +2646,13 @@ def record_application(
         _database_path(core, config_file, cfg), timeout=10.0
     )
     try:
-        if not authority_validated or not recording or not artist:
+        verified = authority_validated and recording and artist
+        if not verified and operator_accepted:
+            # Same completion semantics as Save COMP. A read-back image is
+            # accepted without certifying a recording, credit or edition.
+            source_kind = "operator-accepted-existing-artwork"
+            recording = artist = release_mbid = ""
+        elif not verified:
             with connection:
                 # A prior authority row must not keep a now-unresolved track
                 # green after a verified artwork-only write.

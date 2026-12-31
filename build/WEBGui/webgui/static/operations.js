@@ -236,6 +236,7 @@ function renderProcessingStatus() {
   for (const id of processingIds) update($(id));
   for (const id of ["musicbrainzReview", "compDecisionTools"]) $(id)?.querySelectorAll("button").forEach(update);
   document.querySelectorAll("[data-processing-control]").forEach(update);
+  if (compRowView && !$("reportSummary").hidden) syncReportWheel();
   // All track buttons share a lock. Never rescan the job history per row.
   const tracksBlocked = blocked || !!job;
   if (tracksBlocked !== trackControlsBlocked) {
@@ -1001,6 +1002,7 @@ function configureMusicBrainzRetry(button, info, retry) {
     const seconds = Math.max(0, Math.ceil(Number(info.retry_at || 0) - Date.now() / 1000));
     button.disabled = seconds > 0;
     button.textContent = seconds ? `MusicBrainz Retry (${seconds}s)` : "MusicBrainz Retry";
+    if (button.id === "reportMusicBrainzRetry") syncReportWheel();
     if (seconds) button.retryTimer = setTimeout(tick, 1000);
   };
   tick();
@@ -1053,7 +1055,7 @@ async function postAlbumSearch(path, payload, id, request, signal, retry) {
   void cancelDirectSearch(coverActivity);
   state.albumMusicBrainzRetry = null;
   const activity = Object.assign(directSearch(path, payload), {request, albumId: id, message: "",
-    label: path === "/api/musicbrainz" ? "Searching MusicBrainz…" : "Searching artwork sources…"});
+    label: path === "/api/musicbrainz" && payload.advanced ? "Searching MusicBrainz…" : "Searching artwork sources…"});
   const stop = () => cancelDirectSearch(activity);
   signal?.addEventListener("abort", stop, {once: true});
   albumSearchActivity = activity;
@@ -5070,24 +5072,33 @@ async function chooseMusicBrainz(signal = null, advanced = null, retry = false) 
   const scanReview = current?.jobKind === "scan" ? current : current?.scanReview;
   const previousCandidates = current?.jobKind === "scan" ? state.candidates : current?.previousCandidates || state.candidates;
   const previousSourceDiagnostics = current?.jobKind === "scan" ? state.sourceDiagnostics : current?.previousSourceDiagnostics || state.sourceDiagnostics;
-  setStatus("Searching MusicBrainz Album releases…", "busy");
-  const matches = await postAlbumSearch("/api/musicbrainz", {
+  setStatus(advanced ? "Searching MusicBrainz Album releases…" : "Checking enabled Album sources…", "busy");
+  const response = await postAlbumSearch("/api/musicbrainz", {
     album_id: album.id, artist: album.artist_name, title: album.name,
     ...(advanced ? {advanced} : {}), musicbrainz_retry: retry,
   }, album.id, request, signal, retrySignal => chooseMusicBrainz(retrySignal, advanced, true));
-  if (!matches || request !== state.searchRequest || state.album?.id !== album.id) return;
+  if (!response || request !== state.searchRequest || state.album?.id !== album.id) return;
   if (scanReview && (activeArtworkDecision() !== current || !processingPromptReady(processingQueueJob()))) return;
   state.albumSearchChoice = null;
-  if (!Array.isArray(matches) && matches.musicbrainz_retry && Array.isArray(matches.candidates)) {
+  const matches = response.releases || response;
+  const showPictures = () => {
+    if (request !== state.searchRequest || state.album?.id !== album.id) return;
+    state.upscalePreview = null;
+    state.renderedPreview = {};
+    delete state.fit.album;
+    state.compare.clear();
+    state.quickCandidateSource = null;
     if (scanReview) {
       state.queuedDecision = {...scanReview, kind: "candidates", alternateRelease: true,
         selected: null, selectedResult: null, hoveredResult: null};
-    } else if (current) clearQueuedDecision();
-    presentAlbumCandidates(album.id, matches);
-    return;
-  }
+      renderWorkspace();
+    } else clearQueuedDecision();
+    presentAlbumCandidates(album.id, response);
+  };
+  if (response.candidates && !matches.length) return showPictures();
   state.queuedDecision = {
     jobId: "", jobKind: "direct-musicbrainz", nonce: "", kind: "musicbrainz-results", scanReview,
+    assistedArtwork: response.candidates?.length ? {showPictures, candidates: response.candidates} : null,
     context: {
       album_id: album.id,
       track_artist: album.artist_name,

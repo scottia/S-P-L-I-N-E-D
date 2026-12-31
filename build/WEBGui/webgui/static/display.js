@@ -976,6 +976,7 @@ const displayProfiles = (() => {
     const summary = task !== "report" || !$("reportSummary").hidden;
     const footer = report.classList.contains("show-tracks") ? report : $("taskCommit");
     place(summary ? $("reviewNext").parentElement : footer, "reportActions");
+    syncReportWheel();
   }
   function syncStop() {
     const button = $("displayStop");

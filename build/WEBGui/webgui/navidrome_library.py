@@ -777,8 +777,8 @@ def comp_directory(catalog, keys):
         live = _LiveSongs(cfg, artists, list(tracks.values()), index.conflicting_credits)
         core.debug_log(f"comp.local.navidrome live targets={len(keys)} relevant_songs={len(tracks)}")
         return live
-    except (AttributeError, KeyError, TypeError, OSError, ValueError):
-        core.debug_log(f"comp.local.navidrome unavailable targets={len(keys)}")
+    except (AttributeError, KeyError, TypeError, OSError, ValueError) as error:
+        core.debug_log(f"comp.local.navidrome unavailable targets={len(keys)} error={type(error).__name__}")
         raise ValueError("Live Navidrome song search unavailable. Check the connection and refresh the library.") from None
 
 

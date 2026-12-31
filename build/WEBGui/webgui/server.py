@@ -1581,7 +1581,8 @@ def create_app(storage=None, *, token=None, start_worker=True):
         services.audit(
             "musicbrainz-outcome",
             album_id,
-            {"results": len(result["candidates"]), "candidate_failover": True}
+            {"results": len(result["candidates"]), "candidate_failover": "releases" not in result,
+             "releases": len(result.get("releases", []))}
             if isinstance(result, dict) else {"results": len(result)},
             scope={"album_id": album_id},
             stage="provider",

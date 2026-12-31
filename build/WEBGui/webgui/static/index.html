@@ -166,6 +166,13 @@
             <span id="summaryMark" aria-hidden="true"></span>
             <h2 id="summaryTitle"></h2>
             <p id="summaryDetail"></p>
+            <nav id="reportWheel" aria-label="Report actions" aria-describedby="wheelHint">
+              <svg viewBox="0 0 400 400" role="group" aria-label="Choose a report action"></svg>
+              <button type="button" class="wheel-center" id="wheelConfirm" aria-live="polite">
+                <strong id="wheelAction"></strong>
+                <span id="wheelHint"></span>
+              </button>
+            </nav>
             <button id="reviewNext" data-processing-control hidden>Review next</button>
             <nav id="reportActions" aria-label="Report actions">
               <button id="reportReapply" data-processing-control hidden>Reapply Matching</button>

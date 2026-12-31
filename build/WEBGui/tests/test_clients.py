@@ -852,7 +852,7 @@ class Postgres(unittest.TestCase):
             self.assertEqual((visible["embedded_validation"], visible["embedded"]), ("verified", 2))
             self.assertTrue(visible["static_cover_found"])
 
-    def test_manual_upload_checks_current_credits_and_retries_without_reembedding(self):
+    def test_manual_upload_completes_without_mb_or_certifying_credits(self):
         from webgui import provider_requests as providers
         from webgui.services import compilation, core
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -876,14 +876,8 @@ class Postgres(unittest.TestCase):
         with service.catalog.connect() as db:
             db.execute("UPDATE albums SET musicbrainz_albumid=''")
         service.runtime.cfg["mode"] = "write"
-        # Both simulated HTTP responses belong to recording verification.
         service.runtime.cfg["sources"]["cover_sources"] = ["musicbrainz"]
-        options = {"retry_max": 1, "min_delay": 0.05, "recording_timeout": 8}
-        (service.runtime.credentials / "musicbrainz.json").write_text(json.dumps({"options": options}))
         http = Mock()
-        ok = Mock(status_code=200)
-        ok.json.return_value = {"id": RECORDING, "artist-credit": [{"artist": {"id": i}} for i in credits]}
-        http.get.side_effect = [Mock(status_code=503, headers={}), ok]
         image = BytesIO()
         Image.new("RGB", (600, 600), "orange").save(image, format="JPEG")
         def choose(*args, **kwargs):
@@ -896,31 +890,16 @@ class Postgres(unittest.TestCase):
              patch.object(core, "Http", return_value=http), \
              patch.object(providers, "musicbrainz", providers.MusicBrainzRequests()):
             result = service.run_comp(payload, Mock())
-            self.assertEqual((result["installed"], result["unresolved"]), (1, 1))
-            retry, = result["upload_retries"]
-            self.assertIn("503", retry["musicbrainz_retry"]["message"])
-            self.assertEqual(retry["track_key"], key)
-            embedded = path.read_bytes()
-            status = service.catalog.comp_track_status(group["id"], key)
-            self.assertEqual(status["save_existing_sha256"], retry["artwork_sha256"])
-            target = dict(track_key=key, album_id=group["id"], sha256=retry["artwork_sha256"])
-            saved = client.post("/api/fallback/save-existing-artwork", json={
-                "artist_id": "A", "tracks": [target], "musicbrainz_retry": True,
-            })
-            self.assertTrue(saved.json()[0]["saved"], saved.text)
-            self.assertEqual(http.get.call_count, 2)
+            self.assertEqual((result["installed"], result["unresolved"]), (1, 0))
+            self.assertNotIn("upload_retries", result)
+            http.get.assert_not_called()
             ask.assert_called_once()
-            self.assertEqual(path.read_bytes(), embedded)
+            self.assertTrue(service.catalog.comp_track_status(group["id"], key)["completed"])
             self.assertEqual(core.read_track(path).artist_mbid, original_ids)
-            # A later independent upload can now use the saved local credits
-            # immediately, even though the discovery service is still down.
-            image = BytesIO()
-            Image.new("RGB", (600, 600), "purple").save(image, format="JPEG")
-            second = service.run_comp(payload, Mock())
-            self.assertEqual((second["installed"], second["unresolved"]), (1, 0))
-            self.assertNotIn("upload_retries", second)
-            self.assertEqual(http.get.call_count, 2)
-            self.assertEqual(core.read_track(path).artist_mbid, original_ids)
+            with service.catalog.connect() as db:
+                event = db.execute("SELECT * FROM compilation_track_artwork WHERE track_path=?", (str(path),)).fetchone()
+                self.assertEqual(event["source_kind"], "operator-accepted-existing-artwork")
+                self.assertEqual((event["recording_mbid"], event["artist_mbid"]), ("", ""))
 
     def test_manual_save_accepts_existing_art_without_certifying_conflicting_credits(self):
         from webgui.services import compilation, core
@@ -968,7 +947,7 @@ class Postgres(unittest.TestCase):
             self.assertFalse(event["recording_mbid"] or event["artist_mbid"])
         self.assertEqual(path.read_bytes(), original)
 
-    def test_manual_comp_link_verifies_redirected_destination_without_retagging(self):
+    def test_manual_comp_link_embeds_without_second_lookup_or_retagging(self):
         from webgui import provider_requests as providers
         from webgui.services import compilation, core
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -988,18 +967,13 @@ class Postgres(unittest.TestCase):
         image = BytesIO()
         Image.new("RGB", (service.catalog.comp_thumbnail_side,) * 2, "orange").save(image, format="JPEG")
         release = "cccccccc-cccc-4ccc-accc-cccccccccccc"
-        canonical = "dddddddd-dddd-4ddd-addd-dddddddddddd"
-        url = f"{core.MB_BASE}/recording/{canonical}"
         http = Mock()
         edition = Mock(status_code=200)
         edition.json.return_value = {"id": release, "title": "Cover source"}
-        destination = Mock(status_code=200, url=url)
-        destination.json.return_value = {"id": canonical, "artist-credit": [{"artist": {"id": ARTIST}}]}
-        # The selected song misses locally. Keep that one search separate
-        # from the manual release lookup and recording redirect below.
+        # Only the song miss and explicit link lookup should leave the editor.
         service.runtime.cfg["sources"]["cover_sources"] = ["itunes", "musicbrainz"]
         song = Mock(status_code=200, headers={}, json=lambda: {"results": []})
-        http.get.side_effect = [song, edition, Mock(status_code=301, headers={"Location": url}), destination]
+        http.get.side_effect = [song, edition]
         choices = [json.dumps(dict(action="manual-advanced-search", link=f"https://musicbrainz.org/release/{release}")),
                    json.dumps(dict(action="webgui-embed-release", number=1,
                                    artwork={"image": service.catalog.image(image.getvalue())}))]
@@ -1017,7 +991,7 @@ class Postgres(unittest.TestCase):
         self.assertEqual(song_call.args[0], "https://itunes.apple.com/search")
         self.assertEqual(song_call.kwargs["params"]["entity"], "song")
         self.assertEqual([call.args[0] for call in mb_calls], [
-            f"{core.MB_BASE}/release/{release}", f"{core.MB_BASE}/recording/{RECORDING}", url])
+            f"{core.MB_BASE}/release/{release}"])
         self.assertEqual(core.read_track(path).recording_mbid, RECORDING)
         self.assertEqual(core.read_track(path).artist_mbid, ARTIST)
         self.assertEqual(service.catalog.comp_track_status(group["id"], key)["status"], "green")
@@ -1641,9 +1615,8 @@ class Postgres(unittest.TestCase):
         service, payload, targets, source, target = self.direct_comp_pair()
         original = target.read_bytes()
         prepared = service.prepare_comp_thumbnail(payload)
-        checked = Mock(identity_status="valid", artist_status="valid", recording_status="valid")
-        with patch.object(core, "compilation_credential_options", return_value=Mock()), \
-                patch.object(core, "compilation_resolve_interactive_identity", return_value=checked) as mb:
+        with patch.object(service, "_navidrome_comp_match", return_value=True), \
+                patch.object(core, "compilation_resolve_interactive_identity") as mb:
             result = service.embed_comp_track(dict(payload, prepared_id=prepared["prepared_id"],
                                                    prepared_sha256=prepared["sha256"]))
             self.assertTrue(result["completed"])
@@ -1659,7 +1632,7 @@ class Postgres(unittest.TestCase):
             self.assertFalse(indexed["musicbrainz_artistid"])
             conflict = dict(indexed, musicbrainz_artistid="cccccccc-cccc-4ccc-accc-cccccccccccc")
             self.assertIsNone(service._verified_comp_evidence(source, conflict))
-            mb.assert_called_once()
+            mb.assert_not_called()
         # The file's checked identities and front hash must outlive the first
         # service, even though the directory still lacks the top-level artist ID.
         saved = source.read_bytes()
@@ -1687,9 +1660,7 @@ class Postgres(unittest.TestCase):
         from webgui.services import core, scan
         service, payload, targets, source, target = self.direct_comp_pair()
         original = target.read_bytes()
-        checked = Mock(identity_status="valid", artist_status="valid", recording_status="valid")
-        with patch.object(core, "compilation_credential_options"), \
-             patch.object(core, "compilation_resolve_interactive_identity", return_value=checked):
+        with patch.object(service, "_navidrome_comp_match", return_value=True):
             first = service.embed_comp_track(payload)
         self.assertTrue(first["completed"])
         previous = first["artwork_sha256"]
@@ -1741,9 +1712,7 @@ class Postgres(unittest.TestCase):
     def test_comp_local_only_credit_check_excludes_operator_and_incomplete_evidence(self):
         from webgui.services import core
         service, payload, _, source, _ = self.direct_comp_pair()
-        checked = Mock(identity_status="valid", artist_status="valid", recording_status="valid")
-        with patch.object(core, "compilation_credential_options"), \
-             patch.object(core, "compilation_resolve_interactive_identity", return_value=checked):
+        with patch.object(service, "_navidrome_comp_match", return_value=True):
             self.assertTrue(service.embed_comp_track(payload)["completed"])
         with patch.object(core, "mb_headers") as auth, patch.object(core.Http, "get") as remote:
             def verified():
@@ -1790,9 +1759,10 @@ class Postgres(unittest.TestCase):
                                     changes.get("kind", "webgui-selected-artwork"), str(source)))
                     remote.reset_mock()
                     self.assertIsNone(service._verified_comp_evidence(source, indexed, original=original))
-                    remote.assert_called_once()
+                    remote.assert_not_called()
             self.assertFalse(service.comp_local_matches("", targets))
-            self.assertFalse(service.embed_comp_track(payload)["completed"])
+            result = service.embed_comp_track(payload)
+            self.assertTrue(result["completed"] and result["operator_accepted"])
             self.assertFalse(service.comp_local_matches("", targets))
 
     def test_comp_reuses_verified_cover_across_compilations(self):
@@ -2999,9 +2969,9 @@ class Postgres(unittest.TestCase):
         with patch.object(core, "read_input", side_effect=select), \
                 patch.object(service, "_comp_identity_verifier", return_value=verify):
             result = service.run_comp(job, Mock(context={}))
-        self.assertEqual((result["installed"], result["unresolved"]), (1, 1))
-        self.assertEqual(verify.call_args.args, (RECORDING, {ARTIST}))
-        self.assertFalse(service.catalog.comp_track_status(album, key)["completed"])
+        self.assertEqual((result["installed"], result["unresolved"]), (1, 0))
+        verify.assert_called_once_with(RECORDING, {ARTIST}, local_only=True)
+        self.assertTrue(service.catalog.comp_track_status(album, key)["completed"])
         self.assertEqual(core.read_track(path).recording_mbid, RECORDING)
         with Image.open(BytesIO(ID3(path).getall("APIC")[0].data)) as image:
             self.assertEqual(image.size, (720, 720))
@@ -3041,6 +3011,39 @@ class Postgres(unittest.TestCase):
                     service.run_comp(dict(job, artist_id=scope), Mock())
                     self.assertTrue(prompt.call_args.kwargs["local_first"])
                 get.assert_not_called()
+
+            # Reopening Find Art presents live choices first. The explicit
+            # Search MusicBrainz action still gets Last.fm and 503 failover.
+            service.runtime.cfg["sources"]["cover_sources"] = ["lastfm", "musicbrainz"]
+            for scope in ("", "A"):
+                order = []
+
+                def assist(track, duration, sources, market, pictures):
+                    order.append(tuple(sources))
+                    return dict(albums=[], candidates=[], warnings=[], lastfm=None)
+
+                def identify(*args, **kwargs):
+                    order.append("mb")
+                    lookup = providers.current_musicbrainz_lookup()
+                    lookup.failure = "MusicBrainz returned HTTP 503"
+                    lookup.exhausted_503 = True
+                    return compilation.DiscoveryResolution((), lookup.failure)
+
+                def fallback(release, lookup, **kwargs):
+                    self.assertTrue(lookup.candidate_failover)
+                    order.append("fallback")
+                    return dict(candidates=[], warnings=[])
+
+                with patch.object(service, "_song_candidates", side_effect=assist), \
+                        patch.object(service, "_failover_candidates", side_effect=fallback), \
+                        patch.object(core, "compilation_resolve_interactive_identity", side_effect=identify), \
+                        patch.object(scan, "_manual_musicbrainz_options", return_value=Mock()), \
+                        patch.object(scan, "_manual_choose_release", side_effect=[
+                            ("search-musicbrainz", None, {}), ("exit-album", None, {})]) as prompt:
+                    service.run_comp(dict(job, artist_id=scope), Mock())
+                self.assertTrue(prompt.call_args_list[0].kwargs["local_first"])
+                self.assertFalse(prompt.call_args.kwargs["local_first"])
+                self.assertEqual(order, [("lastfm",), "mb", "fallback"])
 
             # No matching local cover. A Recording 503 still permits a title
             # suggestion with the imported track credit, never the album owner.

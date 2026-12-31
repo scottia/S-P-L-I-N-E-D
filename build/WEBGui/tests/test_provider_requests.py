@@ -347,6 +347,62 @@ class ProviderRequests(TestCase):
             self.assertTrue(search.call_args.kwargs["mb_failover"])
             self.assertIn("503", result["musicbrainz_retry"]["message"])
 
+    def test_album_assistance_precedes_mb_and_survives_exhausted_503_once(self):
+        service = object.__new__(Services)
+        service.runtime = Mock()
+        service.runtime.temporary_files.workspace.side_effect = lambda _: TemporaryDirectory()
+        service.catalog = Mock()
+        service.catalog.is_fallback_album.return_value = False
+        release = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+        service.album_row = Mock(return_value=dict(musicbrainz_albumid=release, musicbrainz_releasegroupid="",
+                                                  album_name="Still on My Mind", artist_name="Dido", track_count=12))
+        enabled = ["lastfm", "itunes", "navidrome"]
+        service.runtime.cfg = {"sources": {"cover_sources": enabled}, "output": {"file_formats": ["jpeg"]}}
+        for action in ("musicbrainz", "search_album"):
+            calls = []
+
+            def discover(http, path, cfg, rel, sources, **kwargs):
+                calls.append(tuple(sources))
+                self.assertEqual((rel.artist_credit, rel.title), ("Dido", "Still on My Mind"))
+                return [core.Ref(s, s, "fixture") for s in sources], []
+
+            def unavailable(*args):
+                calls.append("mb")
+                lookup.exhausted_503 = True
+                lookup.failure = "MusicBrainz returned HTTP 503"
+                raise core.MusicBrainzUnavailable(lookup.failure)
+
+            with self.subTest(action=action), providers.musicbrainz_lookup() as lookup, \
+                    patch.object(service, "_musicbrainz_results", side_effect=unavailable), \
+                    patch.object(core, "lookup_release", side_effect=unavailable), \
+                    patch.object(core, "discover_all", side_effect=discover), \
+                    patch.object(core, "download_candidates", return_value=([], [])) as download, \
+                    patch.object(core, "select_best", return_value=None):
+                result = getattr(service, action)("album")
+                self.assertEqual(calls, [("lastfm", "navidrome"), "mb", ("itunes",)])
+                self.assertEqual([ref.source for ref in download.call_args.args[1]], enabled)
+                self.assertIn("503", result["musicbrainz_retry"]["message"])
+
+    def test_album_button_keeps_edition_choices_alongside_live_candidates(self):
+        service = object.__new__(Services)
+        service.runtime = Mock()
+        service.catalog = Mock()
+        service.catalog.is_fallback_album.return_value = False
+        service.runtime.cfg = {"sources": {"cover_sources": ["lastfm", "navidrome"],
+                                           "exclude_cover_sources": ["lastfm"]}}
+        service.album_row = Mock(return_value=dict(musicbrainz_albumid="", musicbrainz_releasegroupid="",
+                                                  album_name="Record", artist_name="Artist", track_count=1))
+        releases = [{"id": "edition"}]
+        with patch.object(core, "discover_all", return_value=([core.Ref("navidrome", "id", "art")], [])) as find, \
+                patch.object(service, "_musicbrainz_results", return_value=releases), \
+                patch.object(service, "_album_candidates", return_value={"candidates": [{"source": "Navidrome"}]}):
+            result = service.musicbrainz("album")
+            self.assertEqual(result["releases"], releases)
+            self.assertEqual(result["candidates"][0]["source"], "Navidrome")
+            self.assertEqual(find.call_args.args[4], ["navidrome"])
+            self.assertIs(service.musicbrainz("album", advanced={"link": "explicit"}), releases)
+            find.assert_called_once()
+
     def test_album_picture_search_obeys_sources_without_authorizing_the_track(self):
         service = object.__new__(Services)
         service.runtime = Mock()
@@ -1083,7 +1139,7 @@ class ProviderRequests(TestCase):
                 else:
                     self.assertIsNone(lookup.retry_info())
 
-    def test_selected_embed_only_skips_release_recheck_for_unchanged_verified_ids(self):
+    def test_selected_embed_never_requeries_or_grants_unverified_identity(self):
         import splined_scan as scan
         compilation.install(core)
         item, tagged, album = self._browse_fixture()
@@ -1107,6 +1163,7 @@ class ProviderRequests(TestCase):
                     reply(200, {"recordings": [dict(hit, score=100)]}), reply(404),
                 ]
                 def select(*args, **kwargs):
+                    self.http.get.reset_mock()
                     return "selected-embed", args[0][0], {"webgui_artwork": {"image": "fixture"}}
                 verify = Mock(return_value=condition != "unknown")
                 with patch.object(scan, "_manual_musicbrainz_options", return_value=self.options), \
@@ -1120,10 +1177,11 @@ class ProviderRequests(TestCase):
                         state={}, local_artwork_lookup=lambda *a, **kw: [], musicbrainz_results_first=True,
                         local_artist_lookup=(lambda _: item.artist_mbid) if condition == "linked-only" else None,
                         verify_comp_identity=verify, persist_track_authority=Mock(),
+                        verify_embedded_artwork=Mock(),
                         prepare_selected_artwork=lambda _: (b"pixels", {"width": 100, "height": 100}, "jpeg"),
                     )
-                urls = [call.args[0] for call in self.http.get.call_args_list]
-                self.assertEqual(sum("/release/" in url for url in urls), int(condition != "verified"))
+                self.http.get.assert_not_called()
+                self.assertTrue(save.call_args.kwargs["operator_accepted"])
                 self.assertEqual(save.call_args.kwargs["authority_validated"], condition == "verified")
                 if condition in ("verified", "unknown"):
                     verify.assert_called_once_with(track, local_only=True)

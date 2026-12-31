@@ -3313,14 +3313,7 @@ class Services:
                     return None
             if not (self._verified_comp_edit(path, original, recording, artists)
                     or self._navidrome_comp_match(track)):
-                options = core.compilation_credential_options(self.runtime.config_file, self.runtime.cfg)
-                resolution = core.compilation_resolve_interactive_identity(
-                    core.Http(), self.runtime.config_file, self.runtime.cfg, track, options,
-                    include_artist_albums=False,
-                )
-                if not all(getattr(resolution, key, "") == "valid" for key in
-                           ("identity_status", "recording_status", "artist_status")):
-                    return None
+                return None
             return dict(record, musicbrainz_recordingid=recording, musicbrainz_artistid="; ".join(sorted(artists)))
         except Exception as error:
             core.debug_log(
@@ -3365,7 +3358,7 @@ class Services:
             artists = sorted(compilation._mbids(record.get("musicbrainz_artistid") or ""))
         authoritative = bool(recording and artists)
         repair = resize is not None and resize.repair
-        recorded = authoritative or navidrome_match or (existing_only and (operator_accepted or repair))
+        recorded = authoritative or navidrome_match or operator_accepted or (existing_only and repair)
         if existing_only and not recorded:
             return False
         with closing(self.runtime.database.connect()) as db, db:
@@ -3833,8 +3826,7 @@ class Services:
             row["album_key"], [track_key]
         )
         refreshed = refreshed_rows[0] if refreshed_rows else record
-        with provider_requests.musicbrainz_lookup() as lookup:
-            evidence = refreshed if matched else self._verified_comp_evidence(path, refreshed, original=original)
+        evidence = refreshed if matched else self._verified_comp_evidence(path, refreshed, original=original)
         completed = self._record_comp_track_artwork(
             row,
             evidence or refreshed,
@@ -3842,6 +3834,7 @@ class Services:
             outcome,
             authority_validated=evidence is not None,
             navidrome_match=matched,
+            operator_accepted=evidence is None,
         )
         core.debug_log(f"comp.direct.result track={track_key!r} outcome={outcome} "
                        f"completion_recorded={completed} local_match={matched}")
@@ -3872,7 +3865,7 @@ class Services:
             "status": "green" if completed else "blue",
             "completed": completed,
             "authority_required": not completed,
-            **({"musicbrainz_retry": lookup.retry_info()} if not completed and lookup.failure else {}),
+            "operator_accepted": evidence is None,
             "width": info["width"],
             "height": info["height"],
             "bytes": len(body),
@@ -3999,6 +3992,23 @@ class Services:
             "verified": True,
         }
 
+    def _album_assist(self, http, release, sources):
+        """Query enabled live sources once for this edition, before MusicBrainz."""
+        enabled = [s for s in sources if s in ("navidrome", "lastfm")]
+        if not enabled or not release.artist_credit or not release.title:
+            return None
+        core._check_request_cancelled()
+        refs, warnings = core.discover_all(http, self.runtime.config_file, self.runtime.cfg, release, enabled)
+        core._check_request_cancelled()
+        core.debug_log(f"album.assist sources={','.join(enabled)} refs={len(refs)} warnings={len(warnings)}")
+        return release, enabled, refs, warnings
+
+    @staticmethod
+    def _indexed_release(row):
+        return core.Release(core.valid_mbid(row["musicbrainz_albumid"]) or "", row["album_name"],
+                            row["artist_name"], core.valid_mbid(row["musicbrainz_releasegroupid"]),
+                            None, row["track_count"])
+
     def search_album(self, album_id, release_id=None, *, interactive_lookup=None, session=None, retry=False):
         row = self.album_row(album_id)
         mbid = release_id or str(row["musicbrainz_albumid"] or "")
@@ -4025,6 +4035,10 @@ class Services:
                     release = core.Release(mbid, title, artist, group, None, row["track_count"])
             if release:
                 core.debug_log("album.search.metadata source=" + ("selected-release" if release_id else "index"))
+        assist = None
+        if ({"navidrome", "lastfm"}.intersection(sources) and not self.catalog.is_fallback_album(row)
+                and (release or mbid == core.valid_mbid(row["musicbrainz_albumid"]))):
+            assist = self._album_assist(http, release or self._indexed_release(row), sources)
         retry_info = None
         try:
             if not release:
@@ -4040,7 +4054,7 @@ class Services:
                 edition = (self._recent_artwork.find(("edition", session, album_id, mbid))
                            if release_id and session else None)
                 if edition or not release_id or mbid == core.valid_mbid(row["musicbrainz_albumid"]):
-                    return self._album_failover(row, lookup, edition)
+                    return self._album_failover(row, lookup, edition, assist=assist)
             if (interactive_lookup is None or isinstance(exc, core.MusicBrainzRefreshUnavailable)
                     or (release_id and mbid != core.valid_mbid(row["musicbrainz_albumid"]))
                     or self.catalog.is_fallback_album(row)):
@@ -4055,15 +4069,12 @@ class Services:
             core.debug_log("album.search.indexed reason=musicbrainz-unavailable")
             core.emit_ui("activity", category="authority", state="done", source="musicbrainz",
                          message="Searching artwork sources with indexed album details")
-        return self._album_candidates(http, release, sources, retry_info=retry_info)
+        return self._album_candidates(http, release, sources, retry_info=retry_info, assist=assist)
 
-    def _album_failover(self, row, lookup, edition=None):
-        release = edition or core.Release(
-            core.valid_mbid(row["musicbrainz_albumid"]) or "", row["album_name"], row["artist_name"],
-            core.valid_mbid(row["musicbrainz_releasegroupid"]), None, row["track_count"])
-        return self._failover_candidates(release, lookup)
+    def _album_failover(self, row, lookup, edition=None, *, assist=None):
+        return self._failover_candidates(edition or self._indexed_release(row), lookup, assist=assist)
 
-    def _failover_candidates(self, release, lookup, *, song_album=False, seed=None):
+    def _failover_candidates(self, release, lookup, *, song_album=False, seed=None, assist=None):
         core._check_request_cancelled()
         if not (release.title or "").strip() or not (release.artist_credit or "").strip():
             raise ValueError("MusicBrainz unavailable. An album and album artist are needed for candidate search.")
@@ -4075,7 +4086,7 @@ class Services:
         prefix = "MusicBrainz 503 · " if lookup and lookup.candidate_failover else ""
         core.emit_ui("activity", category="provider", state="start", source="candidates",
                      message=prefix + "Searching artwork sources · " + release.title)
-        result = self._album_candidates(core.Http(), release, sources, mb_failover=True, seed=seed)
+        result = self._album_candidates(core.Http(), release, sources, mb_failover=True, seed=seed, assist=assist)
         result.update(musicbrainz_retry=lookup.retry_info() if lookup else None,
                       artist=release.artist_credit, album=release.title)
         core.debug_log(f"candidate.{'album' if song_album else 'failover'} sources={len(sources)} "
@@ -4111,6 +4122,7 @@ class Services:
         core._check_request_cancelled()
         release = core.Release("", album["title"], album["artist"], None, None)
         seed = pictures.get(album["album_key"])
+        assist = self._album_assist(core.Http(), release, [s for s in sources if s == "navidrome"])
         with provider_requests.musicbrainz_lookup() as lookup:
             if allow_mb and {"musicbrainz", "coverartarchive", "fanarttv"}.intersection(sources):
                 try:
@@ -4124,13 +4136,13 @@ class Services:
                             break
                 except (core.SplinedError, requests.RequestException, ValueError):
                     core.debug_log("comp.song album metadata unavailable")
-            result = self._failover_candidates(release, lookup, song_album=True, seed=seed)
+            result = self._failover_candidates(release, lookup, song_album=True, seed=seed, assist=assist)
             if lookup.failure:
                 result["warnings"].insert(0, lookup.failure)
             return result
 
     def _album_candidates(self, http, release, sources, *, retry_info=None, mb_failover=False,
-                          song_refs=None, labels=None, seed=None):
+                          song_refs=None, labels=None, seed=None, assist=None):
         r = self.runtime
         if release and not release.release_group_id and "coverartarchive" in sources:
             # Both archive sources would fetch the same exact edition.
@@ -4139,15 +4151,28 @@ class Services:
             raise core.InteractionCancelled()
         if song_refs is not None:
             refs, warnings = song_refs, []
-        elif mb_failover:
-            exact_picture = seed and seed.source in sources
-            search = [s for s in sources if not exact_picture or s != seed.source]
-            refs, warnings = core.discover_all(http, r.config_file, r.cfg, release, search, mb_failover=True)
-            if exact_picture:
-                refs.append(seed)
-                refs.sort(key=lambda ref: sources.index(ref.source))
         else:
-            refs, warnings = core.discover_all(http, r.config_file, r.cfg, release, sources)
+            refs, warnings, search = [], [], list(sources)
+            if assist:
+                requested, checked, earlier, issues = assist
+                if (requested.mbid == release.mbid and core.same_text(requested.artist_credit, release.artist_credit)
+                        and core.same_text(requested.title, release.title)):
+                    # A newly resolved group title can still help Last.fm on a miss.
+                    if (release.release_group_title and not requested.release_group_title
+                            and not any(ref.source == "lastfm" for ref in earlier)):
+                        checked = [s for s in checked if s != "lastfm"]
+                    search = [s for s in search if s not in checked]
+                    refs.extend(ref for ref in earlier if ref.source in sources)
+                    warnings.extend(issues)
+            if seed and seed.source in sources:
+                refs.append(seed)
+                search = [s for s in search if s != seed.source]
+            if search:
+                found, issues = core.discover_all(http, r.config_file, r.cfg, release, search,
+                                                   **({"mb_failover": True} if mb_failover else {}))
+                refs.extend(found)
+                warnings.extend(issues)
+            refs.sort(key=lambda ref: sources.index(ref.source))
         if core.ui_cancelled():
             raise core.InteractionCancelled()
         with _temporary_workspace(r, "web-candidates") as cache:
@@ -4776,11 +4801,12 @@ class Services:
                 focused_artist = str(
                     payload.get("artist_name") or track.artist or "Unknown Artist"
                 )
+                source = "live Navidrome" if self.catalog.navidrome_connected else "local library"
                 track_progress({
                     "completed": position - 1,
                     "total": len(requested),
                     "message": (
-                        "Checking local library · "
+                        f"Checking {source} · "
                         f"{focused_artist} — {track.title or track.path.name} · "
                         f"track {position} of {len(requested)}"
                     ),
@@ -4840,40 +4866,20 @@ class Services:
                 track, recording_mbid, artist_mbids
             )
 
-        upload_retries = []
-        pending_verifications = {}
         verify_identity = self._comp_identity_verifier()
 
-        def verify_comp_identity(track, *, local_only=False):
-            if not local_only:
-                if callable(progress):
-                    progress({"message": "Checking track credits · " + str(track.title or track.path.name)})
-                if self._navidrome_comp_match(track):
-                    return True
+        def verify_comp_identity(track, *, local_only):
+            # The editor already ran discovery. Only reuse independent evidence
+            # here. An owner-selected image never supplies recording credits.
             recording = core.valid_mbid(str(track.recording_mbid or ""))
             artists = compilation._mbids(track.artist_mbid or "")
-            if not recording or not artists:
-                return False
-            if local_only:
-                return verify_identity(recording, artists, local_only=True)
-            with provider_requests.musicbrainz_lookup() as lookup:
-                verified = verify_identity(recording, artists, lookup=lookup)
-            if not verified and lookup.failure:
-                pending_verifications[str(track.path)] = lookup.retry_info()
-            return verified
+            return bool(recording and artists and verify_identity(recording, artists, local_only=local_only))
 
         def refresh_verified_track(track, artwork):
             track_key = keys_by_path.get(str(Path(track.path)), "")
             self.hydrate_selected_tracks(
                 row["album_key"], [track_key]
             )
-            # Only offer a verification retry after a successful write and readback.
-            if retry_info := pending_verifications.pop(str(track.path), None):
-                upload_retries.append({
-                    "track_key": track_key,
-                    "artwork_sha256": hashlib.sha256(artwork).hexdigest(),
-                    "musicbrainz_retry": retry_info,
-                })
 
         discovery_state = getattr(self, "_compilation_discovery_state", None)
         if discovery_state is None:
@@ -4914,8 +4920,6 @@ class Services:
             )
         self.refresh_comp_track_baseline(row)
         result = asdict(summary)
-        if upload_retries:
-            result["upload_retries"] = upload_retries
         states = comp_report_policy()["batch"]["completion_states"]
         result["batch_state"] = (
             states[2] if summary.failed
@@ -5096,6 +5100,12 @@ class Services:
 
     def musicbrainz(self, album_id, artist=None, title=None, *, advanced=None, session=None):
         row = self.album_row(album_id)
+        assist = None
+        if (advanced is None and not self.catalog.is_fallback_album(row)
+                and (not artist or artist == row["artist_name"]) and (not title or title == row["album_name"])):
+            sources = core.resolve_sources(self.runtime.cfg, None, None, [])
+            if {"navidrome", "lastfm"}.intersection(sources):
+                assist = self._album_assist(core.Http(), self._indexed_release(row), sources)
         try:
             results = self._musicbrainz_results(row, artist, title, advanced)
         except core.MusicBrainzUnavailable as exc:
@@ -5105,7 +5115,7 @@ class Services:
                     or self.catalog.is_fallback_album(row)
                     or artist and artist != row["artist_name"] or title and title != row["album_name"]):
                 raise
-            return self._album_failover(row, lookup)
+            return self._album_failover(row, lookup, assist=assist)
         if results and session and not self.catalog.is_fallback_album(row):
             for result in results:
                 release = core.valid_mbid(str(result.get("id", "")))
@@ -5116,6 +5126,10 @@ class Services:
                     ))
                 if release and advanced is not None:
                     result["album_choice_token"] = self._album_choice_token(session, row, release)
+        if assist and assist[2]:
+            pictures = self._album_candidates(core.Http(), assist[0], assist[1], assist=assist)
+            if pictures["candidates"]:
+                return dict(pictures, releases=results)
         return results
 
     def _musicbrainz_results(self, row, artist, title, advanced):

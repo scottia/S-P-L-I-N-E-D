@@ -1837,6 +1837,7 @@ def run_manual_compilation_album(
         retry_identity = None
         candidate_results = None
         song_checked = failover_checked = False
+        lastfm_checked = False
         leave_track_unchanged = False
 
         while True:
@@ -1903,13 +1904,30 @@ def run_manual_compilation_album(
                 if (song_candidates and not song_checked and not remote_search_requested
                         and not local_review and not local_first and not discovery_results
                         and advanced_search is None and not authority_edit_pending
-                        and ("itunes" in sources or "lastfm" in sources)
-                        and not _failover_album(album_rows, [], album.path)):
+                        and ("itunes" in sources or "lastfm" in sources)):
                     song_checked = True
-                    candidate_results = song_candidates(track, sources, "US")
+                    # A linked edition with a missing picture can still benefit
+                    # from a Last.fm title hint. Keep song searches for misses.
+                    linked = _failover_album(album_rows, [], album.path)
+                    enabled = [s for s in sources if s == "lastfm"] if linked else sources
+                    candidate_results = song_candidates(track, enabled, "US") if enabled else None
+                    lastfm_checked = not candidate_results or not candidate_results["albums"] or bool(candidate_results.get("lastfm"))
                     # Pause for review. A suggestion cannot certify any ID.
                     if candidate_results and candidate_results["albums"]:
                         local_first = True
+                # A local or iTunes hit paused the initial pass. On Search
+                # MusicBrainz, finish assistance once, including on a re-edit.
+                if (not local_first and not lastfm_checked and "lastfm" in sources and song_candidates
+                        and not authority_edit_pending and advanced_search is None and not discovery_results):
+                    lastfm_checked = True
+                    extra = song_candidates(track, ["lastfm"], "US")
+                    if extra and extra.get("lastfm"):
+                        if candidate_results:
+                            from webgui.comp_songs import album_choices
+                            candidate_results["albums"] = album_choices(candidate_results["albums"] + extra["albums"])
+                            candidate_results["lastfm"] = extra["lastfm"]
+                        else:
+                            candidate_results = extra
                 if not local_first and advanced_search is None and not discovery_results and cache_key in discovery_cache:
                     discovery_results = list(discovery_cache[cache_key])
                     discovery_identity = identity_cache.get(cache_key)
@@ -2497,57 +2515,8 @@ def run_manual_compilation_album(
                 # supplied its Cover Art Archive image. Do not run the normal
                 # provider candidate search (or wait for a second picker) just
                 # to obtain metadata for the same write.
-                #
-                # When discovery recovered a stale/missing Recording or Artist
-                # ID, however, the selected result is still pending authority.
-                # Revalidate that exact Recording/Artist/Release tuple before
-                # completing the write. The callback validates only this
-                # operation's authority; it never saves audio tags.
-                if (
-                    authority_edit_pending
-                    and not authority_completion_validated
-                    and persist_track_authority is not None
-                ):
-                    options = _manual_musicbrainz_options(
-                        config_file, cfg, state
-                    )
-                    validation = (
-                        core.compilation_resolve_release_id(
-                            http,
-                            config_file,
-                            cfg,
-                            authority_track,
-                            authority["release_id"],
-                            options,
-                        )
-                        if options is not None
-                        else None
-                    )
-                    if validation is not None and validation.candidates:
-                        persist_track_authority(
-                            track,
-                            authority["recording_id"],
-                            authority["artist_id"],
-                        )
-                        track.recording_mbid = authority["recording_id"]
-                        track.artist_mbid = authority["artist_id"]
-                        authority_edit_pending = False
-                        authority_completion_validated = True
-                        core.emit_ui(
-                            "authority_saved",
-                            recording_mbid=authority["recording_id"],
-                            artist_mbids=authority["artist_id"],
-                            message=(
-                                "Validated the selected MusicBrainz release "
-                                "for this Recording and Artist; audio tags "
-                                "were not changed."
-                            ),
-                        )
-                    elif validation is not None and validation.error:
-                        core.emit_ui(
-                            "diagnostics",
-                            items=[("musicbrainz", validation.error)],
-                        )
+                # An unverified edition can supply the selected image only.
+                # Never query it again to authorize an explicit artwork write.
                 artwork_url = str(
                     (selected_artwork_request or {}).get("image") or ""
                 )
@@ -2777,15 +2746,14 @@ def run_manual_compilation_album(
                     selected, cfg
                 )
             if mode == "write":
-                # A local cover, upload or release link supplies artwork, not
-                # recording credits. Verify the destination's original tags once
-                # before writing. Never validate an unconfirmed ID edit.
+                # The WebGUI selection authorizes artwork only. Reuse existing
+                # identity evidence locally, never a pending correction.
                 if (verify_comp_identity and not authority_completion_validated
                         and not authority_edit_pending and len(recording_ids) == 1
                         and authority["recording_id"] == recording_ids[0]
                         and authority["artist_id"] in artist_ids):
                     before = track.path.stat()
-                    authority_completion_validated = verify_comp_identity(track)
+                    authority_completion_validated = verify_comp_identity(track, local_only=True)
                     after = track.path.stat()
                     if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
                         raise ValueError("Track changed during verification. Reopen the report and check it again")
@@ -2816,6 +2784,8 @@ def run_manual_compilation_album(
                     artwork=artwork,
                     outcome="embedded-replaced",
                     authority_validated=authority_completion_validated,
+                    operator_accepted=bool(selected_artwork_request and prepare_selected_artwork
+                                           and verify_embedded_artwork),
                     album_path=str(album.path),
                     total_tracks=len(tracks),
                     completed_tracks=len(next_completed),
