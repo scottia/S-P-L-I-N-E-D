@@ -4157,7 +4157,8 @@ function renderMusicBrainzWorkspace() {
     || typeof displayProfiles === "undefined" || !displayProfiles.adaptive()
     || (decision.selectedResult == null && decision.selectedExisting == null
       && $("selectedFrame").childElementCount > 0 && !editableArtworkSource());
-  if (comp) copy.append(node("strong", "", decision.context?.local_first ? "Library matches" : "Artwork sources"));
+  const suggestions = decision.context?.candidate_results;
+  if (comp) copy.append(node("strong", "", decision.context?.local_first && !suggestions ? "Library matches" : "Artwork sources"));
   else copy.append(node("span", "musicbrainz-kicker", "MusicBrainz"), node("h2", "", `${directAlbum ? "ALBUM" : "TRACK"}  ${trackArtist} — ${trackTitle}`));
   const artistId = String(identity.focused_artist_mbid || authority.artist_mbids || "").split(/[;,]/)[0].trim();
   const info = externalLink(node("a", "musicbrainz-info-link", "MB INFO"),
@@ -4171,7 +4172,8 @@ function renderMusicBrainzWorkspace() {
     node("span", "musicbrainz-identity-states", directAlbum
       ? `Album Artist · ${identity.artist_status || "ready"} · Release search · ${identity.recording_status || "ready"}`
       : `Artist ID · ${identity.artist_status || "unresolved"} · Recording ID · ${identity.recording_status || "unresolved"}`),
-    node("span", "", identity.message || (decision.context?.local_first
+    node("span", "", identity.message || (decision.context?.local_first && suggestions
+      ? "Review song artwork. Recording and Artist IDs still require verification." : decision.context?.local_first
       ? "Review matching library artwork or search MusicBrainz." : "MusicBrainz identity lookup completed."))); host.append(identityBand);
   if (comp && decision.context?.musicbrainz_retry) {
     const info = decision.context.musicbrainz_retry;
@@ -4221,21 +4223,25 @@ function renderMusicBrainzWorkspace() {
   appendMusicBrainzAuthorityEditor(host, decision);
   if (comp) host.querySelector(".musicbrainz-authority-editor summary")?.after(authorityCard);
   const existing = decision.existingArtwork || [];
-  if (existing.some(Boolean)) {
+  if (existing.some(Boolean) || decision.context?.candidate_results) {
     const section = node("section", "musicbrainz-result-section existing");
     // Keep original prompt numbers even when grouping matching albums above other options.
     const albums = node("div", "musicbrainz-existing-grid");
     const other = node("div", "musicbrainz-existing-grid");
+    const candidates = node("div", "musicbrainz-existing-grid");
     existing.forEach((item, index) => {
-      if (!item) return;
-      const cards = comp && item.kind === "artist-album-cover" && item.comp_match === "navidrome" ? albums : other;
+      if (!item || (item.candidateNumber && (!item.image || !candidateVisible(item)))) return;
+      const cards = item.candidateNumber ? candidates :
+        comp && item.kind === "artist-album-cover" && item.comp_match === "navidrome" ? albums : other;
       const selected = decision.selectedExisting === index;
       const card = node("div", "musicbrainz-existing-card" + (selected ? " selected" : ""));
       card.setAttribute("role", "group");
       if (item.image) card.append(image(comp ? compPreviewSource(item.image) : item.image, "", item.title || "Existing Album artwork"));
       const details = [item.artist || trackArtist, item.year].filter(Boolean).join(" · ");
       card.append(node("strong", "", item.title || "Existing Album"), node("span", "", details),
-        node("small", "", item.related ? "Review cover · " + item.related
+        node("small", "", item.candidateNumber
+          ? [item.source, item.edition, item.width + " × " + item.height, item.recommended ? "Recommended" : item.policy_reason].filter(Boolean).join(" · ")
+          : item.related ? "Review cover · " + item.related
           : item.comp_match === "navidrome"
           ? (item.corroborated ? "Matched COMP artwork" : item.verified_comp ? "Verified COMP artwork" : item.kind === "embedded-track" ? "Existing COMP artwork" : "Artist album cover") + " · Navidrome song match"
           : item.comp_match === "isrc" ? "Existing COMP artwork · ISRC, artist and title match"
@@ -4284,6 +4290,51 @@ function renderMusicBrainzWorkspace() {
       const label = directAlbum ? "BEST MATCH · EXISTING SPLINED ALBUM ARTWORK"
         : albums.childElementCount ? "Other local artwork" : "Local artwork";
       section.append(node("h3", "", label), other);
+    }
+    if (suggestions) {
+      if (suggestions.albums?.length) {
+        const picker = node("div", "comp-song-albums");
+        const choose = node("select", "");
+        choose.setAttribute("aria-label", "Albums containing this song");
+        let group;
+        suggestions.albums.forEach((album, i) => {
+          if (!group || group.label !== album.group) {
+            group = node("optgroup", "");
+            group.label = album.group;
+            choose.append(group);
+          }
+          const option = node("option", "", [album.title, album.artist, album.edition].filter(Boolean).join(" · "));
+          option.value = String(i + 1);
+          option.selected = album.album_key === (decision.songAlbum || suggestions.selected_album);
+          group.append(option);
+        });
+        choose.onchange = () => { decision.songAlbum = suggestions.albums[choose.selectedIndex].album_key; };
+        const search = node("button", "musicbrainz-existing-select", "Find album artwork");
+        search.type = "button";
+        search.dataset.processingControl = "";
+        search.onclick = () => runAction(() => {
+          if (activeArtworkDecision() === decision && !state.queuedDecisionPending)
+            return submitQueuedDecision("__comp_album_" + choose.value + "__");
+        });
+        picker.append(choose, search);
+        section.append(node("h3", "", "Albums containing this song · " + suggestions.albums.length), picker);
+      }
+      section.append(node("h3", "", [suggestions.album || "Candidate artwork", candidates.childElementCount].join(" · ")));
+      if (candidates.childElementCount) section.append(candidates);
+      else section.append(node("p", "musicbrainz-empty", suggestions.candidates.length
+        ? "No covers match your candidate filters." : suggestions.albums?.length && !suggestions.selected_album
+          ? "Choose an album to search enabled sources." : "No artwork found from configured sources."));
+      if (suggestions.warnings?.length) section.append(node("p", "musicbrainz-empty", suggestions.warnings.join(" · ")));
+      if (suggestions.offer_nl) {
+        const market = node("button", "musicbrainz-existing-select", "Search iTunes NL");
+        market.type = "button";
+        market.dataset.processingControl = "";
+        market.onclick = () => runAction(() => {
+          if (activeArtworkDecision() === decision && !state.queuedDecisionPending)
+            return submitQueuedDecision("__comp_nl__");
+        });
+        section.append(market);
+      }
     }
     host.append(section);
   }
@@ -4570,6 +4621,7 @@ function musicBrainzExistingPreview(decision = activeArtworkDecision()) {
 function musicBrainzExistingCandidate(decision = activeArtworkDecision()) {
   const existing = musicBrainzExistingPreview(decision);
   if (!existing?.image) return null;
+  if (existing.candidateNumber) return existing;
   return {
     image: existing.image, source: existing.kind === "embedded-track" ? "Embedded matching track" : "Existing library album",
     name: existing.title || "Existing Album", width: Number(existing.width || 0), height: Number(existing.height || 0),
@@ -5024,8 +5076,9 @@ function selectedImage() {
     if (upscale?.sourceImage && upscale.sourceImage !== candidate.image) upscale = null;
     url = ($("artFit") && candidate.image === editableArtworkSource() && state.renderedPreview[activeFxTarget()]?.image)
       || upscale?.image || candidate.image;
-    type = candidate.source === "Embedded matching track" ? "Existing Embedded Cover" : "Existing Album Cover";
-    source = candidate.source; quality = upscale ? "Upscale Preview" : "SELECT EXISTING";
+    type = candidate.candidateNumber ? "Candidate cover" :
+      candidate.source === "Embedded matching track" ? "Existing Embedded Cover" : "Existing Album Cover";
+    source = candidate.source; quality = upscale ? "Upscale Preview" : candidate.candidateNumber ? "Candidate" : "SELECT EXISTING";
     if (url) showSquare(imageSource(url, queuedComp), candidateCaption(candidate).description);
   } else if (decision?.selected || (typeof uploadedCompArtwork === "function" && uploadedCompArtwork())) {
     candidate = decision?.selected || uploadedCompArtwork();

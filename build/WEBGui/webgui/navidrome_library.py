@@ -16,7 +16,7 @@ from PIL import Image, ImageChops, ImageOps
 
 from . import database, library
 from .comp_report_policy import artist_names_compatible
-from .navidrome_api import Navidrome
+from .navidrome_api import Navidrome, song_record
 from .setup import settings
 
 
@@ -74,7 +74,7 @@ class _CompSong(NamedTuple):
 
 
 class Directory:
-    def __init__(self, cfg, metadata, tracks):
+    def __init__(self, cfg, metadata, tracks, *, conflicting_credits=()):
         self.scope = cfg["navidrome"]
         self.music = Path(cfg["music"])
         self.artists = metadata["artists"]
@@ -139,8 +139,11 @@ class Directory:
                 self.comp.add(t.album_key)
         # Resolve once after seeing the whole import, so conflicting credits
         # cannot join distinct artist rows or depend on track order.
+        self.conflicting_credits = set(conflicting_credits)
         for key, ids in credit_ids.items():
-            if len(ids) == 1:
+            if len(ids) > 1:
+                self.conflicting_credits.add(key)
+            elif key not in self.conflicting_credits:
                 self.identities[key] = next(iter(ids))
         review_targets = defaultdict(set)
         self.title_reviews = defaultdict(dict)
@@ -439,13 +442,15 @@ class Directory:
                            f"eligible_evidence={verified} no_eligible_evidence={missing} "
                            f"corroborated={len(additional)}")
 
-    def song_matches(self, connection, track, *, review=False):
-        """Look up this imported song, with artist albums before saved COMP fronts."""
-        path = Path(track.path)
-        dest = connection.raw.execute(
+    def _destination(self, connection, relative):
+        return connection.raw.execute(
             "SELECT title, artist, recording, album_key, participants, song_key, source_track FROM public.tracks "
-            "WHERE path=%s AND compilation=1", (path.relative_to(self.music).as_posix(),)
+            "WHERE path=%s AND compilation=1", (relative,)
         ).fetchone()
+
+    def song_matches(self, connection, track, *, review=False):
+        """Look up this song, with artist albums before saved COMP fronts."""
+        dest = self._destination(connection, Path(track.path).relative_to(self.music).as_posix())
         if not dest:
             return None
         meta = json.loads(dest["participants"])
@@ -588,7 +593,9 @@ class Directory:
                 album_artist=metadata.get("album_artist") or source["artist"],
                 source_album_key=source["album_key"], year=str(metadata.get("date") or "")[:4],
                 match_keys=sorted(self.comp_by_album.get(source["album_key"], ())) if exact else [],
-                musicbrainz_albumid=source["release_id"], cover_path=str(cover) if cover else "",
+                musicbrainz_albumid=source["release_id"],
+                musicbrainz_releasegroupid=metadata.get("mbz_release_group_id") or "",
+                cover_path=str(cover) if cover else "",
                 embedded_track=not cover, kind="artist-album-cover-title" if related else "artist-album-cover",
                 related=related, comp_match="navidrome" if exact else ""))
         return results
@@ -680,6 +687,99 @@ class Directory:
                       ON CONFLICT(singleton) DO UPDATE SET fingerprint=excluded.fingerprint,
                       refreshed=excluded.refreshed""", (self.scope, str(self.music), self.fingerprint, now))
         self.updated = now
+
+
+class _LiveSongs(Directory):
+    """Operation-scoped Navidrome rows. Only completion evidence comes from SPLINED."""
+
+    def __init__(self, cfg, artists, tracks, conflicting_credits):
+        # A partial artist response cannot clear an already known ambiguity.
+        super().__init__(cfg, {"artists": artists, "sha256": ""}, tracks,
+                         conflicting_credits=conflicting_credits)
+        self.rows = {t.path: vars(t) for t in tracks}
+
+    def _destination(self, connection, relative):
+        row = self.rows.get(relative)
+        return row if row and row["compilation"] else None
+
+    def saved_fronts(self, connection, track, recording, title):
+        """Keep recording and ISRC review scoped to files returned by Navidrome."""
+        target = self._destination(connection, Path(track.path).relative_to(self.music).as_posix())
+        if not target or target["song_key"]:
+            return []
+        paths = [str(self.music / row["path"]) for row in self.rows.values() if row["compilation"]]
+        same_title = [str(self.music / row["path"]) for row in self.rows.values()
+                      if title and row["title"].casefold() == title.casefold()]
+        return connection.raw.execute("""
+            SELECT track_path, recording_mbid, artist_mbid, release_mbid, artwork_sha256, source_kind
+            FROM splined_workspace.compilation_track_artwork
+            WHERE outcome IN ('embedded-replaced','embedded-existing') AND track_path=ANY(%s)
+              AND (lower(recording_mbid)=%s OR track_path=ANY(%s))
+            ORDER BY (lower(recording_mbid)=%s) DESC, applied_at DESC, track_path
+        """, (paths, recording, same_title, recording)).fetchall()
+
+    def _song_sources(self, connection, keys, exclude_album=""):
+        rows = [r for r in self.rows.values() if r["song_key"] in keys and r["album_key"] != exclude_album]
+        paths = [str(self.music / r["path"]) for r in rows if r["compilation"]]
+        saved = {r["track_path"]: r for r in connection.raw.execute("""
+            SELECT track_path, release_mbid AS saved_release, outcome, source_kind,
+                   artist_mbid AS saved_artists, recording_mbid AS saved_recording, artwork_sha256
+            FROM splined_workspace.compilation_track_artwork WHERE track_path=ANY(%s)
+        """, (paths,))} if paths else {}
+        results = []
+        for row in sorted(rows, key=lambda r: (r["compilation"], r["album_key"], r["path"])):
+            evidence = saved.get(str(self.music / row["path"]), {})
+            valid = (evidence.get("outcome") in ("embedded-existing", "embedded-replaced")
+                     and evidence["source_kind"] != "operator-accepted-existing-artwork"
+                     and (not row["recording"] or row["recording"] == (evidence["saved_recording"] or "").lower()))
+            results.append(dict(
+                row, outcome=evidence.get("outcome"), source_kind=evidence.get("source_kind"),
+                saved_release=evidence.get("saved_release"), saved_artists=evidence.get("saved_artists"),
+                saved_recording=evidence.get("saved_recording"),
+                artwork_sha256=evidence["artwork_sha256"] if valid else None))
+        return results
+
+
+def comp_directory(catalog, keys):
+    index = catalog.navidrome_directory
+    if not index or not catalog.navidrome_connected:
+        return index
+    keys = set(keys)
+    cfg = {"music": index.music, "comp_folder": index.comp_folder, "navidrome": index.scope}
+    artists, tracks, paths = {}, {}, set()
+    try:
+        for row in Navidrome(catalog, cfg).comp_songs(keys, index.identities, core._check_request_cancelled):
+            key = row["id"]
+            if key in tracks:
+                continue
+            if key in keys and index.track_locations.get(key) != (f'nd:{index.scope}:{row["albumId"]}', row["path"]):
+                raise ValueError("Navidrome target changed")
+            if row["path"] in paths:
+                raise ValueError("Ambiguous track")
+            if Path(row["path"]).suffix.lower() not in library.FORMATS:
+                continue
+            # Keep the full credit set (including conflicts on other songs).
+            # Only open files for matches, through the existing mapped-path checks.
+            rel = row["path"]
+            if (not rel or ":" in rel or "\\" in rel or Path(rel).anchor or ".." in Path(rel).parts
+                    or Path(rel).as_posix() != rel):
+                raise ValueError("Invalid track path")
+            record = song_record(row)
+            for credit in [*row["participants"]["artist"], *row["participants"].get("albumartist", []),
+                           {"id": row["artistId"], "name": row["artist"]},
+                           {"id": row["albumArtistId"], "name": row.get("albumArtist")}]:
+                artist = credit["id"]
+                artists.setdefault(artist, index.artists.get(artist) or {"name": credit.get("name") or ""})
+            tracks[key] = library.track_record(cfg, rel, record)
+            paths.add(row["path"])
+        if not keys.issubset(tracks):
+            raise ValueError("Navidrome track unavailable")
+        live = _LiveSongs(cfg, artists, list(tracks.values()), index.conflicting_credits)
+        core.debug_log(f"comp.local.navidrome live targets={len(keys)} relevant_songs={len(tracks)}")
+        return live
+    except (AttributeError, KeyError, TypeError, OSError, ValueError):
+        core.debug_log(f"comp.local.navidrome unavailable targets={len(keys)}")
+        raise ValueError("Live Navidrome song search unavailable. Check the connection and refresh the library.") from None
 
 
 def saved_directory(db, cfg):

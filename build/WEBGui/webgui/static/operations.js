@@ -767,7 +767,9 @@ async function writeArtwork() {
       && Number.isInteger(decision.selectedExisting)) {
       const prepared = typeof activeCompPrepared === "function" ? activeCompPrepared() : null;
       const value = JSON.stringify({
-        action: "webgui-embed-existing", number: decision.selectedExisting + 1,
+        ...(existing.candidateNumber
+          ? {action: "webgui-embed-candidate", number: existing.candidateNumber, source_image: existing.image}
+          : {action: "webgui-embed-existing", number: decision.selectedExisting + 1}),
         artwork: {image: fitted || existing.image, adjustments: state.fx.comp || {}, upscale: !!state.upscalePreview,
           ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
       });
@@ -1132,6 +1134,9 @@ async function searchAlbum(releaseId = null, signal = null, review = null, retry
     $("compareCovers").checked = false;
     $("taskChoices").scrollTop = 0;
   }
+  presentAlbumCandidates(id, result, review);
+};
+function presentAlbumCandidates(id, result, review = null) {
   state.albumSearchActive = true; state.albumSearchAlbumId = id;
   state.albumSearchCandidates = [...(state.album.candidates || []), ...result.candidates];
   state.candidates = state.albumSearchCandidates; state.sourceDiagnostics = result.warnings || []; resetCandidateFilters();
@@ -1139,7 +1144,8 @@ async function searchAlbum(releaseId = null, signal = null, review = null, retry
   renderSources(); renderCandidates(); renderReview();
   const warnings = result.warnings || [];
   const filtered = review && !$("candidateGrid").querySelector(".candidate-card");
-  setStatus((review ? "MusicBrainz Album selected · " : "") + result.candidates.length +
+  setStatus((result.musicbrainz_retry?.message?.includes("503") ? "MusicBrainz 503 · " :
+    review ? "MusicBrainz Album selected · " : "") + result.candidates.length +
     " online candidates" + (filtered ? " · Check Candidate Filter" : "") +
     (warnings.length ? " · " + warnings.join("; ") : ""));
 };
@@ -2408,14 +2414,14 @@ async function selectExistingMusicBrainzArtwork(index) {
   clearCompDerivedPreview();
   decision.selectedExisting = index;
   decision.selectedResult = null;
-  if (typeof displayProfiles !== "undefined" && displayProfiles.adaptive()) {
+  if (existing.candidateNumber || (typeof displayProfiles !== "undefined" && displayProfiles.adaptive())) {
     decision.selected = null;
     decision.hoveredResult = null;
   }
   decision.hoveredExisting = null;
   renderMusicBrainzWorkspace();
   renderReview();
-  setStatus(`Existing library artwork selected · ${existing.title || "Existing Album"} · Upscale Preview, edit, or EMBED Comp`, "ready");
+  setStatus(`${existing.candidateNumber ? "Candidate" : "Existing library artwork"} selected · ${existing.title || "Existing Album"} · Upscale Preview, edit, or EMBED Comp`, "ready");
   autoCompThumbnail(decision);
 }
 async function useSelectedExistingMusicBrainzArtwork() {
@@ -2510,10 +2516,15 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
   const samePrompt = currentDecision?.jobId === job.id && currentDecision?.nonce === prompt.nonce;
   const preserveSelection = samePrompt && currentDecision?.kind === "musicbrainz-results";
   if (preserveSelection && typeof document !== "undefined"
-      && document.activeElement?.closest(".musicbrainz-authority-fields")) return;
+      && document.activeElement?.closest(".musicbrainz-authority-fields, .comp-song-albums")) return;
   const existingArtwork = (job.progress?.current?.musicbrainz_existing?.items || []).map(item =>
     job.kind === "comp" && !["embedded-track", "artist-album-cover", "artist-album-cover-title"].includes(item?.kind)
       ? null : item);
+  const found = job.kind === "comp" && prompt.context?.candidate_results;
+  if (found) {
+    found.candidates.forEach((item, index) => existingArtwork.push({...item, kind: "cover",
+      title: item.title || found.album, artist: item.artist || found.artist, candidateNumber: index + 1}));
+  }
   const preferred = state.compPreferredAlbum;
   const preferredIndex = preferred && preferred.scope === compPreferenceScope(job.payload)
     ? existingArtwork.findIndex(item => compPreferenceSource(item) && item.album_ref === preferred.albumRef)
@@ -2528,6 +2539,7 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
     jobId: job.id, jobKind: job.kind, nonce: prompt.nonce, kind: "musicbrainz-results", context,
     payload: job.payload || {}, previousCandidates, previousSourceDiagnostics,
     selected: preserveSelection && currentDecision.selected?.uploaded ? currentDecision.selected : null,
+    songAlbum: preserveSelection ? currentDecision.songAlbum : null,
     options: preserveSelection ? currentDecision.options : [...options],
     selectedResult: preserveSelection ? currentDecision.selectedResult : null,
     hoveredResult: null,
@@ -2546,7 +2558,7 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
     && !context.local_first && context.identity?.status !== "valid";
   if (verifyPreferred || (!samePrompt && pendingIdentity)) review.selectedExisting = null;
   state.workspace = "find";
-  state.candidates = [];
+  state.candidates = found?.candidates || [];
   state.sourceDiagnostics = state.queuedDecision.diagnostics;
     if (!state.candidateFilterLocked) state.activeSource = "";
     state.compare.clear(); resetCandidateFilters();
@@ -2560,7 +2572,7 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
     String(Array.isArray(item) ? item[1] : item?.message || item || ""))
     .find(message => message.includes("has no artwork candidates"));
   const message = context.local_first
-    ? "Matching library artwork · " + (track || "review existing or search MusicBrainz")
+    ? (found?.albums?.length ? "Review song artwork · " : "Matching library artwork · ") + (track || "review existing or search MusicBrainz")
     : artworkMiss
     ? `${artworkMiss} · ${options.length} MusicBrainz ${options.length === 1 ? "result remains" : "results remain"}${track ? ` for ${track}` : ""}`
     : identity.status === "valid"
@@ -5066,6 +5078,14 @@ async function chooseMusicBrainz(signal = null, advanced = null, retry = false) 
   if (!matches || request !== state.searchRequest || state.album?.id !== album.id) return;
   if (scanReview && (activeArtworkDecision() !== current || !processingPromptReady(processingQueueJob()))) return;
   state.albumSearchChoice = null;
+  if (!Array.isArray(matches) && matches.musicbrainz_retry && Array.isArray(matches.candidates)) {
+    if (scanReview) {
+      state.queuedDecision = {...scanReview, kind: "candidates", alternateRelease: true,
+        selected: null, selectedResult: null, hoveredResult: null};
+    } else if (current) clearQueuedDecision();
+    presentAlbumCandidates(album.id, matches);
+    return;
+  }
   state.queuedDecision = {
     jobId: "", jobKind: "direct-musicbrainz", nonce: "", kind: "musicbrainz-results", scanReview,
     context: {

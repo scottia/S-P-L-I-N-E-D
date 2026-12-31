@@ -587,6 +587,9 @@ html[data-theme=light] dialog.local-match-dialog[open]{
 .musicbrainz-results-controls>strong{color:var(--text);font-size:11px}.musicbrainz-filters{display:flex;gap:5px}.musicbrainz-filter{display:flex;align-items:center;gap:4px;color:var(--muted);font-size:10px}
 .musicbrainz-result-section{margin-top:6px}.musicbrainz-result-section>h3{padding:4px 5px;border:1px solid var(--line);border-radius:3px;background:var(--selected);color:var(--cyan);font-size:10px}
 .musicbrainz-result-section.existing>h3{color:var(--green)}
+.comp-song-albums{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0}
+.comp-song-albums select{min-width:0;flex:1 1 180px;min-height:36px;font:inherit}
+.comp-song-albums button{min-height:36px;padding:4px 12px}
 .musicbrainz-family{margin-top:5px}.musicbrainz-family h4{padding:4px 5px;color:var(--green);font-size:11px}
 .musicbrainz-release-row{display:flex;width:100%;align-items:center;gap:7px;margin:3px 0;padding:6px 8px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--text);text-align:left}
 .musicbrainz-release-row:hover,.musicbrainz-release-row.selected{border-color:var(--cyan);background:var(--selected)}.musicbrainz-release-row.current{border-color:var(--green)}

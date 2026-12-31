@@ -8,10 +8,11 @@ import splined as core
 import splined_scan as scan
 
 from .catalog import inside
+from .navidrome_library import comp_directory
 
 
-def sources(service, keys, cache, *, include_reviews=False):
-    directory = service.catalog.navidrome_directory
+def sources(service, keys, cache, *, include_reviews=False, directory=None):
+    directory = directory or comp_directory(service.catalog, keys)
     if not directory:
         return {}
     with closing(service.catalog.connect()) as db:
@@ -53,7 +54,9 @@ def sources(service, keys, cache, *, include_reviews=False):
             if not source.get("embedded_track"):
                 folders[album] = source
         source["match_keys"].update(matches)
-        if not row["compilation"] and core.valid_mbid(row["release_id"] or ""):
+        if (not row["compilation"] and core.valid_mbid(row["release_id"] or "")
+                and service.catalog.navidrome_directory.contains_track(
+                    album, row["source_track"], str(service.runtime.music / row["path"]))):
             source["originals"][row["source_track"]] = (row, matches)
     return offers
 
@@ -71,7 +74,10 @@ def describe(service, artist_id, targets, cache, *, count_only=False):
                 raise ValueError("This COMP report changed. Reload it before matching.")
             keys.add(key)
     result = []
-    for ref, source in sources(service, keys, cache, include_reviews=True).items():
+    if not keys:
+        return []
+    directory = comp_directory(service.catalog, keys)
+    for ref, source in sources(service, keys, cache, include_reviews=True, directory=directory).items():
         if count_only:
             result.append(dict(keys=sorted(source["match_keys"])))
             continue
@@ -140,7 +146,8 @@ def apply(service, payload, adapter, cache):
     choices = payload["local_matches"]
     if not isinstance(choices, list) or not choices:
         raise ValueError("Choose at least one local match")
-    available = sources(service, keys, cache)
+    directory = comp_directory(service.catalog, keys)
+    available = sources(service, keys, cache, directory=directory)
     selected, verified = set(), set()
     plans = []
     for choice in choices:
@@ -167,7 +174,8 @@ def apply(service, payload, adapter, cache):
     for source, choice, original in plans:
         service._embed_comp_matches(payload.get("artist_id", ""), choice["track_keys"][0],
                                     source, choice, adapter, applied, results,
-                                    report_album_id=payload["album_id"], original=original, batch_scope=scope)
+                                    report_album_id=payload["album_id"], original=original, batch_scope=scope,
+                                    match_directory=directory)
         if original:
             originals += len(original[1])
     return dict(installed=len(results), originals=originals, verified=sum(r["completed"] for r in results))

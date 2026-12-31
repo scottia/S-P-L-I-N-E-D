@@ -2727,6 +2727,7 @@ def discover_itunes(
     config_file: Path,
     cfg: dict[str, Any],
     rel: Release,
+    *, allow_siblings: bool = True,
 ) -> list[Ref]:
     # First use any Apple relationship already attached to the exact MB release.
     exact_ids: list[str] = []
@@ -2797,6 +2798,8 @@ def discover_itunes(
     # Search can miss catalog albums that are nevertheless linked from
     # MusicBrainz. Browse sibling releases in the exact release group and use
     # their Apple Music/iTunes relationships as direct collection IDs.
+    if not allow_siblings:
+        return []
     sibling_ids = _mb_release_group_apple_ids(http, config_file, cfg, rel)
     debug_log(
         f"itunes.mb_sibling_ids release_group={rel.release_group_id or ''} "
@@ -3026,7 +3029,7 @@ def discover_lastfm(http: Http, config_file: Path, cfg: dict[str, Any], rel: Rel
         if d.get("error") == 10 or r.status_code in {401, 403}: raise SplinedError("Last.fm API credentials were rejected.")
         if d.get("error"): raise SplinedError(f"Last.fm API error {d.get('error')}: {d.get('message','unknown error')}")
         return d.get("album") if isinstance(d.get("album"), dict) else None
-    album = request({"mbid": rel.mbid})
+    album = request({"mbid": rel.mbid}) if rel.mbid else None
     if album:
         refs = lastfm_refs(album)
         if refs: return refs
@@ -3506,6 +3509,7 @@ def discover_all(
     rel: Release,
     sources: list[str],
     queried_sources: set[str] | None = None,
+    *, mb_failover: bool = False,
 ) -> tuple[list[Ref], list[tuple[str, str]]]:
     preview = scan_preview()
 
@@ -3530,7 +3534,8 @@ def discover_all(
             if source == "deezer":
                 found = discover_deezer(http, rel)
             elif source == "itunes":
-                found = discover_itunes(http, config_file, cfg, rel)
+                found = (discover_itunes(http, config_file, cfg, rel, allow_siblings=False)
+                         if mb_failover else discover_itunes(http, config_file, cfg, rel))
             elif source == "fanarttv":
                 found = discover_fanart(http, config_file, cfg, rel)
             elif source == "lastfm":

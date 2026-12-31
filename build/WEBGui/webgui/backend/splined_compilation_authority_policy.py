@@ -312,6 +312,7 @@ def local_artwork_rows(
     original_track: Any | None = None,
     album_tracks: dict[Path, list[Any]] | None = None,
     catalog=None,
+    match_directory=None,
 ) -> list[dict[str, Any]]:
     """Offer matching local Artist Albums and verified embedded front art."""
     current_track = Path(str(getattr(track, "path", "") or ""))
@@ -346,9 +347,10 @@ def local_artwork_rows(
         connection = catalog.connect()
     seen = {item["track_path"].casefold() for item in found}
     try:
-        if include_artist_albums and (directory := getattr(catalog, "navidrome_directory", None)):
+        if include_artist_albums and (directory := match_directory or getattr(catalog, "navidrome_directory", None)):
             matches = directory.song_matches(connection, original_track or track, review=True)
-            found[:0] = directory.local_covers(connection, current_track, recording, linked_release, matches=matches)
+            if matches is not None or match_directory is None:
+                found[:0] = directory.local_covers(connection, current_track, recording, linked_release, matches=matches)
             if matches is not None:
                 return found
         elif include_artist_albums:
@@ -370,15 +372,20 @@ def local_artwork_rows(
         # same indexed title. An ISRC links artwork, never Recording IDs.
         isrc = _track_isrc(track)
         matches = []
-        for event in connection.execute("""
-            SELECT a.track_path, a.recording_mbid, a.artist_mbid, a.release_mbid,
-                   a.artwork_sha256, a.source_kind
-            FROM compilation_track_artwork a
-            WHERE a.outcome IN ('embedded-replaced','embedded-existing')
-              AND (lower(a.recording_mbid)=? OR (? AND a.track_path IN
-                   (SELECT path FROM tracks WHERE lower(title)=lower(?))))
-            ORDER BY (lower(a.recording_mbid)=?) DESC, a.applied_at DESC, a.track_path
-        """, (recording, bool(isrc and title.strip() and not linked_release), title, recording)):
+        if match_directory is not None:
+            events = match_directory.saved_fronts(connection, track, recording,
+                                                  title if isrc and not linked_release else "")
+        else:
+            events = connection.execute("""
+                SELECT a.track_path, a.recording_mbid, a.artist_mbid, a.release_mbid,
+                       a.artwork_sha256, a.source_kind
+                FROM compilation_track_artwork a
+                WHERE a.outcome IN ('embedded-replaced','embedded-existing')
+                  AND (lower(a.recording_mbid)=? OR (? AND a.track_path IN
+                       (SELECT path FROM tracks WHERE lower(title)=lower(?))))
+                ORDER BY (lower(a.recording_mbid)=?) DESC, a.applied_at DESC, a.track_path
+            """, (recording, bool(isrc and title.strip() and not linked_release), title, recording))
+        for event in events:
             path = Path(str(event["track_path"] or ""))
             release = str(event["release_mbid"] or "").casefold()
             digest = str(event["artwork_sha256"] or "")

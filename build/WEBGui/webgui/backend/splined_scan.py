@@ -1229,6 +1229,25 @@ def _uploaded_comp_choice(payload: Any):
     }
 
 
+def _failover_album(local_rows, results, parent, comp_title=""):
+    """Use a real album relationship even if its folder has no usable cover."""
+    for row in local_rows:
+        if (row.get("kind") == "artist-album-cover" and row.get("comp_match") == "navidrome"
+                and not row.get("related") and row.get("album_name") and row.get("album_artist")
+                and Path(row["track_path"]).parent != parent):
+            release = core.compilation_release_from_local(row)
+            release.mbid = core.valid_mbid(release.mbid) or ""
+            release.release_group_id = core.valid_mbid(release.release_group_id)
+            return release
+    # Partial MB results can still contain an eligible edition. Keep their
+    # existing order. A title suggestion alone cannot pick a remote edition.
+    for item in results:
+        if (item.match_basis == "exact-recording" and item.release_title and item.release_artist
+                and core.valid_mbid(item.release_mbid) and not core.same_text(item.release_title, parent.name)
+                and not core.same_text(item.release_title, comp_title or "")):
+            return core.compilation_release_from_candidate(item)
+
+
 def _manual_choose_release(
     items: list[Any],
     *,
@@ -1245,6 +1264,9 @@ def _manual_choose_release(
     verified_recording_id: str = "",
     discovery_artist_ids: str = "",
     musicbrainz_retry: dict | None = None,
+    candidate_results: dict | None = None,
+    more_songs: Any | None = None,
+    search_album: Any | None = None,
 ) -> tuple[str, Any | None, dict[str, Any]]:
     options = _manual_discovery_options(
         items,
@@ -1266,7 +1288,8 @@ def _manual_choose_release(
         )
     while True:
         raw_answer = core.read_input(
-            "Review existing library artwork" if local_first else "    MusicBrainz release #: ",
+            ("Review song artwork" if candidate_results else "Review existing library artwork")
+            if local_first else "    MusicBrainz release #: ",
             kind="musicbrainz-results",
             advanced_search=advanced_search,
             options=options,
@@ -1304,8 +1327,33 @@ def _manual_choose_release(
             can_back=bool(can_back),
             local_first=local_first,
             musicbrainz_retry=musicbrainz_retry,
+            candidate_results=candidate_results,
         ).strip()
         answer = raw_answer.lower()
+        selection = re.fullmatch(r"__comp_album_([0-9]{1,3})__", answer)
+        if selection and search_album and candidate_results:
+            albums = candidate_results.get("albums", [])
+            number = int(selection.group(1))
+            if not 1 <= number <= len(albums):
+                raise ValueError("Choose an album returned for this song.")
+            album = albums[number - 1]
+            found = search_album(album, not musicbrainz_retry)
+            candidate_results.update(found, selected_album=album["album_key"])
+            continue
+        if answer == "__comp_nl__" and more_songs and candidate_results and candidate_results.get("offer_nl"):
+            extra = more_songs()
+            candidate_results["offer_nl"] = False
+            if extra:
+                from webgui.comp_songs import album_choices
+                albums = album_choices(candidate_results["albums"] + extra["albums"])
+                candidate_results["albums"] = albums
+                if not candidate_results.get("selected_album"):
+                    covers = {item["album_key"]: item for item in extra["candidates"]}
+                    covers.update({item["album_key"]: item for item in candidate_results["candidates"]
+                                   if item.get("album_key")})
+                    candidate_results["candidates"] = [covers[a["album_key"]] for a in albums if a["album_key"] in covers]
+                candidate_results["warnings"].extend(extra["warnings"])
+            continue
         if answer in {"__cancel__", "__manual_album_exit__"}:
             return "exit-album", None, {}
         if answer == "__manual_candidates__":
@@ -1322,6 +1370,23 @@ def _manual_choose_release(
             payload = None
         if uploaded := _uploaded_comp_choice(payload):
             return "uploaded", uploaded[0], uploaded[1]
+        if isinstance(payload, dict) and payload.get("action") == "webgui-embed-candidate":
+            choices = (candidate_results or {}).get("candidates", [])
+            number = payload.get("number")
+            if type(number) is not int or not 1 <= number <= len(choices):
+                raise ValueError("Candidate changed. Review the track again.")
+            item = choices[number - 1]
+            if not item.get("image") or item["image"] != payload.get("source_image"):
+                raise ValueError("Candidate image changed. Review the track again.")
+            # Same prepared-image, readback and original-credit checks as a
+            # manual picture. A provider result supplies no release authority.
+            choice = _uploaded_comp_choice(dict(payload, action="webgui-embed-upload"))
+            if not choice:
+                raise ValueError("Choose a valid candidate image")
+            candidate, changes = choice
+            candidate.ref.source = item["provider"]
+            candidate.ref.id = "candidate"
+            return "candidate", candidate, changes
         if isinstance(payload, dict) and payload.get("action") == "manual-advanced-search":
             return "advanced-search", None, payload
         if (
@@ -1602,6 +1667,9 @@ def run_manual_compilation_album(
     embed_matching_tracks: Any | None = None,
     local_artwork_lookup: Any | None = None,
     local_artist_lookup: Any | None = None,
+    candidate_failover: Any | None = None,
+    song_candidates: Any | None = None,
+    search_song_album: Any | None = None,
     verify_comp_identity: Any | None = None,
     musicbrainz_results_first: bool = False,
     selected_artist_name: str = "",
@@ -1767,6 +1835,8 @@ def run_manual_compilation_album(
         authority_completion_validated = False
         retry_musicbrainz = False
         retry_identity = None
+        candidate_results = None
+        song_checked = failover_checked = False
         leave_track_unchanged = False
 
         while True:
@@ -1806,6 +1876,7 @@ def run_manual_compilation_album(
                     album_tracks=state.setdefault("comp_local_album_tracks", {}),
                 )
                 library_candidates = sum(bool(row.get("source_album_key")) for row in discovery_existing_rows)
+                album_rows = discovery_existing_rows
                 discovery_existing_rows = _manual_emit_existing_artwork(
                     discovery_existing_rows,
                     cache,
@@ -1829,6 +1900,16 @@ def run_manual_compilation_album(
                     and not discovery_results and bool(discovery_existing_rows)
                     and comp_report_policy()["existing_artwork"]["show_before_remote_search"]
                 )
+                if (song_candidates and not song_checked and not remote_search_requested
+                        and not local_review and not local_first and not discovery_results
+                        and advanced_search is None and not authority_edit_pending
+                        and ("itunes" in sources or "lastfm" in sources)
+                        and not _failover_album(album_rows, [], album.path)):
+                    song_checked = True
+                    candidate_results = song_candidates(track, sources, "US")
+                    # Pause for review. A suggestion cannot certify any ID.
+                    if candidate_results and candidate_results["albums"]:
+                        local_first = True
                 if not local_first and advanced_search is None and not discovery_results and cache_key in discovery_cache:
                     discovery_results = list(discovery_cache[cache_key])
                     discovery_identity = identity_cache.get(cache_key)
@@ -1922,6 +2003,27 @@ def run_manual_compilation_album(
                             cache,
                             str(cfg.get("output", {}).get("file_name") or "cover"),
                         )
+                if (candidate_failover and lookup.candidate_failover and not local_first
+                        and advanced_search is None and not authority_edit_pending and not failover_checked):
+                    failover_checked = True
+                    candidate_album = _failover_album(album_rows, discovery_results, album.path, track.album)
+                    if not candidate_album and (candidate_results or {}).get("lastfm"):
+                        hint = candidate_results["lastfm"]
+                        candidate_album = core.Release("", hint["title"], hint["artist"], None, None)
+                    if candidate_album:
+                        additional = candidate_failover(candidate_album, lookup, song_album=bool(
+                            (candidate_results or {}).get("lastfm") and not candidate_album.mbid))
+                        if candidate_results:
+                            # Preserve the original labels when combining two searches.
+                            for candidate in candidate_results["candidates"]:
+                                candidate.setdefault("artist", candidate_results.get("artist"))
+                                candidate.setdefault("title", candidate_results.get("album"))
+                            additional["candidates"] = candidate_results["candidates"] + additional["candidates"]
+                            for field in ("offer_nl", "lastfm", "albums"):
+                                additional[field] = candidate_results.get(field)
+                        candidate_results = additional
+                    else:
+                        core.debug_log("candidate.failover skipped=no-linked-album")
                 diagnostics = [search_error, *(getattr(discovery_identity, "warnings", ()) or ())]
                 http_codes = sorted(set(re.findall(r"\bHTTP\s+(\d{3})\b", " ".join(map(str, diagnostics)))))
                 core.debug_log(
@@ -2012,6 +2114,10 @@ def run_manual_compilation_album(
                         verified_recording_id=authority["recording_id"] if authority_completion_validated else "",
                         discovery_artist_ids=artist_discovery_ids,
                         musicbrainz_retry=lookup.retry_info(),
+                        candidate_results=candidate_results,
+                        more_songs=(lambda: song_candidates(track, sources, "NL")) if song_candidates else None,
+                        search_album=(lambda item, allow_mb: search_song_album(item, sources, allow_mb))
+                        if search_song_album else None,
                     )
                     if decision == "retry-musicbrainz":
                         # Only the next Retry on this track can continue the
@@ -2028,6 +2134,7 @@ def run_manual_compilation_album(
                         remote_search_requested = True
                         continue
                     if decision == "advanced-search":
+                        candidate_results = None
                         if getattr(discovery_identity, "artist_status", "") == "valid":
                             advanced_artist_id = discovery_identity.focused_artist_mbid or ""
                             advanced_artist_name = discovery_identity.friendly_artist or ""
@@ -2047,7 +2154,9 @@ def run_manual_compilation_album(
                         resolved_tracks += 1
                         leave_track_unchanged = True
                         break
-                    if decision == "uploaded":
+                    if decision in ("uploaded", "candidate"):
+                        if decision == "candidate":
+                            release = None
                         selected = discovered_item
                         selected_artwork_request = changes["webgui_artwork"]
                         break
@@ -2088,6 +2197,7 @@ def run_manual_compilation_album(
                         leave_track_unchanged = True
                         break
                     if decision == "requery":
+                        candidate_results = None
                         advanced_search = None
                         remote_search_requested = True
                         new_values = {

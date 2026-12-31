@@ -308,6 +308,146 @@ class ProviderRequests(TestCase):
         for first, second in zip(starts, starts[1:]):
             self.assertGreaterEqual(second - first + 1e-8, options["min_delay"])
 
+    def test_only_an_exhausted_503_enables_candidate_failover(self):
+        for index, (responses, expected) in enumerate([
+            ([reply(503), reply(200)], False), ([reply(503)] * 4, True),
+            ([reply(429)], False), ([requests.ReadTimeout()] * 4, False),
+            ([reply(503, **{"Retry-After": "9"})], False),
+        ]):
+            with self.subTest(index=index), providers.musicbrainz_lookup() as lookup:
+                self.http.get.reset_mock()
+                self.http.get.side_effect = responses
+                self.lookup(str(index))
+                self.assertEqual(self.http.get.call_count, len(responses))
+                self.assertEqual(lookup.candidate_failover, expected)
+                self.advance(10)
+
+    def test_album_503_uses_enabled_sources_after_last_attempt_and_retains_retry(self):
+        service = object.__new__(Services)
+        service.catalog = Mock()
+        service.catalog.is_fallback_album.return_value = False
+        service.runtime = Mock()
+        service.runtime.cfg = {"sources": {"cover_sources": ["itunes", "musicbrainz", "deezer"],
+                                           "exclude_cover_sources": ["deezer"]}}
+        release = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+        service.album_row = Mock(return_value=dict(musicbrainz_albumid=release, musicbrainz_releasegroupid="",
+                                                  album_name="Record", artist_name="Artist", track_count=7))
+        for action in (service.musicbrainz, service.search_album):
+            self.http.get.reset_mock()
+            self.http.get.side_effect = [reply(503)] * 4
+            with patch.object(core, "Http", return_value=self.http), \
+                    patch.object(core, "musicbrainz_settings", return_value=self.options), \
+                    patch.object(core, "mb_headers", return_value=({}, None)), \
+                    patch.object(service, "_album_candidates", return_value={"candidates": []}) as search, \
+                    providers.musicbrainz_lookup():
+                result = action("a")
+            self.assertEqual(self.http.get.call_count, 4)
+            self.assertEqual(search.call_args.args[1].mbid, release)
+            self.assertEqual(search.call_args.args[2], ["itunes", "musicbrainz"])
+            self.assertTrue(search.call_args.kwargs["mb_failover"])
+            self.assertIn("503", result["musicbrainz_retry"]["message"])
+
+    def test_album_picture_search_obeys_sources_without_authorizing_the_track(self):
+        service = object.__new__(Services)
+        service.runtime = Mock()
+        enabled = ["itunes", "deezer", "lastfm", "fanarttv", "coverartarchive", "musicbrainz"]
+        service.runtime.cfg = {"sources": {"cover_sources": enabled, "exclude_cover_sources": ["deezer"]}}
+        album = dict(title="First", artist="Artist", album_key="itunes:1")
+        release = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+        group = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
+        rows = [dict(title="First", artist="Other"), dict(title="First (Deluxe)", artist="Artist",
+                                                         id=release, release_group_id=group)]
+        with patch.object(core, "musicbrainz_search_releases", return_value=rows) as mb, \
+                patch.object(service, "_album_candidates", side_effect=lambda *a, **k: dict(candidates=[])) as find:
+            service._selected_song_album(album, {}, enabled, allow_mb=False)
+            mb.assert_not_called()
+            self.assertEqual(find.call_args.args[2], ["itunes"])
+            result = service._selected_song_album(album, {}, enabled, allow_mb=True)
+            mb.assert_called_once()
+            self.assertEqual(find.call_args.args[1].mbid, release)
+            self.assertEqual(find.call_args.args[2], ["itunes", "fanarttv", "coverartarchive", "musicbrainz"])
+            self.assertNotIn("recording_mbid", result)
+            self.assertNotIn("release_mbid", result)
+
+    def test_song_album_choices_group_all_matches_without_requiring_parent_title(self):
+        from webgui import comp_songs
+        track = Mock(artist="Prince", title="Song", album="Annual chart")
+        def row(i, title, **overrides):
+            return dict(dict(collectionId=i, kind="song", artistName="Prince", trackName="Song",
+                             trackTimeMillis=243000, collectionName=title,
+                             artworkUrl100=f"https://is1.mzstatic.com/a{i}/100x100bb.jpg"), **overrides)
+        rows = [row(1, "Greatest Hits"), row(2, "In Concert", trackName="Song (Live)"),
+                row(3, "Pop", collectionArtistName="Various Artists"),
+                row(4, "Different title", primaryGenreName="Soundtrack"), row(5, "First", trackTimeMillis=245000),
+                row(6, "Second"), row(6, "Second"), row(7, "No picture", artworkUrl100=""),
+                row(8, "Wrong credit", artistName="Other"), row(9, "Wrong song", trackName="Another Song")]
+        choices = comp_songs.collections(rows, track, 240, "US")
+        self.assertEqual([ref.id for ref, _ in choices], ["6", "7", "5", "4", "3", "1", "2"])
+        self.assertIn("review", choices[2][1]["edition"])
+        self.assertNotIn("review", choices[0][1]["edition"])
+        self.assertEqual(choices[1][0].url, "")
+        us = [label for _, label in choices]
+        nl = [label for _, label in comp_songs.collections(
+            [row(i, "Edition " + str(i)) for i in range(10, 65)], track, 240, "NL")]
+        self.assertEqual(len(nl), 50)
+        combined = comp_songs.album_choices(us + nl)
+        self.assertEqual(len(combined), 50)
+        self.assertTrue(all(item["group"] == "Artist Releases" for item in combined))
+
+    def test_comp_linked_album_without_cover_fails_over_once_and_keeps_retry(self):
+        import splined_scan as scan
+        compilation.install(core)
+        release = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+        recording = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
+        artist = "cccccccc-cccc-4ccc-accc-cccccccccccc"
+        self.http.get.side_effect = [reply(503)] * 8
+        with TemporaryDirectory() as folder:
+            path = Path(folder)
+            track = core.Track(path / "chart.mp3", "Song", "Artist", "Chart", None, None, recording, "1", artist)
+            local = dict(track_path=str(path / "Artist" / "song.mp3"), album_name="First release",
+                         kind="artist-album-cover", comp_match="navidrome", album_artist="Artist",
+                         musicbrainz_albumid=release)
+            def resolve(http, config, cfg, current, options, **kwargs):
+                _, error = compilation._request_musicbrainz_entity(
+                    http, core.MB_BASE + "/recording/" + recording, {"fmt": "json"}, {}, options, "Recording")
+                return compilation.DiscoveryResolution((), error)
+            def candidates(album, lookup, **kwargs):
+                self.assertEqual(self.http.get.call_count, 4)
+                self.assertEqual((album.title, album.mbid), ("First release", release))
+                self.assertTrue(lookup.candidate_failover)
+                return {"candidates": [], "warnings": [], "album": album.title}
+            find = Mock(side_effect=candidates)
+            with patch.object(scan, "_manual_musicbrainz_options", return_value=self.options), \
+                    patch.object(core, "compilation_resolve_interactive_identity", side_effect=resolve), \
+                    patch.object(core, "read_input", side_effect=["__retry_musicbrainz__", "__manual_album_exit__"]) as prompt:
+                scan.run_manual_compilation_album(
+                    core.AlbumDir(path, [track.path]), [track], http=self.http,
+                    config_file=path / "settings", cfg={"mode": "read"}, sources=["itunes"], cache=path,
+                    format_order=[], summary=core.Summary(), api_queried=set(), unresolved_items=[],
+                    state={}, local_artwork_lookup=lambda *a, **kw: [local], musicbrainz_results_first=True,
+                    song_candidates=Mock(side_effect=AssertionError("already linked")), candidate_failover=find,
+                )
+            find.assert_called_once()
+            self.assertEqual(self.http.get.call_count, 8)
+            for call in prompt.call_args_list:
+                self.assertIn("503", call.kwargs["musicbrainz_retry"]["message"])
+                self.assertEqual(call.kwargs["candidate_results"]["album"], "First release")
+                self.assertFalse(call.kwargs["identity"]["verified_recording_id"])
+
+    def test_lastfm_song_hint_contains_names_only(self):
+        from webgui import comp_songs
+        runtime = Mock()
+        track = Mock(artist="Artist", title="Song")
+        self.http.get.return_value = reply(200, {"track": {"name": "Song", "artist": {"name": "Artist"},
+            "mbid": "ignore", "album": {"title": "Other title", "artist": "Artist", "mbid": "ignore"}}})
+        with patch.object(core, "credential_file"), patch.object(core, "load_json", return_value={"api_key": "test"}):
+            self.assertEqual(comp_songs.find(runtime, self.http, track, 60, [], "US"), ([], None))
+            hits, hint = comp_songs.find(runtime, self.http, track, 60, ["lastfm"], "US")
+        self.http.get.assert_called_once()
+        self.assertFalse(hits)
+        self.assertEqual(hint["title"], "Other title")
+        self.assertNotIn("ignore", str(hint))
+
     def test_retry_can_repeat_but_never_bypasses_provider_pause(self):
         self.http.get.side_effect = [reply(503)] * 8 + [reply(429, **{"Retry-After": "8"}), reply(200)]
         for index in range(2):

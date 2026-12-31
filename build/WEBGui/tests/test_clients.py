@@ -118,7 +118,12 @@ def navidrome_api(test, store, *, categories=False, artists=None):
     def page(url, *, params, **kwargs):
         test.assertEqual(params["library_id"], 1)
         start = params["_start"]
-        return Mock(status_code=200, headers={"X-Total-Count":str(len(rows))}, json=lambda: rows[start:start+2])
+        result = rows
+        if "id" in params:
+            result = [r for r in rows if r["id"] in params["id"]]
+        if "artists_id" in params:
+            result = [r for r in rows if any(c["id"] in params["artists_id"] for c in r["participants"]["artist"])]
+        return Mock(status_code=200, headers={"X-Total-Count":str(len(result))}, json=lambda: result[start:start+2])
     session.get.side_effect = page
     cfg = store.config_file
     cfg.write_text(cfg.read_text().replace('navidrome = ""', 'navidrome = "house:1"\nnavidrome_api = true'))
@@ -324,17 +329,24 @@ class Postgres(unittest.TestCase):
             success.json.return_value = {"releases": []}
             http.get.side_effect = [Mock(status_code=503, headers={}), Mock(status_code=503, headers={}), success]
             payload = {"album_id": "A", "artist": "Artist", "title": "Album"}
+            row = dict(artist_name="Artist", album_name="Album", musicbrainz_albumid="",
+                       musicbrainz_releasegroupid="", track_count=1)
             with patch.object(core, "Http", return_value=http), \
                  patch.object(providers, "musicbrainz", providers.MusicBrainzRequests()), \
-                 patch.object(service, "album_row", return_value={"artist_name": "Artist", "album_name": "Album"}):
-                for retry in (False, False, True):
+                 patch.object(service, "album_row", return_value=row), \
+                 patch.object(service.catalog, "is_fallback_album", return_value=False), \
+                 patch.object(service, "_album_candidates", side_effect=lambda *a, **k: dict(candidates=[], warnings=[])) as find:
+                for retry, expected, deferred in ((False, 1, False), (False, 1, True), (True, 2, False)):
                     response = client.post("/api/musicbrainz", json={**payload, "musicbrainz_retry": retry})
-                    self.assertTrue(response.is_error, response.text)
+                    # Only actual exhausted attempts enter automatic failover.
+                    self.assertEqual(find.call_count, expected)
+                    self.assertEqual(response.is_error, deferred, response.text)
                     self.assertIn("503", response.json()["musicbrainz_retry"]["message"])
                 self.assertEqual(http.get.call_count, 2)
                 result = client.post("/api/musicbrainz", json={**payload, "musicbrainz_retry": True})
                 self.assertEqual(result.json(), [])
                 self.assertEqual(http.get.call_count, 3)
+                self.assertEqual(find.call_count, 2)
 
     def test_album_launch_survives_release_timeout_and_retries_the_same_record(self):
         import requests
@@ -864,6 +876,8 @@ class Postgres(unittest.TestCase):
         with service.catalog.connect() as db:
             db.execute("UPDATE albums SET musicbrainz_albumid=''")
         service.runtime.cfg["mode"] = "write"
+        # Both simulated HTTP responses belong to recording verification.
+        service.runtime.cfg["sources"]["cover_sources"] = ["musicbrainz"]
         options = {"retry_max": 1, "min_delay": 0.05, "recording_timeout": 8}
         (service.runtime.credentials / "musicbrainz.json").write_text(json.dumps({"options": options}))
         http = Mock()
@@ -1801,7 +1815,7 @@ class Postgres(unittest.TestCase):
         app.state.context.navidrome_imports.refresh(manual=True)
         services = app.state.context.require()
         catalog = services.catalog
-        # Exercise ISRC fallback when the destination has no usable imported song key.
+        # A missing imported key no longer overrides a current live song match.
         with database.connect(store) as db:
             db.execute("UPDATE tracks SET song_key=NULL WHERE path=%s", (rows[1]["path"],))
         services.runtime.cfg["mode"] = "write"
@@ -1826,6 +1840,10 @@ class Postgres(unittest.TestCase):
 
         track = core.read_track(target)
         track.isrc = "USABC2012345"
+        self.assertEqual(matches(track)[0]["comp_match"], "navidrome")
+        # Now withhold the live song key too. Require the original complete
+        # file credits, ISRC, title and verified artwork checks below.
+        rows[1]["participants"]["artist"] = []
         matched, = matches(track)
         self.assertEqual(matched["comp_match"], "isrc")
         self.assertEqual(Path(matched["cover_path"]).read_bytes(), body)
@@ -2877,6 +2895,109 @@ class Postgres(unittest.TestCase):
             self.assertEqual(pending.read_bytes(), before[0])
             self.assertFalse(service.catalog.comp_track_status("nd:house:1:Pending", "Pending")["completed"])
 
+    def test_live_comp_count_and_song_search_before_musicbrainz(self):
+        from contextlib import nullcontext
+        from webgui.services import core, scan
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root / "v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        rows = navidrome_api(self, store)
+        rows[1]["duration"] = 240
+        app = create_app(store, token=TOKEN, start_worker=False)
+        client = self.enterContext(TestClient(app))
+        enroll(client)
+        service = app.state.context.require()
+        service.runtime.cfg["mode"] = "write"
+        app.state.context.navidrome_imports.refresh(manual=True)
+        service.runtime.cfg["sources"]["cover_sources"] = ["itunes"]
+        album, key = "nd:house:1:Compilations", "Compilations1"
+        targets = [dict(album_id=album, track_key=key)]
+        job = dict(album_id=album, track_keys=[key])
+        path = music / rows[1]["path"]
+        original = path.read_bytes()
+        calls = []
+        output = BytesIO()
+        Image.new("RGB", (1800, 1800), "navy").save(output, "JPEG")
+
+        def get(url, **kwargs):
+            if url == "https://itunes.apple.com/search":
+                params = kwargs["params"]
+                calls.append(params["country"])
+                self.assertEqual((params["term"], params["entity"], params["limit"]), ("Artist Song", "song", 50))
+                hit = dict(kind="song", artistName="Artist", trackName="Song", collectionId=123,
+                           collectionName="New record", trackTimeMillis=250000,
+                           artworkUrl100="https://is1-ssl.mzstatic.com/image/100x100bb.jpg")
+                hits = [dict(hit, collectionId=n, collectionName="New record " + str(n),
+                             artworkUrl100=f"https://is1-ssl.mzstatic.com/image/{n}/100x100bb.jpg")
+                        for n in range(1, 5)]
+                return Mock(status_code=200, headers={}, json=lambda: {"results": hits})
+            self.assertTrue(url.startswith("https://is1-ssl.mzstatic.com/image/"))
+            calls.append("picture")
+            image = Mock(status_code=200, headers={}, url=url)
+            image.iter_content.return_value = [output.getvalue()]
+            return nullcontext(image)
+
+        self.enterContext(patch.object(core.Http, "get", side_effect=get))
+        self.enterContext(patch.object(core, "compilation_resolve_interactive_identity",
+                                       side_effect=AssertionError("premature MusicBrainz")))
+        self.assertEqual(service.comp_local_matches("", targets, count_only=True), dict(keys=[key]))
+        # Alter only the live response. The import still has an exact match.
+        rows[0]["title"] = "Unrelated"
+        self.assertFalse(service.comp_local_matches("", targets, count_only=True)["keys"])
+        self.assertFalse(service.comp_local_matches("", targets))
+        self.assertFalse(calls)
+        with patch.object(scan, "_manual_choose_release", return_value=("exit-album", None, {})) as prompt:
+            service.run_comp(job, Mock())
+        self.assertEqual(calls, ["US"] + ["picture"] * 3)
+        context = prompt.call_args.kwargs
+        self.assertTrue(context["local_first"])
+        self.assertFalse(context["verified_recording_id"])
+        result = context["candidate_results"]
+        self.assertTrue(result["offer_nl"])
+        self.assertEqual(len(result["albums"]), 4)
+        candidate = result["candidates"][0]
+        self.assertTrue(candidate["image"])
+        self.assertEqual(candidate["title"], "New record 1")
+        self.assertIn("+10.0s", candidate["edition"])
+        with patch.object(core, "read_input", side_effect=["__comp_nl__", "__comp_album_4__", "__manual_album_exit__"]):
+            scan._manual_choose_release([], candidate_results=result, more_songs=context["more_songs"],
+                                        search_album=context["search_album"])
+        self.assertEqual(calls, ["US"] + ["picture"] * 3 + ["NL"] + ["picture"] * 4)
+        self.assertEqual(result["album"], "New record 4")
+        self.assertEqual(len(result["albums"]), 4)
+        choice, = result["candidates"]
+        payload = dict(action="webgui-embed-candidate", number=1, source_image=choice["image"],
+                       artwork=dict(image=choice["image"], adjustments={"Exposure": 5}))
+        with patch.object(core, "read_input", return_value=json.dumps(payload)):
+            action, selected, changes = scan._manual_choose_release([], candidate_results=result)
+        self.assertEqual((action, selected.source), ("candidate", "itunes"))
+        self.assertEqual(changes["webgui_artwork"]["adjustments"], {"Exposure": 5})
+        with patch.object(core, "read_input", return_value=json.dumps(dict(payload, source_image="stale"))):
+            with self.assertRaisesRegex(ValueError, "Candidate image changed"):
+                scan._manual_choose_release([], candidate_results=result)
+        self.assertFalse(result["offer_nl"])
+        self.assertEqual(path.read_bytes(), original)
+
+        # A real owner selection writes through the regular thumbnail renderer.
+        # The song hit and chosen album do not grant verification authority.
+        def select(_prompt, **context):
+            item = context["candidate_results"]["candidates"][0]
+            return json.dumps(dict(action="webgui-embed-candidate", number=1, source_image=item["image"],
+                                   artwork=dict(image=item["image"], adjustments={"Exposure": 5})))
+        service.runtime.cfg["output"]["embedded_thumbnail_size"] = 720
+        verify = Mock(return_value=False)
+        with patch.object(core, "read_input", side_effect=select), \
+                patch.object(service, "_comp_identity_verifier", return_value=verify):
+            result = service.run_comp(job, Mock(context={}))
+        self.assertEqual((result["installed"], result["unresolved"]), (1, 1))
+        self.assertEqual(verify.call_args.args, (RECORDING, {ARTIST}))
+        self.assertFalse(service.catalog.comp_track_status(album, key)["completed"])
+        self.assertEqual(core.read_track(path).recording_mbid, RECORDING)
+        with Image.open(BytesIO(ID3(path).getall("APIC")[0].data)) as image:
+            self.assertEqual(image.size, (720, 720))
+
     def test_comp_uses_linked_navidrome_artist_without_promoting_recording(self):
         from webgui import provider_requests as providers
         from webgui.services import compilation, core, scan
@@ -2917,6 +3038,7 @@ class Postgres(unittest.TestCase):
             # suggestion with the imported track credit, never the album owner.
             rows[0]["title"] = "Different song"
             imports.refresh(manual=True)
+            service.runtime.cfg["sources"]["cover_sources"] = ["musicbrainz"]
             self.assertFalse(service.comp_local_matches("", targets))
             options = compilation.MusicBrainzOptions(1, 0.01, 7)
             for scope in ("", "A"):

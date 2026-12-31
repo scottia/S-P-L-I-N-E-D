@@ -466,6 +466,34 @@ def exercise(browser):
     assert variant.locator("button").all_text_contents() == ["Use cover"]
     assert page.locator("#musicbrainzReview").get_by_text("Search MusicBrainz", exact=True).count() == 1
     assert buttons.all_text_contents() == ["Prefer for matches (2)", "Prefer for matches (1)"]
+    # Non-library collections share the COMP editor, never local preference
+    # authority. Picking album four posts its prompt index, not a title or URL.
+    page.evaluate("""() => {
+      const decision=state.queuedDecision;
+      decision.context.candidate_results={offer_nl:true, candidates:[{}],
+        albums:["Artist Releases","Soundtracks","Various Artists","Live / Compilations"].map((group,i)=>
+          ({group,title:"Edition "+i,artist:"Act",edition:"US",album_key:String(i)}))};
+      decision.existingArtwork.push({kind:"cover",title:"Album picture",candidateNumber:1,
+        source:"iTunes",width:1500,height:1500,image:"/fresh",edition:"US · +10.0s · review"});
+      window.realSubmit=submitQueuedDecision;
+      submitQueuedDecision=value=>{window.songAction=value;};
+      renderMusicBrainzWorkspace();
+    }""")
+    picker = page.locator("#musicbrainzReview .comp-song-albums")
+    assert picker.locator("optgroup").evaluate_all("rows=>rows.map(x=>x.label)") == [
+        "Artist Releases", "Soundtracks", "Various Artists", "Live / Compilations"]
+    picker.locator("select").evaluate("el=>{el.selectedIndex=3;el.onchange()}")
+    picker.locator("button").evaluate("button=>button.click()")
+    page.wait_for_function("()=>window.songAction==='__comp_album_4__'", timeout=3000)
+    picture = page.locator(".musicbrainz-existing-card").filter(has_text="Album picture")
+    assert picture.locator("button").all_text_contents() == ["Use cover"]
+    assert "+10.0s" in picture.inner_text()
+    page.evaluate("""() => {
+      submitQueuedDecision=realSubmit;
+      delete state.queuedDecision.context.candidate_results;
+      state.queuedDecision.existingArtwork.pop();
+      renderMusicBrainzWorkspace();
+    }""")
     for index, count in enumerate((2, 1)):
         buttons.nth(index).evaluate("button => button.click()")
         dialog = page.locator(".comp-match-dialog[open]")
@@ -1128,6 +1156,19 @@ def exercise(browser):
     page.evaluate("""()=>releaseResult(Response.json([]))""")
     page.wait_for_function("()=>!processingBlocked()",timeout=3000)
     page.evaluate("""()=>{clearQueuedDecision();window.fetch=oldFetch}""")
+
+    # A terminal MusicBrainz 503 can return regular candidates and a Retry
+    # action together. It is not a list of MusicBrainz releases.
+    page.evaluate("""async()=>{
+      window.fetch=(url,options)=>url!=="/api/musicbrainz" ? oldFetch(url,options) :
+        Promise.resolve(Response.json({musicbrainz_retry:{message:"MusicBrainz returned HTTP 503",retry_at:0},
+          candidates:[{image:"/failover",source:"iTunes",name:"Cover",width:1800,height:1800}],warnings:[]}));
+      await chooseMusicBrainz();
+    }""")
+    assert page.evaluate("""()=>!processingBlocked() && state.candidates.some(c=>c.image==="/failover")
+      && !!state.albumMusicBrainzRetry && !activeArtworkDecision()""")
+    page.evaluate("""()=>{window.fetch=oldFetch;state.albumMusicBrainzRetry=null;clearAlbumSearchSession();
+      renderCandidateLaunchControl();renderProcessingStatus()}""")
 
     # STOP must send the same request ID and retain the status lock until
     # acknowledgement. A direct search has no queue job to cancel.
