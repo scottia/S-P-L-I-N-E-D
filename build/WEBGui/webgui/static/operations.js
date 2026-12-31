@@ -236,6 +236,7 @@ function renderProcessingStatus() {
   for (const id of processingIds) update($(id));
   for (const id of ["musicbrainzReview", "compDecisionTools"]) $(id)?.querySelectorAll("button").forEach(update);
   document.querySelectorAll("[data-processing-control]").forEach(update);
+  if (compRowView && !$("reportSummary").hidden) syncReportWheel();
   // All track buttons share a lock. Never rescan the job history per row.
   const tracksBlocked = blocked || !!job;
   if (tracksBlocked !== trackControlsBlocked) {
@@ -767,7 +768,9 @@ async function writeArtwork() {
       && Number.isInteger(decision.selectedExisting)) {
       const prepared = typeof activeCompPrepared === "function" ? activeCompPrepared() : null;
       const value = JSON.stringify({
-        action: "webgui-embed-existing", number: decision.selectedExisting + 1,
+        ...(existing.candidateNumber
+          ? {action: "webgui-embed-candidate", number: existing.candidateNumber, source_image: existing.image}
+          : {action: "webgui-embed-existing", number: decision.selectedExisting + 1}),
         artwork: {image: fitted || existing.image, adjustments: state.fx.comp || {}, upscale: !!state.upscalePreview,
           ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
       });
@@ -999,6 +1002,7 @@ function configureMusicBrainzRetry(button, info, retry) {
     const seconds = Math.max(0, Math.ceil(Number(info.retry_at || 0) - Date.now() / 1000));
     button.disabled = seconds > 0;
     button.textContent = seconds ? `MusicBrainz Retry (${seconds}s)` : "MusicBrainz Retry";
+    if (button.id === "reportMusicBrainzRetry") syncReportWheel();
     if (seconds) button.retryTimer = setTimeout(tick, 1000);
   };
   tick();
@@ -1051,7 +1055,7 @@ async function postAlbumSearch(path, payload, id, request, signal, retry) {
   void cancelDirectSearch(coverActivity);
   state.albumMusicBrainzRetry = null;
   const activity = Object.assign(directSearch(path, payload), {request, albumId: id, message: "",
-    label: path === "/api/musicbrainz" ? "Searching MusicBrainz…" : "Searching artwork sources…"});
+    label: path === "/api/musicbrainz" && payload.advanced ? "Searching MusicBrainz…" : "Searching artwork sources…"});
   const stop = () => cancelDirectSearch(activity);
   signal?.addEventListener("abort", stop, {once: true});
   albumSearchActivity = activity;
@@ -1132,6 +1136,9 @@ async function searchAlbum(releaseId = null, signal = null, review = null, retry
     $("compareCovers").checked = false;
     $("taskChoices").scrollTop = 0;
   }
+  presentAlbumCandidates(id, result, review);
+};
+function presentAlbumCandidates(id, result, review = null) {
   state.albumSearchActive = true; state.albumSearchAlbumId = id;
   state.albumSearchCandidates = [...(state.album.candidates || []), ...result.candidates];
   state.candidates = state.albumSearchCandidates; state.sourceDiagnostics = result.warnings || []; resetCandidateFilters();
@@ -1139,7 +1146,8 @@ async function searchAlbum(releaseId = null, signal = null, review = null, retry
   renderSources(); renderCandidates(); renderReview();
   const warnings = result.warnings || [];
   const filtered = review && !$("candidateGrid").querySelector(".candidate-card");
-  setStatus((review ? "MusicBrainz Album selected · " : "") + result.candidates.length +
+  setStatus((result.musicbrainz_retry?.message?.includes("503") ? "MusicBrainz 503 · " :
+    review ? "MusicBrainz Album selected · " : "") + result.candidates.length +
     " online candidates" + (filtered ? " · Check Candidate Filter" : "") +
     (warnings.length ? " · " + warnings.join("; ") : ""));
 };
@@ -1276,7 +1284,11 @@ function localMatchText(value) {
 }
 
 function localMatchCompilation(source) {
-  return source.verified_comp || /^(various artists|v\/?a)$/.test(localMatchText(source.album_artist || source.artist));
+  return source.verified_comp || source.corroborated || /^(various artists|v\/?a)$/.test(localMatchText(source.album_artist || source.artist));
+}
+
+function localMatchEvidence(source) {
+  return source.corroborated ? "Matched artwork" : source.verified_comp ? "Verified COMP" : "";
 }
 
 // Keep display grouping separate from eligibility. Only the original per-song
@@ -1352,11 +1364,13 @@ function enlargeLocalMatch(parent, url, label, track) {
 }
 
 function localMatchDialog(entries, offers, signal, localOnly = false) {
-  const byKey = new Map(entries.map(e => [e.track.key, {...e, options: [], verified: compTrackVerified(e.track) || e.track.completed === true}]));
-  for (const source of offers) for (const key of source.keys) byKey.get(key)?.options.push(source);
-  const matches = [...byKey.values()].filter(e => e.options.length);
+  const byKey = new Map(entries.map(e => [e.track.key, {...e, options: [], reviews: [], verified: compTrackVerified(e.track) || e.track.completed === true}]));
+  for (const source of offers) for (const key of source.keys)
+    byKey.get(key)?.[source.related ? "reviews" : "options"].push(source);
+  const matches = [...byKey.values()].filter(e => e.options.length || e.reviews.length);
   if (!matches.length) return Promise.resolve(null);
-  const cards = localMatchCards(offers, byKey);
+  const cards = localMatchCards(offers.filter(s => !s.related), byKey);
+  const reviews = localMatchCards(offers.filter(s => s.related), byKey);
   const side = offers[0].side || matches[0].track.side;
   const target = localMatchSize(side, side);
   const dialog = node("dialog", "local-match-dialog");
@@ -1407,6 +1421,11 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   const guide = node("div", "local-match-guide");
   guide.append(node("span", "", "Embed size · " + target), node("span", "current", "Current"),
     node("span", "", "/"), node("span", "chosen", "Chosen"));
+  if (!cards.length) {
+    prefer.hidden = matched.hidden = toggle.hidden = true;
+    legend.textContent = "Open a track to choose its artwork.";
+    guide.replaceChildren(node("span", "", "Same artist · recording unconfirmed"), node("span", "current", "Current"));
+  }
   albums.append(albumTools, legend, sources);
   songs.append(tools, guide, list);
   columns.append(switcher, albums, songs);
@@ -1422,7 +1441,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   const note = node("small"), resolveCover = node("button", "local-match-resolve");
   note.setAttribute("role", "status");
   resolveCover.onclick = () => {
-    const pending = matches.find(e => e.check.checked && !e.source);
+    const pending = matches.find(e => e.check?.checked && !e.source);
     if (!pending) return;
     if (pending.row.hidden) { filter.value = ""; filter.oninput(); }
     showPane("tracks");
@@ -1443,7 +1462,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   let selectAllActive = false, matchedActive = false;
   function updateVisible() {
     const shown = matches.filter(e => !e.row.hidden);
-    const visible = shown.filter(e => !e.verified);
+    const visible = shown.filter(e => !e.verified && e.options.length);
     empty.hidden = !!shown.length;
     trackCount.textContent = "COMP tracks · " + shown.length;
     const resolved = visible.filter(e => e.source);
@@ -1457,15 +1476,16 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   }
   function update() {
     updateVisible();
-    const checked = matches.filter(e => e.check.checked);
+    const checked = matches.filter(e => e.check?.checked);
     selected = checked.filter(e => e.source);
     const unresolved = checked.length - selected.length;
     apply.disabled = !selected.length || !!unresolved;
     resolveCover.hidden = !unresolved;
     note.hidden = !!unresolved;
     if (unresolved) resolveCover.textContent = "Choose cover · " + unresolved + (unresolved === 1 ? " track" : " tracks") + " remaining →";
-    else note.textContent = selected.length + " COMP selected · " +
-      (localOnly ? "Unfinished tracks only." : "Verified tracks require individual selection.");
+    else note.textContent = !cards.length ? "Review title variants one track at a time."
+      : selected.length + " COMP selected · " +
+        (localOnly ? "Unfinished tracks only." : "Verified tracks require individual selection.");
     eligible = new Map();
     for (const e of selected) for (const original of e.source.originals) {
       if (original.keys.includes(e.track.key)) eligible.set(original.key, {source:e.source, original});
@@ -1513,17 +1533,22 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   }
   const families = [
     {compilation:false, label:"Artist album families"},
-    {compilation:true, label:"Various artists & verified COMP"}
+    {compilation:true, label:"Various artists & COMP"}
   ];
   const noAlbums = node("p", "local-match-empty", "No matching albums.");
   sources.append(noAlbums);
+  const reviewHeader = node("h3", "local-match-family");
   const cardBySource = new Map();
   function updatePreferences() {
     const visible = cards.filter(c => !c.row.hidden);
     const count = cards.filter(c => c.check.checked).length;
-    albumCount.textContent = matches.length + " of " + entries.length + " tracks matched · " +
-      cards.length + (cards.length === 1 ? " album · " : " albums · ") + count + " preferred";
-    noAlbums.hidden = !!visible.length;
+    const visibleReviews = reviews.filter(c => !c.row.hidden);
+    reviewHeader.hidden = !visibleReviews.length;
+    reviewHeader.textContent = "Title variants · review individually · " + visibleReviews.length;
+    const total = cards.length + reviews.length;
+    albumCount.textContent = matches.length + " of " + entries.length + (reviews.length ? " tracks with local artwork · " : " tracks matched · ") +
+      total + (total === 1 ? " album · " : " albums · ") + count + " preferred";
+    noAlbums.hidden = !!visible.length || !!visibleReviews.length;
     prefer.disabled = !visible.length;
     prefer.textContent = visible.length && visible.every(c => c.check.checked) ? "Unselect Preferred" : "Select Preferred";
     for (const family of families) {
@@ -1535,7 +1560,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   function showAlbum(card) {
     const rows = card.targets.filter(e => !e.row.hidden);
     card.row.hidden = !rows.length || !card.search.includes(localMatchText(albumFilter.value));
-    if (card.row.hidden) return;
+    if (card.row.hidden || card.source.related) return;
     const grade = localMatchGrade(rows, side);
     card.badge.dataset.grade = grade;
     card.badge.textContent = rows.length + (rows.length === 1 ? " track" : " tracks") + " · " + target;
@@ -1578,7 +1603,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
       const info = node("label", "local-match-copy");
       info.htmlFor = check.id;
       const years = new Set(card.sources.map(s => s.year).filter(Boolean));
-      const detail = [artist, years.size === 1 ? [...years][0] : "", source.verified_comp ? "Verified COMP" : ""].filter(Boolean).join(" · ");
+      const detail = [artist, years.size === 1 ? [...years][0] : "", localMatchEvidence(source)].filter(Boolean).join(" · ");
       card.badge = node("span", "local-match-badge");
       info.append(node("strong", "", source.title), node("small", "", detail), card.badge);
       info.title = source.title + " · " + detail;
@@ -1588,11 +1613,50 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
       sources.append(row);
     }
   }
+  // Title variants can open one review. Never put them in a preferred
+  // album, bulk selection, original-track list or Apply Results payload.
+  let reviewTarget = null;
+  if (reviews.length) sources.append(reviewHeader);
+  for (const card of reviews) {
+    const {source, artist} = card;
+    const row = card.row = node("div", "local-match-source");
+    const info = node("div", "local-match-copy");
+    const detail = [artist, source.year, localMatchSize(source.width, source.height)].filter(Boolean).join(" · ");
+    info.append(node("strong", "", source.title), node("small", "", detail));
+    row.append(node("span", "", "♪"), localMatchArt(source.image, source.title,
+      () => enlargeLocalMatch(dialog, source.image, source.title)), info);
+    sources.append(row);
+  }
   for (const e of matches) {
     const {track, group, options, verified} = e;
     const row = e.row = node("div", "local-match-track");
-    const label = node("label", "local-match-select"), check = e.check = node("input");
     const copy = node("div", "local-match-copy");
+    const detail = [verified ? "Verified" : "", track.artist, group.name].filter(Boolean).join(" · ");
+    copy.title = compTrackTitle(track) + " · " + detail;
+    copy.append(node("strong", "", compTrackTitle(track)), node("small", verified ? "verified" : "", detail));
+    e.search = localMatchText([compTrackTitle(track), track.artist, group.name,
+      ...[...options, ...e.reviews].flatMap(s => [s.title, s.artist, s.album_artist])].join(" "));
+    if (e.reviews.length) {
+      const review = node("button", "local-match-review", "Review title variant" + (e.reviews.length > 1 ? "s (" + e.reviews.length + ")" : ""));
+      review.type = "button";
+      review.onclick = () => {
+        if (matches.some(item => item.check?.checked) &&
+            !window.confirm("Open this track individually and discard the current selection?")) return;
+        reviewTarget = {album_id:group.id, track_key:track.key};
+        dialog.close();
+      };
+      copy.append(review);
+      if (!options.length) {
+        const current = node("div", "local-match-pair"), slot = node("div", "current");
+        compareArt(slot, track.thumbnail || track.image, localMatchSize(track.width, track.height),
+          "Current · " + compTrackTitle(track), {album_id:group.id, key:track.key});
+        current.append(slot);
+        row.append(copy, current);
+        list.append(row);
+        continue;
+      }
+    }
+    const label = node("label", "local-match-select"), check = e.check = node("input");
     check.type = "checkbox";
     check.onchange = () => {
       if (e.beforePreference) e.beforePreference.checked = check.checked;
@@ -1600,9 +1664,6 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
     };
     check.setAttribute("aria-label", "Select " + compTrackTitle(track) + (verified ? " · Verified" : ""));
     label.append(check);
-    const detail = [verified ? "Verified" : "", track.artist, group.name].filter(Boolean).join(" · ");
-    copy.title = compTrackTitle(track) + " · " + detail;
-    copy.append(node("strong", "", compTrackTitle(track)), node("small", verified ? "verified" : "", detail));
     const pair = node("div", "local-match-pair");
     const current = node("div", "current");
     e.chosen = node("div", "chosen");
@@ -1617,7 +1678,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
       const group = node("optgroup");
       group.label = label;
       for (const source of options) if (localMatchCompilation(source) === compilation) {
-        const detail = [source.title, source.year, source.verified_comp ? "Verified COMP" : source.artist,
+        const detail = [source.title, source.year, localMatchEvidence(source) || source.artist,
           localMatchSize(source.width, source.height)];
         group.append(new Option(detail.filter(Boolean).join(" · "), source.ref));
       }
@@ -1632,10 +1693,10 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
     };
     copy.append(select);
     row.append(copy, pair, label); list.append(row);
-    e.search = localMatchText([compTrackTitle(track), track.artist, group.name, ...options.flatMap(s => [s.title, s.artist, s.album_artist])].join(" "));
   }
   function filterAlbums() {
     for (const card of cards) showAlbum(card);
+    for (const card of reviews) showAlbum(card);
     sources.scrollTop = 0;
     updatePreferences();
   }
@@ -1661,7 +1722,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   };
   matched.onclick = () => {
     for (const e of matches) {
-      if (e.row.hidden || e.verified || (matchedActive && !e.source)) continue;
+      if (!e.check || e.row.hidden || e.verified || (matchedActive && !e.source)) continue;
       e.check.checked = !matchedActive && !!e.source;
       if (e.beforePreference) e.beforePreference.checked = false;
     }
@@ -1672,7 +1733,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
   toggle.onclick = () => {
     selectAllActive = !selectAllActive;
     matchedActive = false;
-    for (const e of matches) if (!e.row.hidden && !e.verified) {
+    for (const e of matches) if (e.check && !e.row.hidden && !e.verified) {
       e.check.checked = selectAllActive;
       if (e.beforePreference) e.beforePreference.checked = selectAllActive;
     }
@@ -1710,7 +1771,7 @@ function localMatchDialog(entries, offers, signal, localOnly = false) {
     dialog.addEventListener("close", () => {
       signal?.removeEventListener("abort", abort);
       dialog.querySelector(".local-match-zoom[open]")?.close();
-      dialog.remove(); resolve(answer);
+      dialog.remove(); resolve(reviewTarget || answer);
     }, {once:true});
     (document.fullscreenElement || document.body).append(dialog);
     dialog.showModal(); cancel.focus();
@@ -1732,8 +1793,14 @@ async function reviewLocalMatches(targets, signal, localOnly = false) {
   if (!scope || !entries.length || signal?.aborted) return true;
   const tracks = entries.map(({group,track}) => ({album_id:group.id, track_key:track.key}));
   setStatus("Scanning local artwork for " + tracks.length + " COMP tracks…", "busy");
+  const count = compReads.local;
+  count?.controller.abort();
   const offers = await post("/api/comp/local-matches", {artist_id, tracks}, {signal});
   if (signal?.aborted || scope !== visibleCompPreferenceScope()) return true;
+  if (count && count === compReads.local && count.scope === scope) {
+    const matched = new Set(offers.flatMap(o => o.keys));
+    for (const {track} of entries) count.matches.set(track, matched.has(track.key));
+  }
   if (!offers.length) {
     if (localOnly) setStatus("No matching local artwork for these tracks");
     return localOnly;
@@ -1745,6 +1812,10 @@ async function reviewLocalMatches(targets, signal, localOnly = false) {
   if (!groups) { setStatus("Local review cancelled"); return true; }
   if (artist_id) state.compPreviewMode = false;
   else state.fallbackPreviewMode = false;
+  if (groups.track_key) {
+    await enqueueComp(groups.album_id, [groups.track_key], artist_id, signal);
+    return true;
+  }
   setStatus("Applying selected local artwork…", "busy");
   const result = artist_id ? await post("/api/jobs/comp-batch", {artist_id, groups})
     : await post("/api/jobs", {kind:"comp", payload:groups[0]});
@@ -2042,7 +2113,7 @@ async function stageAlbum() {
   if (payload.fit) await artEditor.fitCover(payload);
   if (choice) {
     if (!selectionIsCurrent() || appliedAlbumChoice()?.token !== choice.token)
-      throw new Error("The Apply IDs selection changed. Review the Album before staging.");
+      throw new Error("The MusicBrainz Advanced selection changed. Review the Album before staging.");
     payload.album_choice = choice;
   }
   const result = await post("/api/jobs", {kind: "embed-album", payload});
@@ -2316,6 +2387,8 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
       const skipped = compReportGroups().find(group => group.id === scope.album_id)?.tracks.find(t => t.key === scope.track_key);
       if (skipped && !compTrackVerified(skipped)) skipped.skipped = true;
       setStatus("Track skipped · keeping the current artwork", "busy");
+    } else if (value === "__retry_sources__" || String(value).startsWith("__comp_album_")) {
+      setStatus("Searching candidate sources · " + track, "busy");
     } else if (musicBrainz) {
       const subject = track ? " · " + track : "";
       setStatus(value === "__retry_musicbrainz__" || (decision.context?.local_first && value === "m")
@@ -2345,14 +2418,14 @@ async function selectExistingMusicBrainzArtwork(index) {
   clearCompDerivedPreview();
   decision.selectedExisting = index;
   decision.selectedResult = null;
-  if (typeof displayProfiles !== "undefined" && displayProfiles.adaptive()) {
+  if (existing.candidateNumber || (typeof displayProfiles !== "undefined" && displayProfiles.adaptive())) {
     decision.selected = null;
     decision.hoveredResult = null;
   }
   decision.hoveredExisting = null;
   renderMusicBrainzWorkspace();
   renderReview();
-  setStatus(`Existing library artwork selected · ${existing.title || "Existing Album"} · Upscale Preview, edit, or EMBED Comp`, "ready");
+  setStatus(`${existing.candidateNumber ? "Candidate" : "Existing library artwork"} selected · ${existing.title || "Existing Album"} · Upscale Preview, edit, or EMBED Comp`, "ready");
   autoCompThumbnail(decision);
 }
 async function useSelectedExistingMusicBrainzArtwork() {
@@ -2447,14 +2520,25 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
   const samePrompt = currentDecision?.jobId === job.id && currentDecision?.nonce === prompt.nonce;
   const preserveSelection = samePrompt && currentDecision?.kind === "musicbrainz-results";
   if (preserveSelection && typeof document !== "undefined"
-      && document.activeElement?.closest(".musicbrainz-authority-fields")) return;
+      && ($("advancedDialog")?.open || document.activeElement?.closest(".comp-song-albums"))) return;
   const existingArtwork = (job.progress?.current?.musicbrainz_existing?.items || []).map(item =>
     job.kind === "comp" && !["embedded-track", "artist-album-cover", "artist-album-cover-title"].includes(item?.kind)
       ? null : item);
+  const found = job.kind === "comp" && prompt.context?.candidate_results;
+  if (found) {
+    found.candidates.forEach((item, index) => {
+      const candidate = {...item, kind: "cover", album_key:item.album_key || found.selected_album,
+        title: item.title || found.album, artist: item.artist || found.artist, candidateNumber: index + 1};
+      candidate.album_ref = candidateAlbumRef(candidate);
+      existingArtwork.push(candidate);
+    });
+  }
   const preferred = state.compPreferredAlbum;
-  const preferredIndex = preferred && preferred.scope === compPreferenceScope(job.payload)
-    ? existingArtwork.findIndex(item => compPreferenceSource(item) && item.album_ref === preferred.albumRef)
-    : -1;
+  const scoped = preferred && preferred.scope === compPreferenceScope(job.payload);
+  const matches = item => scoped && compPreferenceSource(item) && item.album_ref === preferred.albumRef;
+  let preferredIndex = existingArtwork.findIndex(item => matches(item) && item.provider === preferred.provider);
+  if (preferredIndex < 0) preferredIndex = existingArtwork.findIndex(matches);
+  const preferredChoice = scoped && found?.albums?.find(item => candidateAlbumRef(item) === preferred.albumRef);
   const previousCandidates = state.queuedDecision?.previousCandidates || state.candidates;
   const previousSourceDiagnostics = state.queuedDecision?.previousSourceDiagnostics || state.sourceDiagnostics;
   const authority = job.progress?.current?.fallback_authority || {};
@@ -2465,6 +2549,7 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
     jobId: job.id, jobKind: job.kind, nonce: prompt.nonce, kind: "musicbrainz-results", context,
     payload: job.payload || {}, previousCandidates, previousSourceDiagnostics,
     selected: preserveSelection && currentDecision.selected?.uploaded ? currentDecision.selected : null,
+    songAlbum: preserveSelection ? currentDecision.songAlbum : found?.selected_album || preferredChoice?.album_key,
     options: preserveSelection ? currentDecision.options : [...options],
     selectedResult: preserveSelection ? currentDecision.selectedResult : null,
     hoveredResult: null,
@@ -2483,7 +2568,7 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
     && !context.local_first && context.identity?.status !== "valid";
   if (verifyPreferred || (!samePrompt && pendingIdentity)) review.selectedExisting = null;
   state.workspace = "find";
-  state.candidates = [];
+  state.candidates = found?.candidates || [];
   state.sourceDiagnostics = state.queuedDecision.diagnostics;
     if (!state.candidateFilterLocked) state.activeSource = "";
     state.compare.clear(); resetCandidateFilters();
@@ -2497,7 +2582,7 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
     String(Array.isArray(item) ? item[1] : item?.message || item || ""))
     .find(message => message.includes("has no artwork candidates"));
   const message = context.local_first
-    ? "Matching library artwork · " + (track || "review existing or search MusicBrainz")
+    ? (found?.albums?.length ? "Review song artwork · " : "Matching library artwork · ") + (track || "review existing or search MusicBrainz")
     : artworkMiss
     ? `${artworkMiss} · ${options.length} MusicBrainz ${options.length === 1 ? "result remains" : "results remain"}${track ? ` for ${track}` : ""}`
     : identity.status === "valid"
@@ -2618,9 +2703,11 @@ function renderQueueSummary(jobs, queuePaused) {
     ? `${active ? 1 : 0} running · ${queuePaused ? 0 : queued} queued · ${staged} staged · ${paused} paused · ${failed} failed.`
     : "No albums staged for embedding.";
   const activity = activeProgress || waitingStatus;
-  const summary = activity ? `${activity} · ${queueCounts}` : queueCounts;
-  for (const id of ["embedQueueStatus", "embedQueueFooter"])
-    if ($(id).textContent !== summary) $(id).textContent = summary;
+  const summary = activity || queueCounts;
+  if ($("embedQueueStatus").textContent !== summary) $("embedQueueStatus").textContent = summary;
+  const footer = activity ? queueCounts : jobs.length
+    ? jobs.filter(job => job.state === "done").length + " of " + jobs.length + " albums complete" : "";
+  if ($("embedQueueFooter").textContent !== footer) $("embedQueueFooter").textContent = footer;
   if (stagedAlbumReview) renderStagedAlbumReview(stagedAlbumReview);
   return waitingStatus;
 };
@@ -3184,7 +3271,7 @@ async function performJobsPoll(background = false) {
       const album = activeEmbed.payload?.name || "Album";
       const track = activeEmbed.progress?.message || "preparing track artwork";
       setStatus(`Embedding ${album} · ${completed}/${total || "?"} tracks · ${track}`, "busy");
-    } else if (state.workspace === "embed" && waitingEmbedStatus) {
+    } else if ($("embedView").open && waitingEmbedStatus) {
       setStatus(waitingEmbedStatus, queueControls.pause_after_album || queueControls.pause_all_albums ? "ready" : "busy");
     }
     void pollIndexStatus();
@@ -3201,7 +3288,7 @@ async function performJobsPoll(background = false) {
     if (!artistArtwork && completedEmbedJobs.length && !activeEmbed && !waitingEmbedStatus) {
       const completedJob = completedEmbedJobs.at(-1);
       setStatus(completedEmbedStatusMessage(completedJob), "ready");
-    } else if (state.workspace === "embed" && !activeEmbed && !waitingEmbedStatus) {
+    } else if ($("embedView").open && !activeEmbed && !waitingEmbedStatus) {
       const interrupted = jobs.find(job => job.kind === "embed-album"
         && ["failed", "cancelled", "paused"].includes(job.state)
         && ["queued", "running"].includes(priorJobs.get(job.id)?.state));
@@ -4995,16 +5082,33 @@ async function chooseMusicBrainz(signal = null, advanced = null, retry = false) 
   const scanReview = current?.jobKind === "scan" ? current : current?.scanReview;
   const previousCandidates = current?.jobKind === "scan" ? state.candidates : current?.previousCandidates || state.candidates;
   const previousSourceDiagnostics = current?.jobKind === "scan" ? state.sourceDiagnostics : current?.previousSourceDiagnostics || state.sourceDiagnostics;
-  setStatus("Searching MusicBrainz Album releases…", "busy");
-  const matches = await postAlbumSearch("/api/musicbrainz", {
+  setStatus(advanced ? "Searching MusicBrainz Album releases…" : "Checking enabled Album sources…", "busy");
+  const response = await postAlbumSearch("/api/musicbrainz", {
     album_id: album.id, artist: album.artist_name, title: album.name,
     ...(advanced ? {advanced} : {}), musicbrainz_retry: retry,
   }, album.id, request, signal, retrySignal => chooseMusicBrainz(retrySignal, advanced, true));
-  if (!matches || request !== state.searchRequest || state.album?.id !== album.id) return;
+  if (!response || request !== state.searchRequest || state.album?.id !== album.id) return;
   if (scanReview && (activeArtworkDecision() !== current || !processingPromptReady(processingQueueJob()))) return;
   state.albumSearchChoice = null;
+  const matches = response.releases || response;
+  const showPictures = () => {
+    if (request !== state.searchRequest || state.album?.id !== album.id) return;
+    state.upscalePreview = null;
+    state.renderedPreview = {};
+    delete state.fit.album;
+    state.compare.clear();
+    state.quickCandidateSource = null;
+    if (scanReview) {
+      state.queuedDecision = {...scanReview, kind: "candidates", alternateRelease: true,
+        selected: null, selectedResult: null, hoveredResult: null};
+      renderWorkspace();
+    } else clearQueuedDecision();
+    presentAlbumCandidates(album.id, response);
+  };
+  if (response.candidates && !matches.length) return showPictures();
   state.queuedDecision = {
     jobId: "", jobKind: "direct-musicbrainz", nonce: "", kind: "musicbrainz-results", scanReview,
+    assistedArtwork: response.candidates?.length ? {showPictures, candidates: response.candidates} : null,
     context: {
       album_id: album.id,
       track_artist: album.artist_name,

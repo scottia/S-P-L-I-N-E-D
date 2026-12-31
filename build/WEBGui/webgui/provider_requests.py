@@ -121,6 +121,11 @@ class MusicBrainzLookup:
     refresh_failed: bool = False
     # Count dispatched metadata attempts only, never headers or responses.
     attempts: dict[bytes, int] = field(default_factory=dict, repr=False)
+    exhausted_503: bool = False
+
+    @property
+    def candidate_failover(self):
+        return self.exhausted_503 and bool(self.failure) and not self.refresh_failed
 
     def retry_info(self):
         if not self.failure:
@@ -131,6 +136,11 @@ class MusicBrainzLookup:
 
 
 _active_lookup = ContextVar("musicbrainz_lookup", default=None)
+
+
+def current_musicbrainz_lookup():
+    """Return the current operation's Retry state, if discovery owns one."""
+    return _active_lookup.get()
 
 
 @contextmanager
@@ -311,6 +321,8 @@ class MusicBrainzRequests:
                         self.failures.defer("retry-after", delay, reason, transient=True)
                     if status == 429 or delay > options.recording_timeout or attempt == attempts:
                         lookup.failure = reason
+                        if status == 503 and attempt == attempts:
+                            lookup.exhausted_503 = True
                         if not delay and status != 429:
                             self.failures.defer(key, cooldown, reason, transient=True)
                         report(attempt, attempts, reason, 0, cooldown)

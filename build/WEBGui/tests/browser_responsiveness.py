@@ -279,7 +279,104 @@ def check_artwork_presets(browser):
     page.close()
 
 
+def check_album_assist(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("() => typeof chooseMusicBrainz === 'function' && !!state.server")
+    page.evaluate("""async () => {
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write"};
+      state.editorMode="album";state.libraryMode="artists";
+      state.album={id:"a",name:"Still on My Mind",artist_name:"Dido",tracks:12,artist_id:"artist",candidates:[]};
+      state.artist={id:"artist",name:"Dido",albums:[state.album]};
+      window.albumsRequested=0;
+      postAlbumSearch=async () => {
+        albumsRequested++;
+        const sources=["Amazon","Last.fm","Navidrome","iTunes"];
+        return {releases:[{title:state.album.name,id:"edition",artist:"Dido",release_class:"Album"}],
+          candidates:sources.map((source,i)=>({source,kind:"cover",image:"/fresh?"+i,width:1500,height:1500}))};
+      };
+      renderWorkspace();displayProfiles.sync();
+      await chooseMusicBrainz();
+      displayProfiles.sync();
+    }""")
+    assert page.locator("#musicbrainzReview .musicbrainz-release-row").count() == 1
+    page.locator("#musicbrainzReview .album-assist").tap(timeout=3000)
+    assert page.evaluate("albumsRequested") == 1
+    filters = page.locator("#candidateResultControls .album-source-filters label")
+    assert filters.count() == 5
+    assert "Navidrom" in filters.nth(1).inner_text()
+    labels = page.locator("#candidateGrid .candidate-source-label")
+    assert labels.all_text_contents() == ["Amazon", "Last.fm", "Navidrome", "iTunes"]
+    assert labels.evaluate_all("items=>new Set(items.map(el=>getComputedStyle(el).color)).size") == 4
+    page.close()
+
+
+def check_review_navigation(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("()=>typeof renderCompWorkspace==='function' && !!state.server")
+    page.evaluate("""()=>{
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write",comp_report_policy:{classification:{track_rows:{green:{},blue:{},purple:{}}}}};
+      state.editorMode=state.libraryMode="fallback";
+      state.album={id:"album",name:"Jaar",tracks:2};
+      state.fallbackTracks=[{key:"a",file:"A.mp3",title:"Example",status:"blue"},
+        {key:"b",file:"B.mp3",title:"Next",status:"blue"}];
+      state.fallbackReportExpanded=true;
+      state.fallbackTrack=state.fallbackTracks[0]; renderCompWorkspace();
+      state.compFilter="needsArt";
+      state.jobs=[{id:"review",kind:"comp",state:"running",progress:{}},
+        {id:"stage",state:"staged",kind:"embed-album",payload:{tracks:10,name:"Brothers in Arms"},progress:{}}];
+      state.reviewJobId="review";
+      renderCompWorkspace(); displayProfiles.sync();
+      // The written track has disappeared from Needs art, but its job is still advancing.
+      applyCompTrackStatus(state.fallbackTrack,{status:"green",completed:true});
+      patchCompChecks([state.fallbackTrack]); displayProfiles.sync();
+    }""")
+    assert page.locator("#trackSteps").is_hidden()
+    assert page.locator("#reportWheel").is_hidden()
+    page.locator("#displayQueue").tap(timeout=3000)
+    assert page.locator("#embedView").evaluate("d=>d.matches(':modal')")
+    assert page.locator("#taskReport").is_visible()
+    assert page.locator("#startStaged").is_enabled()
+    page.locator("#closeStaging").tap(timeout=3000)
+    page.evaluate("""()=>{
+      state.jobs=[]; state.reviewJobId=null; state.fallbackTrack=null; state.album=null;
+      state.fallbackTracks=[]; renderHero();
+      state.libraryMode="albums"; state.editorMode="artist";
+      const album={id:"a",name:"Soundtrack",artist_name:"Various Artists",tracks:2,embedded:2,
+        cover:"/fresh",static_cover_found:true,embedded_validation:"verified",status:"processed"};
+      state.albumsIndex=[album,{...album,id:"b",name:"Waiting",embedded:1}];
+      renderAll(); displayProfiles.sync();
+    }""")
+    assert page.locator(".meta-heading").first.inner_text() == "Completed V/A OST albums"
+    assert page.locator("#albumGrid .album-card").count() == 1
+    assert "Soundtrack" in page.locator("#albumGrid").inner_text()
+    page.evaluate("""async ()=>{
+      state.libraryMode="artists";state.artist={id:"artist",name:"Act",albums:[]};
+      enterArtistArt();
+      const old=window.fetch;
+      window.fetch=async url=>url==="/api/search/artist"
+        ? Response.json({candidates:[{kind:"artist",source:"Local",image:"/fresh"}],warnings:[]}) : old(url);
+      try {await searchArtist()} finally {window.fetch=old}
+    }""")
+    assert page.locator("#themedPackaging").get_attribute("aria-pressed") == "true"
+    page.locator("#themedPackaging").tap(timeout=3000)
+    assert not page.evaluate("state.themedPackaging")
+    page.locator("#partTabs [data-part=artist]").tap(timeout=3000)
+    page.locator("#partTabs [data-part=package]").tap(timeout=3000)
+    assert not page.evaluate("state.themedPackaging")
+    page.close()
+
+
 def exercise(browser):
+    check_review_navigation(browser)
+    check_album_assist(browser)
     check_edited_artwork(browser)
     check_artwork_presets(browser)
     check_comp_album_colors(browser)
@@ -405,15 +502,20 @@ def exercise(browser):
       && $("processingDetail").textContent.includes("MusicBrainz cover")
       && $("musicbrainzButton").getAttribute("aria-disabled")==="true" """)
     page.evaluate("""()=>{
-      const form=$("musicbrainzReview").querySelector(".musicbrainz-authority-fields");
-      form.elements.artist.value="Artist";
-      form.elements.artist.dispatchEvent(new Event("input"));
-      form.requestSubmit();
+      $("musicbrainzReview").querySelector(".musicbrainz-advanced").click();
+      if ($("advancedDialog").open) throw Error("Advanced search during preview");
       $("musicbrainzButton").click();
     }""")
     assert page.evaluate("previewCalls") == ["/api/musicbrainz/artwork-preview"]
     page.evaluate("""()=>{window.fetch=beforePreview; finishPreview(Response.json({image:""}))}""")
     page.wait_for_function("()=>!processingBlocked()",timeout=3000)
+
+    page.locator("#musicbrainzReview .musicbrainz-advanced").evaluate("b=>b.click()")
+    assert page.locator("#advancedDialog").is_visible()
+    page.locator("#advancedDialog [name=artist]").fill("Artist")
+    assert page.locator("#advancedDialog .advanced-submit").is_enabled()
+    page.locator("#closeAdvanced").click()
+    assert not page.locator("#advancedDialog").is_visible()
 
     # Leaving a row after its hover fetch started cancels precisely that
     # preview. A late result cannot be used by the next selection.
@@ -455,12 +557,75 @@ def exercise(browser):
           {kind:"embedded-track",title:"Verified song",verified_comp:true,comp_match:"navidrome",
            album_ref:"two",match_keys:["k6"]},
           {kind:"embedded-track",title:"Current embedded cover"},
+          {kind:"artist-album-cover-title",title:"Symbol album",related:"title variant",album_ref:"",match_keys:[]},
         ],
       };
       renderMusicBrainzWorkspace();
     }""")
     buttons = page.locator("#musicbrainzReview button").filter(has_text="Prefer for matches")
+    variant = page.locator(".musicbrainz-existing-card").filter(has_text="Symbol album")
+    assert "Review cover · title variant" in variant.inner_text()
+    assert variant.locator("button").all_text_contents() == ["Use cover"]
+    assert page.locator("#musicbrainzReview").get_by_text("Search MusicBrainz", exact=True).count() == 1
     assert buttons.all_text_contents() == ["Prefer for matches (2)", "Prefer for matches (1)"]
+    # Non-library collections share the COMP editor, never local preference
+    # authority. Picking album four posts its prompt index, not a title or URL.
+    page.evaluate("""() => {
+      const decision=state.queuedDecision;
+      decision.context.candidate_results={offer_nl:true, candidates:[{}],
+        albums:["Artist Releases","Soundtracks","Various Artists","Live / Compilations"].map((group,i)=>
+          ({group,title:"Edition "+i,artist:"Act",edition:"US",album_key:String(i)}))};
+      decision.existingArtwork.push({kind:"cover",title:"Album picture",candidateNumber:1,
+        source:"iTunes",artist:"Act",album_ref:candidateAlbumRef({title:"Album picture",artist:"Act"}),
+        width:1500,height:1500,image:"/fresh",edition:"US · +10.0s · review"});
+      window.realSubmit=submitQueuedDecision;
+      submitQueuedDecision=value=>{window.songAction=value;};
+      renderMusicBrainzWorkspace();
+    }""")
+    picker = page.locator("#musicbrainzReview .comp-song-albums")
+    assert page.locator("#musicbrainzReview .song-search").all_text_contents() == [
+        "Find album artwork", "Search iTunes NL"]
+    assert page.locator("#musicbrainzReview .artwork-source[data-provider=itunes]").count() == 1
+    assert page.locator("#musicbrainzReview .musicbrainz-review-heading :is(button,a)").evaluate_all(
+        "items => new Set(items.map(el => getComputedStyle(el).font)).size") == 1
+    assert picker.locator("optgroup").evaluate_all("rows=>rows.map(x=>x.label)") == [
+        "Artist Releases", "Soundtracks", "Various Artists", "Live / Compilations"]
+    picker.locator("select").evaluate("el=>{el.selectedIndex=3;el.onchange()}")
+    picker.locator("button").evaluate("button=>button.click()")
+    page.wait_for_function("()=>window.songAction==='__comp_album_4__'", timeout=3000)
+    page.evaluate("""() => {
+      Object.assign(state.queuedDecision.context.candidate_results,
+        {selected_album:"3",more_album_sources:true});
+      renderMusicBrainzWorkspace();
+    }""")
+    assert picker.locator("button").inner_text() == "More via MusicBrainz"
+    picker.locator("select").evaluate("el=>{el.selectedIndex=0;el.onchange()}")
+    assert picker.locator("button").inner_text() == "Find album artwork"
+    picker.locator("select").evaluate("el=>{el.selectedIndex=3;el.onchange()}")
+    assert picker.locator("button").inner_text() == "More via MusicBrainz"
+    picture = page.locator(".musicbrainz-existing-card").filter(has_text="Album picture")
+    assert picture.locator("button").all_text_contents() == ["Use cover", "Preferred Album"]
+    picture.locator("button").last.evaluate("button=>button.click()")
+    page.wait_for_function("()=>state.compPreferredAlbum?.albumRef?.startsWith('candidate:')")
+    assert page.evaluate("songAction") == "__comp_album_4__"
+    picture.locator("button").last.evaluate("button=>button.click()")
+    page.wait_for_function("()=>state.compPreferredAlbum===null")
+    assert "+10.0s" in picture.inner_text()
+    page.evaluate("""() => {
+      delete state.queuedDecision.context.candidate_results;
+      state.queuedDecision.existingArtwork.pop();
+      state.queuedDecision.context.can_retry_sources=true;
+      state.queuedDecision.context.local_first=false;
+      renderMusicBrainzWorkspace();
+    }""")
+    page.locator("#musicbrainzReview").get_by_text("Retry candidate sources", exact=True).evaluate("b=>b.click()")
+    page.wait_for_function("()=>window.songAction==='__retry_sources__'", timeout=3000)
+    page.evaluate("""() => {
+      submitQueuedDecision=realSubmit;
+      delete state.queuedDecision.context.can_retry_sources;
+      state.queuedDecision.context.local_first=true;
+      renderMusicBrainzWorkspace();
+    }""")
     for index, count in enumerate((2, 1)):
         buttons.nth(index).evaluate("button => button.click()")
         dialog = page.locator(".comp-match-dialog[open]")
@@ -527,7 +692,7 @@ def exercise(browser):
     assert grades.evaluate_all("badges=>badges.map(b=>b.dataset.grade)") == ["below", "ready", "convert", "below"]
     assert grades.last.inner_text() == "2 tracks · 1200 × 1200"
     assert dialog.locator(".local-match-family").all_text_contents() == [
-        "Artist album families · 3", "Various artists & verified COMP · 1"]
+        "Artist album families · 3", "Various artists & COMP · 1"]
     assert grades.first.inner_text() == "2 tracks · 1200 × 1200"
     pairs = dialog.locator(".local-match-pair")
     assert pairs.nth(1).locator(".current").inner_text().endswith("1200 × 1200")
@@ -620,6 +785,46 @@ def exercise(browser):
         "album_id": "x", "track_keys": ["k6"], "local_matches": [
             {"ref": "album", "track_keys": ["k6"], "verified_keys": [],
              "original_keys": ["original"], "confirm_originals": True}]}}}
+    # A title suggestion opens a scoped review. Select All and album
+    # preferences can still apply exact songs without including this one.
+    page.evaluate("""() => {
+      window.requests=[];
+      const art={image:state.fallbackTracks[6].thumbnail,width:1000,height:1000,side:1200,originals:[]};
+      window.fetch=async(url,opts)=>{
+        if(url==="/api/audit/events")return savedFetch(url,opts);
+        requests.push({url,payload:JSON.parse(opts.body)});
+        if(url==="/api/comp/local-matches")return Response.json([
+          {...art,ref:"variant",title:"Symbol album",artist:"Solo",keys:["k6"],related:"title variant"},
+          {...art,ref:"exact",title:"Exact album",artist:"Duo",keys:["k7"]}
+        ]);
+        return Response.json({id:"apply"});
+      };
+      window.variantReview=reviewLocalMatches([state.fallbackTracks[6],state.fallbackTracks[7]],null,true);
+    }""")
+    dialog.wait_for(timeout=4000)
+    assert dialog.get_by_text("Title variants · review individually · 1").is_visible()
+    assert selected.count() == 1 and albums.count() == 1
+    dialog.get_by_text("Select All", exact=True).click()
+    assert apply.inner_text() == "Apply Results (1)"
+    dialog.get_by_text("Select Preferred", exact=True).click()
+    assert apply.inner_text() == "Apply Results (1)"
+    selected.first.uncheck()
+    dialog.get_by_text("Review title variant", exact=True).click()
+    page.evaluate("()=>variantReview")
+    assert page.evaluate("requests.slice(1)") == [{"url": "/api/jobs", "payload": {
+        "kind": "comp", "payload": {"album_id": "x", "track_keys": ["k6"]}}}]
+    page.evaluate("""() => {
+      const track=state.fallbackTracks[6];
+      window.onlyVariants=localMatchDialog([{group:state.album,track}],["First","Second"].map(title=>({
+        title,ref:title,artist:"Solo",keys:["k6"],image:track.thumbnail,related:"title variant",originals:[]
+      })),null,true);
+    }""")
+    dialog.wait_for(timeout=4000)
+    assert dialog.get_by_text("Review title variants (2)", exact=True).is_visible()
+    assert not selected.count() and not albums.count() and apply.is_disabled()
+    assert not dialog.get_by_text("Select Preferred", exact=True).is_visible()
+    dialog.get_by_text("Cancel", exact=True).click()
+    assert page.evaluate("()=>onlyVariants") is None
     page.evaluate("() => {window.fetch=savedFetch;reviewJob=savedReview}")
 
     # All Tracks remains available for browsing. Only unfinished destinations
@@ -749,6 +954,11 @@ def exercise(browser):
           return Response.json({reopened:data.tracks.length,thumbnails:{}});
         }
         if(url==="/api/comp/local-matches") {
+          if(data.count_only) {
+            check(data.tracks.length===69 && data.tracks.every(t=>Number(t.track_key.slice(1))<69),
+              "Only count reset tracks eligible for local review");
+            return Response.json({keys:["t67","t68"]});
+          }
           sent.push(["local",data.tracks.map(t=>t.track_key)]);
           return Response.json([]);
         }
@@ -782,6 +992,11 @@ def exercise(browser):
           sent.length=0;
           check(state.compFilter==="needsArt"&&compRowView.needsArt===71&&compRowView.covers===0,"Reset switches tabs");
           check(!$("reportLocal").hidden&&!$("reportLaunch").hidden,"Both manual controls after reset");
+          await new Promise(r=>setTimeout(r,0));
+          check($("reportLocal").textContent==="Local Matches (2)", "Display unique eligible matches");
+          $("trackSearch").value="Title 67";searchCompRows();
+          check($("reportLocal").textContent==="Local Matches (1)", "Count follows active search");
+          $("trackSearch").value="";searchCompRows();
           await $("reportLocal").onclick();
           check(sent.length===1&&sent[0][0]==="local"&&sent[0][1].length===69&&
             sent[0][1].every(key=>Number(key.slice(1))<69),"Local targets exclude verified tracks");
@@ -865,7 +1080,10 @@ def exercise(browser):
     assert page.evaluate("savedPreview.height===1200 && !state.fallbackTrack")
     assert page.locator("#trackProgress").inner_text() == "561 of 994 verified"
     assert page.locator("#needsArt").inner_text().endswith("(433)")
-    assert save.is_hidden() and rematch.is_visible() and rematch.inner_text() == "Reapply Matching (432)"
+    assert save.is_hidden() and page.locator("#reportWheel").is_visible()
+    reapply = page.locator('#reportWheel [data-action="reportReapply"]')
+    assert reapply.get_attribute("aria-label") == "Reapply Matching (432)"
+    assert reapply.get_attribute("aria-disabled") == "false"
     assert page.evaluate("compRowLabel(state.fallbackTracks[561])") == "Skipped"
     page.evaluate("""() => {
       window.fetch=savedFetch;
@@ -1068,11 +1286,24 @@ def exercise(browser):
     }""")
     assert page.evaluate("""()=>releaseCalls===1 && processingBlocked()
       && $("processingPhase").textContent==="In process"
-      && $("processingDetail").textContent.includes("Searching MusicBrainz")
+      && $("processingDetail").textContent.includes("Searching artwork sources")
       && $("musicbrainzButton").getAttribute("aria-disabled")==="true" """)
     page.evaluate("""()=>releaseResult(Response.json([]))""")
     page.wait_for_function("()=>!processingBlocked()",timeout=3000)
     page.evaluate("""()=>{clearQueuedDecision();window.fetch=oldFetch}""")
+
+    # A terminal MusicBrainz 503 can return regular candidates and a Retry
+    # action together. It is not a list of MusicBrainz releases.
+    page.evaluate("""async()=>{
+      window.fetch=(url,options)=>url!=="/api/musicbrainz" ? oldFetch(url,options) :
+        Promise.resolve(Response.json({musicbrainz_retry:{message:"MusicBrainz returned HTTP 503",retry_at:0},
+          candidates:[{image:"/failover",source:"iTunes",name:"Cover",width:1800,height:1800}],warnings:[]}));
+      await chooseMusicBrainz();
+    }""")
+    assert page.evaluate("""()=>!processingBlocked() && state.candidates.some(c=>c.image==="/failover")
+      && !!state.albumMusicBrainzRetry && !activeArtworkDecision()""")
+    page.evaluate("""()=>{window.fetch=oldFetch;state.albumMusicBrainzRetry=null;clearAlbumSearchSession();
+      renderCandidateLaunchControl();renderProcessingStatus()}""")
 
     # STOP must send the same request ID and retain the status lock until
     # acknowledgement. A direct search has no queue job to cancel.
@@ -1108,17 +1339,22 @@ def exercise(browser):
         page.wait_for_function("()=>directSignal.aborted && !processingBlocked()",timeout=3000)
         page.evaluate("()=>{window.fetch=oldFetch}")
 
-    # Leave both kinds of report untouched while the initial checks finish.
-    # A pending track with no local match must never auto-start a review.
+    # Count matches once on either report without opening a picker or starting a job.
     page.evaluate("""async () => {
       state.libraryMode="fallback";
       window.autoWork=[];
+      window.counts=[];
       window.pendingTrack={key:"pending",title:"Pending",file:"pending.mp3",status:"blue"};
       window.fetch=async (url,options)=>{
         if(url.startsWith("/api/album?"))return Response.json({
           id:"manual",name:"Album",fallback:true,tracks:1,candidates:[]});
         if(url.startsWith("/api/fallback/tracks?"))return Response.json([pendingTrack]);
         if(url.includes("track-status"))return Response.json({status:"blue",completed:false,artwork_present:false});
+        if(url==="/api/comp/local-matches" && JSON.parse(options.body).count_only){
+          const data=JSON.parse(options.body);
+          counts.push(data);
+          return Response.json({keys:data.artist_id?[]:["pending"]});
+        }
         if(url==="/api/comp/local-matches" || url.startsWith("/api/jobs") && options?.method==="POST"){
           autoWork.push(url);
           return Response.json([]);
@@ -1138,12 +1374,42 @@ def exercise(browser):
             }""")
         page.wait_for_function("""()=>!compReads.checks && compRowView.visible[0]?.track.artwork_present===false""",
                                timeout=5000)
+        page.wait_for_function("n=>$('reportLocal').textContent==='Local Matches ('+n+')'", arg=0 if artist else 1)
         assert page.evaluate("()=>!state.compTrack && !state.fallbackTrack && !state.launchActive && !autoWork.length")
-        assert local_button.is_visible() and page.locator("#reportLaunch").is_hidden()
+        wheel = page.locator("#reportWheel")
+        local = wheel.locator('[data-action="reportLocal"]')
+        launch = wheel.locator('[data-action="reportLaunch"]')
+        assert wheel.is_visible() and wheel.locator("g").count() == 8
+        assert local.get_attribute("aria-disabled") == "false"
+        assert launch.get_attribute("aria-disabled") == "true"
+        launch.locator("text").click(force=True)
+        launch.locator("text").click(force=True)
+        assert wheel.get_attribute("data-tone") == "invalid" and not page.evaluate("autoWork.length")
         assert page.locator("#needsArt").inner_text().endswith("(1)")
         page.locator("#needsArt").click()
-        assert page.locator("#reportLaunch").is_visible()
-    local_button.click()
+        assert launch.get_attribute("aria-disabled") == "false"
+        assert wheel.get_attribute("data-tone") == "idle"
+        assert local.get_attribute("aria-label") == ("Local Matches (0)" if artist else "Local Matches (1)")
+    assert page.evaluate("counts.map(c=>[c.artist_id,c.tracks.map(t=>t.track_key)])") == [
+        ["", ["pending"]], ["solo", ["pending"]]]
+    # A late response from a superseded scan must not overwrite this report.
+    page.evaluate("""async () => {
+      const prior=window.fetch;
+      let finish;
+      window.fetch=()=>new Promise(r=>{finish=r});
+      const earlier=countLocalMatches();
+      window.fetch=()=>Promise.resolve(Response.json({keys:[]}));
+      await countLocalMatches();
+      finish(Response.json({keys:["pending"]}));
+      await earlier;
+      window.fetch=prior;
+    }""")
+    assert local.get_attribute("aria-label") == "Local Matches (0)"
+    local.locator("text").click()
+    assert wheel.get_attribute("data-tone") == "ready"
+    assert page.locator("#wheelAction").inner_text() == "Local Matches (0)"
+    assert not page.evaluate("autoWork.length")
+    local.press("Enter")
     page.wait_for_function("()=>autoWork.length && !state.launchActive", timeout=4000)
     assert page.evaluate("autoWork") == ["/api/comp/local-matches"]
     assert not errors, errors
