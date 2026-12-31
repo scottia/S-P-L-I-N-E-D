@@ -593,6 +593,16 @@ def exercise(browser):
     picker.locator("select").evaluate("el=>{el.selectedIndex=3;el.onchange()}")
     picker.locator("button").evaluate("button=>button.click()")
     page.wait_for_function("()=>window.songAction==='__comp_album_4__'", timeout=3000)
+    page.evaluate("""() => {
+      Object.assign(state.queuedDecision.context.candidate_results,
+        {selected_album:"3",more_album_sources:true});
+      renderMusicBrainzWorkspace();
+    }""")
+    assert picker.locator("button").inner_text() == "More via MusicBrainz"
+    picker.locator("select").evaluate("el=>{el.selectedIndex=0;el.onchange()}")
+    assert picker.locator("button").inner_text() == "Find album artwork"
+    picker.locator("select").evaluate("el=>{el.selectedIndex=3;el.onchange()}")
+    assert picker.locator("button").inner_text() == "More via MusicBrainz"
     picture = page.locator(".musicbrainz-existing-card").filter(has_text="Album picture")
     assert picture.locator("button").all_text_contents() == ["Use cover", "Preferred Album"]
     picture.locator("button").last.evaluate("button=>button.click()")

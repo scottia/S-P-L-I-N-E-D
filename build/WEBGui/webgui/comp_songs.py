@@ -1,6 +1,7 @@
 """Selected-track cover suggestions, never Recording or Release authority."""
 import math
 import re
+import unicodedata
 from urllib.parse import urlsplit
 
 import requests
@@ -44,10 +45,45 @@ def _read(http, source, url, **params):
     return result
 
 
-def _matches(track, artist, song):
+_join = re.compile(r"\s*(?:[;,&+•]|(?:and|with|x|featuring|feat|ft)\b\.?)\s*", re.I)
+_guests = re.compile(r"\s*[\[(]\s*(?:feat(?:uring)?|ft)\.?\s+([^()\[\]]+)[\])]\s*$", re.I)
+
+
+def _complete_credit(names, *parts):
+    """Consume whole credited names, including bands with punctuation in their names."""
+    remaining = sorted((unicodedata.normalize("NFC", n).casefold() for n in names), key=len, reverse=True)
+    for part in parts:
+        text = unicodedata.normalize("NFC", part).strip().casefold()
+        if not text:
+            return False
+        while text:
+            name = next((n for n in remaining if n and text.startswith(n)), None)
+            if not name:
+                return False
+            remaining.remove(name)
+            text = text[len(name):]
+            if text:
+                join = _join.match(text)
+                if not join or join.end() == len(text):
+                    return False
+                text = text[join.end():]
+    return not remaining
+
+
+def _matches(track, artist, song, credits=()):
     norm = library.song_title
-    return (norm(artist) and norm(track.artist) == norm(artist) and norm(_version.sub("", track.title))
-            and norm(_version.sub("", track.title)) == norm(_version.sub("", song)))
+    title = norm(_version.sub("", track.title))
+    if not title or not norm(artist):
+        return False
+    if norm(track.artist) == norm(artist) and title == norm(_version.sub("", song)):
+        return True
+    if not credits:
+        return False
+    base = _version.sub("", song)
+    guests = _guests.search(base)
+    if guests and norm(base[:guests.start()]) == title:
+        return _complete_credit(credits, artist, guests[1])
+    return title == norm(base) and _complete_credit(credits, artist)
 
 
 def _group(row, album, owner, song):
@@ -76,7 +112,7 @@ def album_choices(items):
     return list(choices.values())
 
 
-def collections(rows, track, duration, market):
+def collections(rows, track, duration, market, *, credits=()):
     """Keep every distinct collection for the song, even those with no picture."""
     ranked = []
     for row in rows[:50]:
@@ -84,7 +120,7 @@ def collections(rows, track, duration, market):
             continue
         artist, song = _name(row.get("artistName")), _name(row.get("trackName"))
         album, key = _name(row.get("collectionName")), str(row.get("collectionId", ""))
-        if not album or not _matches(track, artist, song):
+        if not album or not _matches(track, artist, song, credits):
             continue
         owner = _name(row.get("collectionArtistName")) or artist
         if not key.isdecimal():
@@ -102,6 +138,8 @@ def collections(rows, track, duration, market):
         delta = actual / 1000 - expected if actual and expected else None
         different = delta is not None and abs(delta) > 3
         labels = [market, song]
+        if credits and not _matches(track, artist, song):
+            labels.append("Credit variant · review")
         if alternate:
             labels.append("Alternate version")
         if different:
@@ -113,7 +151,7 @@ def collections(rows, track, duration, market):
     return [(choice.pop("ref"), choice) for choice in album_choices(ranked)]
 
 
-def find(runtime, http, track, duration, sources, market, *, retry=False):
+def find(runtime, http, track, duration, sources, market, *, retry=False, credits=()):
     if market not in ("US", "NL") or not track.title or not track.artist:
         return [], None
     # Only broaden an explicit retry, using the edition suffix already
@@ -121,12 +159,19 @@ def find(runtime, http, track, duration, sources, market, *, retry=False):
     title = (_version.sub("", track.title).strip() or track.title) if retry else track.title
     if retry:
         core.debug_log(f"comp.song retry market={market} base_title={title != track.title}")
+    # A primary name is only a search term. Require the full credited lineup
+    # in the response. Never infer guests from a single artist's display name.
+    if len(credits) < 2 or not _complete_credit(credits, track.artist):
+        credits = ()
+    artist = credits[0] if credits else track.artist
     if "itunes" in sources:
         try:
-            body = _read(http, "itunes", "https://itunes.apple.com/search", term=f"{track.artist} {title}",
+            body = _read(http, "itunes", "https://itunes.apple.com/search", term=f"{artist} {title}",
                          media="music", entity="song", country=market, limit=50)
             rows = body.get("results", [])
-            hits = collections(rows, track, duration, market) if isinstance(rows, list) else []
+            hits = collections(rows, track, duration, market, credits=credits) if isinstance(rows, list) else []
+            core.debug_log(f"comp.song itunes_rows={len(rows) if isinstance(rows, list) else 0} "
+                           f"joint_credits={len(credits)} matched_collections={len(hits)}")
             if hits:
                 return hits, None
         except (OSError, ValueError, requests.RequestException, core.SplinedError):
@@ -137,13 +182,15 @@ def find(runtime, http, track, duration, sources, market, *, retry=False):
             key = _name(core.load_json(path, "Last.fm").get("api_key"))
             if key:
                 body = _read(http, "lastfm", "https://ws.audioscrobbler.com/2.0/", method="track.getInfo",
-                             artist=track.artist, track=title, autocorrect=0, api_key=key, format="json")
+                             artist=artist, track=title, autocorrect=0, api_key=key, format="json")
                 item = body.get("track")
-                if isinstance(item, dict) and _matches(track, _name(item.get("artist")), _name(item.get("name"))):
+                if isinstance(item, dict) and _matches(track, _name(item.get("artist")), _name(item.get("name")), credits):
                     album = item.get("album")
                     if isinstance(album, dict) and (title := _name(album.get("title"))):
                         owner = _name(album.get("artist")) or track.artist
-                        return [], dict(title=title, artist=owner, edition="Last.fm", album_key="lastfm",
+                        variant = credits and not _matches(track, _name(item.get("artist")), _name(item.get("name")))
+                        edition = "Last.fm · Credit variant · review" if variant else "Last.fm"
+                        return [], dict(title=title, artist=owner, edition=edition, album_key="lastfm",
                                         group=_group({}, title, owner, track.title), rank=(1, False, True))
         except (OSError, ValueError, requests.RequestException, core.SplinedError):
             core.debug_log("comp.song lastfm unavailable")

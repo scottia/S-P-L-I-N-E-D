@@ -702,6 +702,27 @@ class _LiveSongs(Directory):
         row = self.rows.get(relative)
         return row if row and row["compilation"] else None
 
+    def song_credit_names(self, track, participants):
+        """Names for remote artwork suggestions only, after matches_import."""
+        from .backend.splined_compilation_authority_policy import _mbids
+        roles = participants["roles"]["artist"]
+        if len(roles) < 2 or roles[0]["id"] != participants.get("artist_id"):
+            return ()
+        ids = {self.identities[c["id"]] for c in roles}
+        names = tuple((c.get("name") or "").strip() for c in roles)
+        if (len(ids) != len(roles) or not all(names)
+                or len(set(map(library.song_title, names))) != len(roles)
+                or any(c["id"] in self.conflicting_credits for c in roles)
+                or any(c.get("mbzArtistId") and _mbids(c["mbzArtistId"]) != {self.identities[c["id"]]}
+                       for c in roles)):
+            return ()
+        # Reject a conflicting artist link even if the display names match.
+        known = {value for value in ids if library.mbid(value)}
+        tagged = _mbids(track.artist_mbid)
+        if tagged and (len(tagged) != len(roles) or not known.issubset(tagged)):
+            return ()
+        return names
+
     def saved_fronts(self, connection, track, recording, title):
         """Keep recording and ISRC review scoped to files returned by Navidrome."""
         target = self._destination(connection, Path(track.path).relative_to(self.music).as_posix())

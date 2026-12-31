@@ -4495,9 +4495,18 @@ function renderMusicBrainzWorkspace() {
           option.selected = album.album_key === (decision.songAlbum || suggestions.selected_album);
           group.append(option);
         });
-        choose.onchange = () => { decision.songAlbum = suggestions.albums[choose.selectedIndex].album_key; };
-        const search = node("button", "song-search", decision.context?.musicbrainz_retry
-          ? "Retry candidate sources" : "Find album artwork");
+        const search = node("button", "song-search");
+        const labelSearch = () => {
+          const selected = suggestions.albums[choose.selectedIndex]?.album_key;
+          search.textContent = decision.context?.musicbrainz_retry ? "Retry candidate sources" :
+            suggestions.more_album_sources && selected === suggestions.selected_album
+              ? "More via MusicBrainz" : "Find album artwork";
+        };
+        choose.onchange = () => {
+          decision.songAlbum = suggestions.albums[choose.selectedIndex].album_key;
+          labelSearch();
+        };
+        labelSearch();
         search.type = "button";
         search.dataset.processingControl = "";
         search.onclick = () => runAction(() => {

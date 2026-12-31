@@ -1350,8 +1350,19 @@ def _manual_choose_release(
             if not 1 <= number <= len(albums):
                 raise ValueError("Choose an album returned for this song.")
             album = albums[number - 1]
-            found = search_album(album, not musicbrainz_retry)
-            candidate_results.update(found, selected_album=album["album_key"])
+            extend = (candidate_results.get("more_album_sources") and not musicbrainz_retry
+                      and candidate_results.get("selected_album") == album["album_key"])
+            if extend:
+                found = search_album(album, True, extend=True)
+                candidate_results["candidates"].extend(found["candidates"])
+                candidate_results["warnings"].extend(found["warnings"])
+                candidate_results["more_album_sources"] = False
+                if not found["candidates"] and not found["warnings"]:
+                    candidate_results["warnings"].append("No additional album artwork found.")
+            else:
+                found = search_album(album, not musicbrainz_retry)
+                candidate_results.update(found, selected_album=album["album_key"],
+                                         more_album_sources=bool(found.get("more_album_sources")))
             continue
         if answer == "__comp_nl__" and more_songs and candidate_results and candidate_results.get("offer_nl"):
             extra = more_songs()
@@ -1914,20 +1925,27 @@ def run_manual_compilation_album(
                     and not discovery_results and bool(discovery_existing_rows)
                     and comp_report_policy()["existing_artwork"]["show_before_remote_search"]
                 )
-                if (song_candidates and not song_checked and not remote_search_requested
+                if (not song_checked and not remote_search_requested
                         and not local_review and not local_first and not discovery_results
-                        and advanced_search is None and not authority_edit_pending
-                        and ("itunes" in sources or "lastfm" in sources)):
+                        and advanced_search is None and not authority_edit_pending):
                     song_checked = True
-                    # A linked edition with a missing picture can still benefit
-                    # from a Last.fm title hint. Keep song searches for misses.
+                    # A live song link can supply a real edition even if there
+                    # is no usable local image. Offer its configured sources
+                    # before entering the Artist/Recording retry loop.
                     linked = _failover_album(album_rows, [], album.path)
+                    if linked and candidate_failover:
+                        candidate_results = candidate_failover(linked, None)
+                        local_first = bool(candidate_results.get("candidates"))
+                        # This is the same edition the 503 branch would request.
+                        # Do not repeat it automatically after an empty result.
+                        failover_checked = True
                     enabled = [s for s in sources if s == "lastfm"] if linked else sources
-                    candidate_results = song_candidates(track, enabled, "US") if enabled else None
-                    lastfm_checked = not candidate_results or not candidate_results["albums"] or bool(candidate_results.get("lastfm"))
-                    # Pause for review. A suggestion cannot certify any ID.
-                    if candidate_results and candidate_results["albums"]:
-                        local_first = True
+                    if not local_first and song_candidates and {"itunes", "lastfm"}.intersection(enabled):
+                        suggestions = song_candidates(track, enabled, "US")
+                        lastfm_checked = not suggestions or not suggestions["albums"] or bool(suggestions.get("lastfm"))
+                        if suggestions:
+                            candidate_results = suggestions
+                            local_first = bool(suggestions["albums"])
                 # A local or iTunes hit paused the initial pass. On Search
                 # MusicBrainz, finish assistance once, including on a re-edit.
                 if (not local_first and not lastfm_checked and "lastfm" in sources and song_candidates
@@ -1937,7 +1955,7 @@ def run_manual_compilation_album(
                     if extra and extra.get("lastfm"):
                         if candidate_results:
                             from webgui.comp_songs import album_choices
-                            candidate_results["albums"] = album_choices(candidate_results["albums"] + extra["albums"])
+                            candidate_results["albums"] = album_choices(candidate_results.get("albums", []) + extra["albums"])
                             candidate_results["lastfm"] = extra["lastfm"]
                         else:
                             candidate_results = extra
@@ -2158,7 +2176,7 @@ def run_manual_compilation_album(
                         candidate_results=candidate_results,
                         more_songs=(lambda: song_candidates(track, sources, "NL")) if song_candidates else None,
                         retry_sources=retry_sources if song_candidates or candidate_failover else None,
-                        search_album=(lambda item, allow_mb: search_song_album(item, sources, allow_mb))
+                        search_album=(lambda item, allow_mb, **kw: search_song_album(item, sources, allow_mb, **kw))
                         if search_song_album else None,
                     )
                     if decision == "retry-musicbrainz":

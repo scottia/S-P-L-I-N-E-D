@@ -2978,6 +2978,57 @@ class Postgres(unittest.TestCase):
         with Image.open(BytesIO(ID3(path).getall("APIC")[0].data)) as image:
             self.assertEqual(image.size, (720, 720))
 
+    def test_live_comp_guest_credits_precede_mb_for_artist_and_ordinary_reports(self):
+        from webgui.services import core, scan
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root / "v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        guest = "cccccccc-cccc-4ccc-accc-cccccccccccc"
+        artists = [dict(id="A", name="DJ Khaled", roles=["artist"], musicBrainzId=ARTIST),
+                   dict(id="Guest", name="Drake", roles=["artist"], musicBrainzId=guest),
+                   dict(id="Owner", name="Various Artists", roles=["albumartist"])]
+        rows = navidrome_api(self, store, artists=artists)
+        row = rows[1]
+        row.update(title="POPSTAR", artist="DJ Khaled • Drake")
+        row["participants"]["artist"] = [dict(id="A", name="DJ Khaled"), dict(id="Guest", name="Drake")]
+        path = music / row["path"]
+        tags = ID3(path)
+        tags.add(TPE1(encoding=3, text=["DJ Khaled", "Drake"]))
+        tags.add(TIT2(encoding=3, text="POPSTAR"))
+        tags.add(TXXX(encoding=3, desc="MusicBrainz Artist Id", text=[ARTIST, guest]))
+        tags.save(path)
+        original = path.read_bytes()
+        app = create_app(store, token=TOKEN, start_worker=False)
+        client = self.enterContext(TestClient(app))
+        enroll(client)
+        service = app.state.context.require()
+        app.state.context.navidrome_imports.refresh(manual=True)
+        service.runtime.cfg["mode"] = "write"
+        service.runtime.cfg["sources"]["cover_sources"] = ["itunes", "musicbrainz"]
+        hit = dict(artistName="DJ Khaled", trackName="POPSTAR (feat. Drake)",
+                   collectionId=12, collectionName="KHALED KHALED")
+        response = Mock(status_code=200, headers={}, json=lambda: {"results": [hit]})
+        album, key = "nd:house:1:Compilations", "Compilations1"
+        with patch.object(core.Http, "get", return_value=response) as get, \
+                patch.object(core, "compilation_resolve_interactive_identity",
+                             side_effect=AssertionError("unexpected identity lookup")), \
+                patch.object(scan, "_manual_choose_release", return_value=("exit-album", None, {})) as prompt:
+            for scope in ("", "A"):
+                self.assertEqual(service.comp_local_matches(scope, [dict(album_id=album, track_key=key)],
+                                                           count_only=True), dict(keys=[]))
+                get.assert_not_called()
+                service.run_comp(dict(album_id=album, track_keys=[key], artist_id=scope), Mock())
+                get.assert_called_once()
+                self.assertEqual(get.call_args.kwargs["params"]["term"], "DJ Khaled POPSTAR")
+                context = prompt.call_args.kwargs
+                self.assertTrue(context["local_first"])
+                self.assertFalse(context["verified_recording_id"])
+                self.assertEqual(context["candidate_results"]["albums"][0]["title"], "KHALED KHALED")
+                get.reset_mock()
+        self.assertEqual(path.read_bytes(), original)
+
     def test_comp_uses_linked_navidrome_artist_without_promoting_recording(self):
         from webgui import provider_requests as providers
         from webgui.services import compilation, core, scan
@@ -3020,8 +3071,9 @@ class Postgres(unittest.TestCase):
             for scope in ("", "A"):
                 order = []
 
-                def assist(track, duration, sources, market, pictures, *, retry=False):
+                def assist(track, duration, sources, market, pictures, *, retry=False, credits=()):
                     self.assertFalse(retry)
+                    self.assertFalse(credits)
                     order.append(tuple(sources))
                     return dict(albums=[], candidates=[], warnings=[], lastfm=None)
 
