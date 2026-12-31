@@ -70,6 +70,7 @@ LOGGER = logging.getLogger("uvicorn.error")
 
 NAME_INVENTORY_PREFIX = "names-v1:"
 TRACK_INVENTORY_PREFIX = "tracks-v1:"
+_SONG_ALBUM_ID_SOURCES = frozenset({"musicbrainz", "coverartarchive", "fanarttv"})
 
 
 def _web_image_signing_key(access_token: str | None = None) -> bytes | None:
@@ -4098,8 +4099,6 @@ class Services:
 
     def _song_candidates(self, track, duration, sources, market, pictures, *, retry=False, credits=()):
         http = core.Http()
-        core.emit_ui("activity", category="provider", state="start", source="candidates",
-                     message="Searching for album artwork · " + track.title)
         hits, hint = comp_songs.find(self.runtime, http, track, duration, sources, market,
                                     retry=retry, credits=credits)
         # Bound automatic downloads only. A fourth or pictureless collection
@@ -4112,8 +4111,16 @@ class Services:
         previews = list(unique.values())[:3]
         result = dict(candidates=[], warnings=[])
         if previews:
+            core.emit_ui("activity", category="provider", state="start", source="candidates",
+                         message="Loading iTunes artwork · " + track.title)
             labels = {ref.id: label for ref, label in hits}
             result = self._album_candidates(http, None, sources, song_refs=previews, labels=labels)
+        elif hint and not hits and set(sources) - _SONG_ALBUM_ID_SOURCES - {"lastfm"}:
+            # A single Last.fm album needs no edition choice. Use its names
+            # for artwork only. An explicit MB search passes Last.fm alone.
+            result = self._selected_song_album(hint, pictures, sources, allow_mb=False)
+            result.update(selected_album=hint["album_key"],
+                          more_album_sources=bool(_SONG_ALBUM_ID_SOURCES.intersection(sources)))
         result.update(albums=[label for _, label in hits] + ([hint] if hint else []),
                       lastfm=hint, offer_nl="itunes" in sources and market == "US")
         core.debug_log(f"comp.song market={market} collections={len(hits)} pictures={len(result['candidates'])} "
@@ -4125,7 +4132,7 @@ class Services:
         # selected edition to the COMP recording or change its tags.
         core._check_request_cancelled()
         release = core.Release("", album["title"], album["artist"], None, None)
-        requires_ids = {"musicbrainz", "coverartarchive", "fanarttv"}.intersection(sources)
+        requires_ids = _SONG_ALBUM_ID_SOURCES.intersection(sources)
         # Render the name-based providers first. Only a miss or a deliberate
         # request for more sources needs the release/group lookup.
         if not extend:

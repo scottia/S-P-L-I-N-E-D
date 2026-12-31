@@ -607,6 +607,35 @@ class ProviderRequests(TestCase):
         self.assertFalse(search.call_args.args[1])
         self.assertEqual(prompt.call_args.kwargs["musicbrainz_retry"]["message"], "HTTP 503")
 
+    def test_comp_song_progress_reports_independent_searches_before_mb(self):
+        from interaction.status import use_adapter
+        from webgui.jobs import JobAdapter
+        queue = Mock()
+        queue.cancel_requested.return_value = False
+        job = JobAdapter(queue, "fixture", "comp")
+        job.context["track_title"] = "Memories"
+        messages = []
+        job.progress = lambda progress: messages.append(progress.get("message"))
+        track = Mock(artist="Earth and Fire", title="Memories")
+        hint = dict(name=track.title, artist=track.artist, album={"title": "Earth & Fire"})
+        service = object.__new__(Services)
+        service.runtime = Mock()
+        enabled = ["itunes", "lastfm", "musicbrainz"]
+        service.runtime.cfg = {"sources": {"cover_sources": enabled}}
+        self.http.get.side_effect = [reply(200), reply(200, {"track": hint}), reply(200, {"track": hint})]
+        with use_adapter(job), patch.object(core, "Http", return_value=self.http), \
+                patch.object(core, "credential_file"), patch.object(core, "load_json", return_value={"api_key": "test"}), \
+                patch.object(service, "_album_candidates", return_value=dict(candidates=[], warnings=[])) as search:
+            result = service._song_candidates(track, 120, enabled, "US", {})
+            self.assertEqual(messages, ["Searching iTunes US · Memories", "Searching Last.fm · Memories",
+                                        "Searching artwork sources · Earth & Fire"])
+            self.assertTrue(result["more_album_sources"])
+            self.assertEqual(search.call_args.args[2], ["itunes"])
+            # An explicit MusicBrainz action requests metadata assistance only.
+            service._song_candidates(track, 120, ["lastfm"], "US", {})
+            search.assert_called_once()
+            self.assertEqual(messages[3:], ["Searching Last.fm · Memories"])
+
     def test_lastfm_song_hint_contains_names_only(self):
         from webgui import comp_songs
         runtime = Mock()

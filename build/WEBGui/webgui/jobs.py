@@ -124,6 +124,9 @@ class JobAdapter:
             if notice is not None:
                 subject = self.context.get("track_title") or self.context.get("album")
                 progress["message"] = " · ".join(filter(None, [notice or "Searching artwork sources", subject]))
+            elif (self.kind == "comp" and event == "activity" and payload.get("category") == "provider"
+                  and payload.get("source") == "candidates" and payload.get("message")):
+                progress["message"] = payload["message"]
         self.progress(progress)
 
     def progress(self, value):

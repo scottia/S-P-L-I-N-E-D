@@ -166,6 +166,8 @@ def find(runtime, http, track, duration, sources, market, *, retry=False, credit
     artist = credits[0] if credits else track.artist
     if "itunes" in sources:
         try:
+            core.emit_ui("activity", category="provider", state="start", source="candidates",
+                         message=f"Searching iTunes {market} · {title}")
             body = _read(http, "itunes", "https://itunes.apple.com/search", term=f"{artist} {title}",
                          media="music", entity="song", country=market, limit=50)
             rows = body.get("results", [])
@@ -181,6 +183,8 @@ def find(runtime, http, track, duration, sources, market, *, retry=False, credit
             path = core.credential_file(runtime.config_file, runtime.cfg, "lastfm")
             key = _name(core.load_json(path, "Last.fm").get("api_key"))
             if key:
+                core.emit_ui("activity", category="provider", state="start", source="candidates",
+                             message="Searching Last.fm · " + title)
                 body = _read(http, "lastfm", "https://ws.audioscrobbler.com/2.0/", method="track.getInfo",
                              artist=artist, track=title, autocorrect=0, api_key=key, format="json")
                 item = body.get("track")

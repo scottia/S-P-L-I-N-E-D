@@ -2056,8 +2056,10 @@ def run_manual_compilation_album(
                         and advanced_search is None and not authority_edit_pending and not failover_checked):
                     failover_checked = True
                     candidate_album = _failover_album(album_rows, discovery_results, album.path, track.album)
-                    if not candidate_album and (candidate_results or {}).get("lastfm"):
-                        hint = candidate_results["lastfm"]
+                    hint = (candidate_results or {}).get("lastfm")
+                    # A 503 must not rerun the same name-only provider search.
+                    # An exact release with new ID evidence still qualifies.
+                    if not candidate_album and hint and candidate_results.get("selected_album") != hint["album_key"]:
                         candidate_album = core.Release("", hint["title"], hint["artist"], None, None)
                     if candidate_album:
                         additional = candidate_failover(candidate_album, lookup, song_album=bool(
@@ -2071,6 +2073,8 @@ def run_manual_compilation_album(
                             for field in ("offer_nl", "lastfm", "albums"):
                                 additional[field] = candidate_results.get(field)
                         candidate_results = additional
+                    elif hint:
+                        core.debug_log("candidate.failover skipped=album-already-searched")
                     else:
                         core.debug_log("candidate.failover skipped=no-linked-album")
                 diagnostics = [search_error, *(getattr(discovery_identity, "warnings", ()) or ())]

@@ -2978,6 +2978,86 @@ class Postgres(unittest.TestCase):
         with Image.open(BytesIO(ID3(path).getall("APIC")[0].data)) as image:
             self.assertEqual(image.size, (720, 720))
 
+    def test_live_comp_lastfm_album_searches_sources_before_first_prompt(self):
+        from contextlib import nullcontext
+        from webgui import provider_requests
+        from webgui.services import compilation, core, scan
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root / "v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        rows = navidrome_api(self, store)
+        app = create_app(store, token=TOKEN, start_worker=False)
+        client = self.enterContext(TestClient(app))
+        enroll(client)
+        service = app.state.context.require()
+        app.state.context.navidrome_imports.refresh(manual=True)
+        # The imported song still matches. The live library no longer has it.
+        rows[0]["title"] = "Unrelated"
+        path = music / rows[1]["path"]
+        original = path.read_bytes()
+        enabled = ["navidrome", "itunes", "lastfm", "deezer", "musicbrainz", "fanarttv"]
+        service.runtime.cfg["mode"] = "write"
+        service.runtime.cfg["sources"]["cover_sources"] = enabled
+        key = core.credential_file(service.runtime.config_file, service.runtime.cfg, "lastfm")
+        key.parent.mkdir(exist_ok=True, parents=True)
+        key.write_text('{"api_key":"fixture"}')
+        output = BytesIO()
+        Image.new("RGB", (1600, 1600), "navy").save(output, "JPEG")
+        picture = "https://is1-ssl.mzstatic.com/image/1600x1600bb.jpg"
+
+        def get(url, **kwargs):
+            if url == picture:
+                order.append("picture")
+                image = Mock(status_code=200, headers={}, url=url)
+                image.iter_content.return_value = [output.getvalue()]
+                return nullcontext(image)
+            if url == "https://itunes.apple.com/search":
+                order.append("itunes")
+                return Mock(status_code=200, headers={}, json=lambda: {"results": []})
+            self.assertIn("audioscrobbler.com", url)
+            order.append("lastfm")
+            track = dict(name="Song", artist="Artist", album=dict(title="Studio album", artist="Artist"))
+            return Mock(status_code=200, headers={}, json=lambda: {"track": track})
+
+        def discover(http, config, cfg, release, sources, **kwargs):
+            self.assertEqual((release.artist_credit, release.title, release.mbid), ("Artist", "Studio album", ""))
+            order.append(tuple(sources))
+            return ([core.Ref("itunes", "1", picture)] if "itunes" in sources else []), []
+
+        def identify(*args, **kwargs):
+            order.append("mb")
+            lookup = provider_requests.current_musicbrainz_lookup()
+            lookup.failure = "MusicBrainz returned HTTP 503"
+            lookup.exhausted_503 = True
+            return compilation.DiscoveryResolution((), lookup.failure)
+
+        with patch.object(core.Http, "get", side_effect=get), \
+                patch.object(core, "discover_all", side_effect=discover), \
+                patch.object(core, "musicbrainz_search_releases", side_effect=AssertionError("premature MB")), \
+                patch.object(core, "compilation_resolve_interactive_identity", side_effect=identify), \
+                patch.object(scan, "_manual_musicbrainz_options", return_value=Mock()), \
+                patch.object(scan, "_manual_choose_release") as prompt:
+            for scope in ("", "A"):
+                order = []
+                prompt.side_effect = [("search-musicbrainz", None, {}), ("exit-album", None, {})]
+                service.run_comp(dict(album_id="nd:house:1:Compilations", track_keys=["Compilations1"],
+                                      artist_id=scope), Mock())
+                self.assertEqual(order, ["itunes", "lastfm", ("navidrome",), ("itunes", "deezer"), "picture", "mb"])
+                context = prompt.call_args_list[-2].kwargs
+                self.assertTrue(context["local_first"])
+                self.assertFalse(context["verified_recording_id"])
+                result = context["candidate_results"]
+                self.assertEqual(result["selected_album"], result["lastfm"]["album_key"])
+                self.assertTrue(result["candidates"][0]["image"])
+                self.assertTrue(result["offer_nl"])
+                self.assertTrue(result["more_album_sources"])
+                retry = prompt.call_args.kwargs
+                self.assertIn("503", retry["musicbrainz_retry"]["message"])
+                self.assertEqual(retry["candidate_results"]["candidates"], result["candidates"])
+        self.assertEqual(path.read_bytes(), original)
+
     def test_live_comp_guest_credits_precede_mb_for_artist_and_ordinary_reports(self):
         from webgui.services import core, scan
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
