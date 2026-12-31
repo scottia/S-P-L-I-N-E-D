@@ -1869,14 +1869,16 @@ class Postgres(unittest.TestCase):
             result = services.run_comp(payload, Mock())
         self.assertEqual(result["unresolved"], 0)
         self.assertEqual(result["installed"], 1)
-        self.assertEqual(check.call_count, 1)
-        self.assertEqual(check.call_args.args[-1], second)
+        check.assert_not_called()
         self.assertEqual(source.read_bytes(), first_bytes)
         self.assertEqual(core.read_track(target).recording_mbid, second)
         self.assertEqual(ID3(target).getall("APIC")[0].data, body)
         with catalog.connect() as db:
             saved = db.execute("SELECT * FROM compilation_track_artwork WHERE track_path=?", (str(target),)).fetchone()
-        self.assertEqual(saved["recording_mbid"], second)
+        # The ISRC made this a reviewable picture. The destination has a
+        # different Recording ID and has not independently verified its credits.
+        self.assertEqual(saved["source_kind"], "operator-accepted-existing-artwork")
+        self.assertEqual((saved["recording_mbid"], saved["artist_mbid"]), ("", ""))
         self.assertFalse(saved["release_mbid"])
         self.assertEqual(saved["artwork_sha256"], hashlib.sha256(ID3(target).getall("APIC")[0].data).hexdigest())
         tags = ID3(source)
