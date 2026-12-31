@@ -4093,11 +4093,11 @@ class Services:
                        f"results={len(result['candidates'])}")
         return result
 
-    def _song_candidates(self, track, duration, sources, market, pictures):
+    def _song_candidates(self, track, duration, sources, market, pictures, *, retry=False):
         http = core.Http()
         core.emit_ui("activity", category="provider", state="start", source="candidates",
                      message="Searching for album artwork · " + track.title)
-        hits, hint = comp_songs.find(self.runtime, http, track, duration, sources, market)
+        hits, hint = comp_songs.find(self.runtime, http, track, duration, sources, market, retry=retry)
         # Bound automatic downloads only. A fourth or pictureless collection
         # is still selectable and can be searched across the other sources.
         unique = {}
@@ -4266,13 +4266,13 @@ class Services:
         if "album_choice" in payload:
             choice = payload["album_choice"]
             if not session or not isinstance(choice, dict):
-                raise ValueError("Select an Album from Apply IDs before staging.")
+                raise ValueError("Select an Album from MusicBrainz Advanced before staging.")
             album_mbid = core.valid_mbid(str(choice.get("id", "")))
             if not album_mbid or not hmac.compare_digest(
                 self._album_choice_token(session, row, album_mbid).encode(),
                 str(choice.get("token", "")).encode(),
             ):
-                raise ValueError("The Apply IDs selection expired or changed. Select the Album again.")
+                raise ValueError("The MusicBrainz Advanced selection expired or changed. Select the Album again.")
             # Persist only validated job authority. The session token never
             # enters the queue, the catalog or the media files.
             manual = {"applied_release": album_mbid,
@@ -4429,7 +4429,7 @@ class Services:
             if (not current_mbid or payload.get("name") != row["album_name"]
                     or payload.get("tracks") != len(files)
                     or payload.get("applied_inventory") != self._manual_album_inventory(row, files, current_mbid)):
-                raise ValueError("The staged Apply IDs match changed. Review the Album and stage it again.")
+                raise ValueError("The staged MusicBrainz Advanced match changed. Review the Album and stage it again.")
         else:
             current_mbid = self.catalog.album_release_id(row, files)
         if not current_mbid:
@@ -4775,14 +4775,14 @@ class Services:
 
         song_pictures = {}
 
-        def song_candidates(track, sources, market):
+        def song_candidates(track, sources, market, *, retry=False):
             if not live or not self.catalog.navidrome_connected:
                 return None
             target = live.rows.get(track.path.relative_to(live.music).as_posix())
             if not target or not target["compilation"] or not live.matches_import(track, target):
                 return None
             duration = json.loads(target["participants"]).get("duration")
-            return self._song_candidates(track, duration, sources, market, song_pictures)
+            return self._song_candidates(track, duration, sources, market, song_pictures, retry=retry)
 
         def update_track_context(track):
             nonlocal live
@@ -5057,7 +5057,9 @@ class Services:
                 adapter.progress({"completed": position, "total": total, "message": row["album_name"]})
                 continue
             if answer in {"k", "__batch_return__"}:
-                if retry:
+                # The editor returns after a successful write or stage. Only
+                # unresolved skips and empty searches still need a retry.
+                if answer == "k" and retry:
                     deferred_albums.append(row["album_key"])
                     retry_info = retry
                 adapter.progress({"completed": position, "total": total, "message": row["album_name"]})

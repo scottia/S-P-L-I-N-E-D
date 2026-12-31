@@ -2113,7 +2113,7 @@ async function stageAlbum() {
   if (payload.fit) await artEditor.fitCover(payload);
   if (choice) {
     if (!selectionIsCurrent() || appliedAlbumChoice()?.token !== choice.token)
-      throw new Error("The Apply IDs selection changed. Review the Album before staging.");
+      throw new Error("The MusicBrainz Advanced selection changed. Review the Album before staging.");
     payload.album_choice = choice;
   }
   const result = await post("/api/jobs", {kind: "embed-album", payload});
@@ -2387,6 +2387,8 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
       const skipped = compReportGroups().find(group => group.id === scope.album_id)?.tracks.find(t => t.key === scope.track_key);
       if (skipped && !compTrackVerified(skipped)) skipped.skipped = true;
       setStatus("Track skipped · keeping the current artwork", "busy");
+    } else if (value === "__retry_sources__" || String(value).startsWith("__comp_album_")) {
+      setStatus("Searching candidate sources · " + track, "busy");
     } else if (musicBrainz) {
       const subject = track ? " · " + track : "";
       setStatus(value === "__retry_musicbrainz__" || (decision.context?.local_first && value === "m")
@@ -2518,19 +2520,25 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
   const samePrompt = currentDecision?.jobId === job.id && currentDecision?.nonce === prompt.nonce;
   const preserveSelection = samePrompt && currentDecision?.kind === "musicbrainz-results";
   if (preserveSelection && typeof document !== "undefined"
-      && document.activeElement?.closest(".musicbrainz-authority-fields, .comp-song-albums")) return;
+      && ($("advancedDialog")?.open || document.activeElement?.closest(".comp-song-albums"))) return;
   const existingArtwork = (job.progress?.current?.musicbrainz_existing?.items || []).map(item =>
     job.kind === "comp" && !["embedded-track", "artist-album-cover", "artist-album-cover-title"].includes(item?.kind)
       ? null : item);
   const found = job.kind === "comp" && prompt.context?.candidate_results;
   if (found) {
-    found.candidates.forEach((item, index) => existingArtwork.push({...item, kind: "cover",
-      title: item.title || found.album, artist: item.artist || found.artist, candidateNumber: index + 1}));
+    found.candidates.forEach((item, index) => {
+      const candidate = {...item, kind: "cover", album_key:item.album_key || found.selected_album,
+        title: item.title || found.album, artist: item.artist || found.artist, candidateNumber: index + 1};
+      candidate.album_ref = candidateAlbumRef(candidate);
+      existingArtwork.push(candidate);
+    });
   }
   const preferred = state.compPreferredAlbum;
-  const preferredIndex = preferred && preferred.scope === compPreferenceScope(job.payload)
-    ? existingArtwork.findIndex(item => compPreferenceSource(item) && item.album_ref === preferred.albumRef)
-    : -1;
+  const scoped = preferred && preferred.scope === compPreferenceScope(job.payload);
+  const matches = item => scoped && compPreferenceSource(item) && item.album_ref === preferred.albumRef;
+  let preferredIndex = existingArtwork.findIndex(item => matches(item) && item.provider === preferred.provider);
+  if (preferredIndex < 0) preferredIndex = existingArtwork.findIndex(matches);
+  const preferredChoice = scoped && found?.albums?.find(item => candidateAlbumRef(item) === preferred.albumRef);
   const previousCandidates = state.queuedDecision?.previousCandidates || state.candidates;
   const previousSourceDiagnostics = state.queuedDecision?.previousSourceDiagnostics || state.sourceDiagnostics;
   const authority = job.progress?.current?.fallback_authority || {};
@@ -2541,7 +2549,7 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
     jobId: job.id, jobKind: job.kind, nonce: prompt.nonce, kind: "musicbrainz-results", context,
     payload: job.payload || {}, previousCandidates, previousSourceDiagnostics,
     selected: preserveSelection && currentDecision.selected?.uploaded ? currentDecision.selected : null,
-    songAlbum: preserveSelection ? currentDecision.songAlbum : null,
+    songAlbum: preserveSelection ? currentDecision.songAlbum : found?.selected_album || preferredChoice?.album_key,
     options: preserveSelection ? currentDecision.options : [...options],
     selectedResult: preserveSelection ? currentDecision.selectedResult : null,
     hoveredResult: null,
@@ -2695,9 +2703,11 @@ function renderQueueSummary(jobs, queuePaused) {
     ? `${active ? 1 : 0} running · ${queuePaused ? 0 : queued} queued · ${staged} staged · ${paused} paused · ${failed} failed.`
     : "No albums staged for embedding.";
   const activity = activeProgress || waitingStatus;
-  const summary = activity ? `${activity} · ${queueCounts}` : queueCounts;
-  for (const id of ["embedQueueStatus", "embedQueueFooter"])
-    if ($(id).textContent !== summary) $(id).textContent = summary;
+  const summary = activity || queueCounts;
+  if ($("embedQueueStatus").textContent !== summary) $("embedQueueStatus").textContent = summary;
+  const footer = activity ? queueCounts : jobs.length
+    ? jobs.filter(job => job.state === "done").length + " of " + jobs.length + " albums complete" : "";
+  if ($("embedQueueFooter").textContent !== footer) $("embedQueueFooter").textContent = footer;
   if (stagedAlbumReview) renderStagedAlbumReview(stagedAlbumReview);
   return waitingStatus;
 };
@@ -3261,7 +3271,7 @@ async function performJobsPoll(background = false) {
       const album = activeEmbed.payload?.name || "Album";
       const track = activeEmbed.progress?.message || "preparing track artwork";
       setStatus(`Embedding ${album} · ${completed}/${total || "?"} tracks · ${track}`, "busy");
-    } else if (state.workspace === "embed" && waitingEmbedStatus) {
+    } else if ($("embedView").open && waitingEmbedStatus) {
       setStatus(waitingEmbedStatus, queueControls.pause_after_album || queueControls.pause_all_albums ? "ready" : "busy");
     }
     void pollIndexStatus();
@@ -3278,7 +3288,7 @@ async function performJobsPoll(background = false) {
     if (!artistArtwork && completedEmbedJobs.length && !activeEmbed && !waitingEmbedStatus) {
       const completedJob = completedEmbedJobs.at(-1);
       setStatus(completedEmbedStatusMessage(completedJob), "ready");
-    } else if (state.workspace === "embed" && !activeEmbed && !waitingEmbedStatus) {
+    } else if ($("embedView").open && !activeEmbed && !waitingEmbedStatus) {
       const interrupted = jobs.find(job => job.kind === "embed-album"
         && ["failed", "cancelled", "paused"].includes(job.state)
         && ["queued", "running"].includes(priorJobs.get(job.id)?.state));

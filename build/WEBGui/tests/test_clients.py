@@ -2310,7 +2310,7 @@ class Postgres(unittest.TestCase):
             request["image"] = service.catalog.image(pixels.getvalue())
             with self.assertRaisesRegex(ValueError, "Release ID"):
                 service.stage_album(request)
-            with self.assertRaisesRegex(ValueError, "Apply IDs"):
+            with self.assertRaisesRegex(ValueError, "MusicBrainz Advanced"):
                 service.stage_album(dict(request, owner_selected=True, album_choice={}))
             staged = service.stage_album(dict(request, owner_selected=True))
             self.assertEqual(staged["album_mbid"], "")
@@ -3020,7 +3020,8 @@ class Postgres(unittest.TestCase):
             for scope in ("", "A"):
                 order = []
 
-                def assist(track, duration, sources, market, pictures):
+                def assist(track, duration, sources, market, pictures, *, retry=False):
+                    self.assertFalse(retry)
                     order.append(tuple(sources))
                     return dict(albums=[], candidates=[], warnings=[], lastfm=None)
 

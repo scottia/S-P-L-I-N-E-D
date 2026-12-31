@@ -1266,6 +1266,7 @@ def _manual_choose_release(
     musicbrainz_retry: dict | None = None,
     candidate_results: dict | None = None,
     more_songs: Any | None = None,
+    retry_sources: Any | None = None,
     search_album: Any | None = None,
 ) -> tuple[str, Any | None, dict[str, Any]]:
     options = _manual_discovery_options(
@@ -1328,9 +1329,21 @@ def _manual_choose_release(
             local_first=local_first,
             musicbrainz_retry=musicbrainz_retry,
             candidate_results=candidate_results,
+            can_retry_sources=bool(retry_sources and not local_first),
         ).strip()
         answer = raw_answer.lower()
         selection = re.fullmatch(r"__comp_album_([0-9]{1,3})__", answer)
+        if answer == "__retry_sources__" and retry_sources and not local_first:
+            # A separate, explicit search. Keep the MB prompt and its Retry
+            # authority intact even when the album is still unidentified.
+            refreshed = retry_sources()
+            if refreshed and (refreshed.get("candidates") or refreshed.get("albums") or not candidate_results):
+                candidate_results = refreshed
+            if not (refreshed and (refreshed.get("candidates") or refreshed.get("albums"))):
+                if not candidate_results:
+                    candidate_results = dict(candidates=[], albums=[])
+                candidate_results["warnings"] = ["No new covers or matching albums found. Try MusicBrainz Advanced."]
+            continue
         if selection and search_album and candidate_results:
             albums = candidate_results.get("albums", [])
             number = int(selection.group(1))
@@ -2101,6 +2114,16 @@ def run_manual_compilation_album(
                         track.artist_mbid = authority["artist_id"]
                         authority_edit_pending = False
                         authority_completion_validated = True
+                    def retry_sources():
+                        linked = _failover_album(album_rows, discovery_results, album.path, track.album)
+                        if linked and candidate_failover:
+                            return candidate_failover(linked, lookup)
+                        if not song_candidates:
+                            return None
+                        # Recheck the live song context. Without an album, ask
+                        # song providers first, then let the owner pick an edition.
+                        return song_candidates(track, sources, "US", retry=True)
+
                     decision, discovered_item, changes = _manual_choose_release(
                         discovery_results,
                         current_release_id=authority["release_id"],
@@ -2134,6 +2157,7 @@ def run_manual_compilation_album(
                         musicbrainz_retry=lookup.retry_info(),
                         candidate_results=candidate_results,
                         more_songs=(lambda: song_candidates(track, sources, "NL")) if song_candidates else None,
+                        retry_sources=retry_sources if song_candidates or candidate_failover else None,
                         search_album=(lambda item, allow_mb: search_song_album(item, sources, allow_mb))
                         if search_song_album else None,
                     )

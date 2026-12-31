@@ -490,6 +490,35 @@ class ProviderRequests(TestCase):
                 self.assertEqual(call.kwargs["candidate_results"]["album"], "First release")
                 self.assertFalse(call.kwargs["identity"]["verified_recording_id"])
 
+    def test_explicit_source_retry_uses_base_title_without_repeating_mb(self):
+        import splined_scan as scan
+        from webgui import comp_songs
+        track = Mock(title="Sailing to Philadelphia (Dolby Atmos mix)", artist="Mark Knopfler")
+        self.http.get.side_effect = [reply(200), reply(200, {"results": [
+            dict(collectionId=22, collectionName="Album", artistName=track.artist,
+                 trackName="Sailing to Philadelphia"),
+            dict(collectionId=23, collectionName="Other", artistName="Other",
+                 trackName="Sailing to Philadelphia"),
+        ]})]
+        self.assertEqual(comp_songs.find(None, self.http, track, 200, ["itunes"], "US"), ([], None))
+
+        def retry():
+            hits, _ = comp_songs.find(None, self.http, track, 200, ["itunes"], "US", retry=True)
+            self.assertEqual(len(hits), 1)
+            self.assertIn("Alternate version", hits[0][1]["edition"])
+            return dict(albums=[hits[0][1]], warnings=[], candidates=[])
+
+        search = Mock(return_value=dict(candidates=[{"image": "selected"}]))
+        responses = ["__retry_sources__", "__comp_album_1__", "__manual_album_exit__"]
+        with patch.object(core, "read_input", side_effect=responses) as prompt:
+            scan._manual_choose_release([], retry_sources=retry, search_album=search,
+                                        musicbrainz_retry={"message": "HTTP 503"})
+        self.assertEqual([c.kwargs["params"]["term"] for c in self.http.get.call_args_list],
+                         [track.artist + " " + track.title, "Mark Knopfler Sailing to Philadelphia"])
+        self.assertEqual(search.call_args.args[0]["title"], "Album")
+        self.assertFalse(search.call_args.args[1])
+        self.assertEqual(prompt.call_args.kwargs["musicbrainz_retry"]["message"], "HTTP 503")
+
     def test_lastfm_song_hint_contains_names_only(self):
         from webgui import comp_songs
         runtime = Mock()
@@ -815,12 +844,13 @@ class ProviderRequests(TestCase):
             {"musicbrainz_retry": retry, "candidates": []},
             {"musicbrainz_retry": retry, "candidates": [{"image": "skipped", "acceptable": True}]},
             {"musicbrainz_retry": retry, "candidates": [{"image": "confirmed", "acceptable": True}]},
+            {"musicbrainz_retry": retry, "candidates": [{"image": "staged", "acceptable": True}]},
         ]
-        adapter.read.side_effect = ["k", "1"]
-        result = Services.run_scan(service, {"artist_id": "a", "album_ids": ["empty", "skip", "pick"]}, adapter)
+        adapter.read.side_effect = ["k", "1", "__batch_return__"]
+        result = Services.run_scan(service, {"artist_id": "a", "album_ids": ["empty", "skip", "pick", "staged"]}, adapter)
         self.assertEqual(result["deferred_albums"], ["empty", "skip"])
         self.assertEqual(result["musicbrainz_retry"], retry)
-        self.assertEqual(adapter.read.call_count, 2)
+        self.assertEqual(adapter.read.call_count, 3)
         self.assertIn("indexed", adapter.read.call_args.args[0])
         service.write_cover.assert_called_once_with({"album_id": "pick", "image": "confirmed"})
 

@@ -314,7 +314,68 @@ def check_album_assist(browser):
     page.close()
 
 
+def check_review_navigation(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("()=>typeof renderCompWorkspace==='function' && !!state.server")
+    page.evaluate("""()=>{
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write",comp_report_policy:{classification:{track_rows:{green:{},blue:{},purple:{}}}}};
+      state.editorMode=state.libraryMode="fallback";
+      state.album={id:"album",name:"Jaar",tracks:2};
+      state.fallbackTracks=[{key:"a",file:"A.mp3",title:"Example",status:"blue"},
+        {key:"b",file:"B.mp3",title:"Next",status:"blue"}];
+      state.fallbackReportExpanded=true;
+      state.fallbackTrack=state.fallbackTracks[0]; renderCompWorkspace();
+      state.compFilter="needsArt";
+      state.jobs=[{id:"review",kind:"comp",state:"running",progress:{}},
+        {id:"stage",state:"staged",kind:"embed-album",payload:{tracks:10,name:"Brothers in Arms"},progress:{}}];
+      state.reviewJobId="review";
+      renderCompWorkspace(); displayProfiles.sync();
+      // The written track has disappeared from Needs art, but its job is still advancing.
+      applyCompTrackStatus(state.fallbackTrack,{status:"green",completed:true});
+      patchCompChecks([state.fallbackTrack]); displayProfiles.sync();
+    }""")
+    assert page.locator("#trackSteps").is_hidden()
+    assert page.locator("#reportWheel").is_hidden()
+    page.locator("#displayQueue").tap(timeout=3000)
+    assert page.locator("#embedView").evaluate("d=>d.matches(':modal')")
+    assert page.locator("#taskReport").is_visible()
+    assert page.locator("#startStaged").is_enabled()
+    page.locator("#closeStaging").tap(timeout=3000)
+    page.evaluate("""()=>{
+      state.jobs=[]; state.reviewJobId=null; state.fallbackTrack=null; state.album=null;
+      state.fallbackTracks=[]; renderHero();
+      state.libraryMode="albums"; state.editorMode="artist";
+      const album={id:"a",name:"Soundtrack",artist_name:"Various Artists",tracks:2,embedded:2,
+        cover:"/fresh",static_cover_found:true,embedded_validation:"verified",status:"processed"};
+      state.albumsIndex=[album,{...album,id:"b",name:"Waiting",embedded:1}];
+      renderAll(); displayProfiles.sync();
+    }""")
+    assert page.locator(".meta-heading").first.inner_text() == "Completed V/A OST albums"
+    assert page.locator("#albumGrid .album-card").count() == 1
+    assert "Soundtrack" in page.locator("#albumGrid").inner_text()
+    page.evaluate("""async ()=>{
+      state.libraryMode="artists";state.artist={id:"artist",name:"Act",albums:[]};
+      enterArtistArt();
+      const old=window.fetch;
+      window.fetch=async url=>url==="/api/search/artist"
+        ? Response.json({candidates:[{kind:"artist",source:"Local",image:"/fresh"}],warnings:[]}) : old(url);
+      try {await searchArtist()} finally {window.fetch=old}
+    }""")
+    assert page.locator("#themedPackaging").get_attribute("aria-pressed") == "true"
+    page.locator("#themedPackaging").tap(timeout=3000)
+    assert not page.evaluate("state.themedPackaging")
+    page.locator("#partTabs [data-part=artist]").tap(timeout=3000)
+    page.locator("#partTabs [data-part=package]").tap(timeout=3000)
+    assert not page.evaluate("state.themedPackaging")
+    page.close()
+
+
 def exercise(browser):
+    check_review_navigation(browser)
     check_album_assist(browser)
     check_edited_artwork(browser)
     check_artwork_presets(browser)
@@ -441,15 +502,20 @@ def exercise(browser):
       && $("processingDetail").textContent.includes("MusicBrainz cover")
       && $("musicbrainzButton").getAttribute("aria-disabled")==="true" """)
     page.evaluate("""()=>{
-      const form=$("musicbrainzReview").querySelector(".musicbrainz-authority-fields");
-      form.elements.artist.value="Artist";
-      form.elements.artist.dispatchEvent(new Event("input"));
-      form.requestSubmit();
+      $("musicbrainzReview").querySelector(".musicbrainz-advanced").click();
+      if ($("advancedDialog").open) throw Error("Advanced search during preview");
       $("musicbrainzButton").click();
     }""")
     assert page.evaluate("previewCalls") == ["/api/musicbrainz/artwork-preview"]
     page.evaluate("""()=>{window.fetch=beforePreview; finishPreview(Response.json({image:""}))}""")
     page.wait_for_function("()=>!processingBlocked()",timeout=3000)
+
+    page.locator("#musicbrainzReview .musicbrainz-advanced").evaluate("b=>b.click()")
+    assert page.locator("#advancedDialog").is_visible()
+    page.locator("#advancedDialog [name=artist]").fill("Artist")
+    assert page.locator("#advancedDialog .advanced-submit").is_enabled()
+    page.locator("#closeAdvanced").click()
+    assert not page.locator("#advancedDialog").is_visible()
 
     # Leaving a row after its hover fetch started cancels precisely that
     # preview. A late result cannot be used by the next selection.
@@ -510,7 +576,8 @@ def exercise(browser):
         albums:["Artist Releases","Soundtracks","Various Artists","Live / Compilations"].map((group,i)=>
           ({group,title:"Edition "+i,artist:"Act",edition:"US",album_key:String(i)}))};
       decision.existingArtwork.push({kind:"cover",title:"Album picture",candidateNumber:1,
-        source:"iTunes",width:1500,height:1500,image:"/fresh",edition:"US · +10.0s · review"});
+        source:"iTunes",artist:"Act",album_ref:candidateAlbumRef({title:"Album picture",artist:"Act"}),
+        width:1500,height:1500,image:"/fresh",edition:"US · +10.0s · review"});
       window.realSubmit=submitQueuedDecision;
       submitQueuedDecision=value=>{window.songAction=value;};
       renderMusicBrainzWorkspace();
@@ -527,12 +594,26 @@ def exercise(browser):
     picker.locator("button").evaluate("button=>button.click()")
     page.wait_for_function("()=>window.songAction==='__comp_album_4__'", timeout=3000)
     picture = page.locator(".musicbrainz-existing-card").filter(has_text="Album picture")
-    assert picture.locator("button").all_text_contents() == ["Use cover"]
+    assert picture.locator("button").all_text_contents() == ["Use cover", "Preferred Album"]
+    picture.locator("button").last.evaluate("button=>button.click()")
+    page.wait_for_function("()=>state.compPreferredAlbum?.albumRef?.startsWith('candidate:')")
+    assert page.evaluate("songAction") == "__comp_album_4__"
+    picture.locator("button").last.evaluate("button=>button.click()")
+    page.wait_for_function("()=>state.compPreferredAlbum===null")
     assert "+10.0s" in picture.inner_text()
     page.evaluate("""() => {
-      submitQueuedDecision=realSubmit;
       delete state.queuedDecision.context.candidate_results;
       state.queuedDecision.existingArtwork.pop();
+      state.queuedDecision.context.can_retry_sources=true;
+      state.queuedDecision.context.local_first=false;
+      renderMusicBrainzWorkspace();
+    }""")
+    page.locator("#musicbrainzReview").get_by_text("Retry candidate sources", exact=True).evaluate("b=>b.click()")
+    page.wait_for_function("()=>window.songAction==='__retry_sources__'", timeout=3000)
+    page.evaluate("""() => {
+      submitQueuedDecision=realSubmit;
+      delete state.queuedDecision.context.can_retry_sources;
+      state.queuedDecision.context.local_first=true;
       renderMusicBrainzWorkspace();
     }""")
     for index, count in enumerate((2, 1)):

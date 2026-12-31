@@ -113,12 +113,17 @@ def collections(rows, track, duration, market):
     return [(choice.pop("ref"), choice) for choice in album_choices(ranked)]
 
 
-def find(runtime, http, track, duration, sources, market):
+def find(runtime, http, track, duration, sources, market, *, retry=False):
     if market not in ("US", "NL") or not track.title or not track.artist:
         return [], None
+    # Only broaden an explicit retry, using the edition suffix already
+    # recognized by the matcher. Rank against the unchanged original title.
+    title = (_version.sub("", track.title).strip() or track.title) if retry else track.title
+    if retry:
+        core.debug_log(f"comp.song retry market={market} base_title={title != track.title}")
     if "itunes" in sources:
         try:
-            body = _read(http, "itunes", "https://itunes.apple.com/search", term=f"{track.artist} {track.title}",
+            body = _read(http, "itunes", "https://itunes.apple.com/search", term=f"{track.artist} {title}",
                          media="music", entity="song", country=market, limit=50)
             rows = body.get("results", [])
             hits = collections(rows, track, duration, market) if isinstance(rows, list) else []
@@ -132,7 +137,7 @@ def find(runtime, http, track, duration, sources, market):
             key = _name(core.load_json(path, "Last.fm").get("api_key"))
             if key:
                 body = _read(http, "lastfm", "https://ws.audioscrobbler.com/2.0/", method="track.getInfo",
-                             artist=track.artist, track=track.title, autocorrect=0, api_key=key, format="json")
+                             artist=track.artist, track=title, autocorrect=0, api_key=key, format="json")
                 item = body.get("track")
                 if isinstance(item, dict) and _matches(track, _name(item.get("artist")), _name(item.get("name"))):
                     album = item.get("album")
