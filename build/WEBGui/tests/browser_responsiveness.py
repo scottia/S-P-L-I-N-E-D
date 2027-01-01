@@ -470,17 +470,52 @@ def check_all_tracks_editor(browser):
     footer.locator("#findTrackArt").tap()
     page.wait_for_function("()=>window.job && !state.launchActive")
     assert page.evaluate("job.payload") == dict(album_id="jaar", track_keys=["k0"], find_artwork=True)
+    page.route("**/api/artwork/upload", lambda route: route.fulfill(json={"image": "/fresh?fitted"}))
     page.evaluate("""()=>{
       state.jobs=[job]; state.reviewJobState="waiting";
+      const cover={image:"/fresh?choice",candidateNumber:1,title:"Hey Jude",artist:"The Beatles",
+        provider:"itunes",album_key:"1",width:1500,height:1500};
+      cover.album_ref=candidateAlbumRef(cover);
       state.queuedDecision={jobId:job.id,nonce:"n",jobKind:"comp",kind:"musicbrainz-results",
-        payload:job.payload,context:{album_id:"jaar",track_key:"k0"},options:[],selectedExisting:0,
-        existingArtwork:[{image:"/fresh?choice",candidateNumber:1,title:"Hey Jude"}]};
+        payload:job.payload,context:{album_id:"jaar",track_key:"k0",candidate_results:{candidates:[cover]}},
+        options:[],existingArtwork:[cover]};
+      window.preparations=[];
+      postPreview=async (url,body)=>{
+        if(url==="/api/comp/thumbnail-preview") preparations.push(structuredClone(body));
+        const id="prepared-"+preparations.length;
+        return {image:"/fresh?"+id,width:1200,height:1200,prepared_id:id,sha256:"digest-"+id};
+      };
       pollJobs=()=>performJobsPoll();
       renderCompWorkspace();renderMusicBrainzWorkspace();renderReview();displayProfiles.sync();
     }""")
+    # Repeat the Please Please Me edit sequence on the selected COMP cover.
+    # Changing its preference must leave the prepared thumbnail intact.
+    pair = page.locator(".candidate-preference")
+    pair.get_by_text("Use cover", exact=True).tap()
+    page.wait_for_function("()=>!!activeCompPrepared()")
+    page.evaluate("""()=>{
+      setEffect("comp","Clarity",37);
+      setEffect("comp","Exposure",-16);
+      state.fit.comp={zoom:1.2,x:-3,y:2,crop:4};
+    }""")
+    page.locator("#upscaleButton").tap()
+    page.wait_for_function("()=>!!state.upscalePreview && !!activeCompPrepared()")
+    page.evaluate("()=>{window.edited=activeCompPrepared();window.upscaled=state.upscalePreview}")
+    for label in ("Preferred Album", "Clear preference", "Preferred Album"):
+        pair.get_by_text(label, exact=True).tap()
+        assert page.evaluate("()=>!!state.compPreferredAlbum") == (label == "Preferred Album")
+        assert page.evaluate("""()=>activeCompPrepared()===edited && state.upscalePreview===upscaled
+          && preparations.length===2 && preparations[1].upscale && preparations[1].image==="/fresh?fitted"
+          && state.fx.comp.Clarity===37 && state.fx.comp.Exposure===-16""")
+        assert page.evaluate('artEditor.placement("comp")') == dict(zoom=1.2, x=-3, y=2, crop=4)
     footer.locator("#writeButton").tap()
     page.wait_for_function("()=>saves.length===2 && !state.writePending && !state.pendingCompWrite")
     assert page.evaluate("saves[1].action==='webgui-embed-candidate' && state.fallbackTrack?.image==='/fresh?read=2'")
+    assert page.evaluate("""()=>{const art=saves[1].artwork;
+      return preparations.length===2 && art.upscale && art.image==="/fresh?fitted"
+        && art.prepared_id===edited.prepared_id && art.prepared_sha256===edited.sha256
+        && art.adjustments.Clarity===37 && art.adjustments.Exposure===-16;
+    }""")
     assert wheel.is_hidden() and footer.locator("#trackPosition").inner_text() == "1 / 2"
     assert footer.locator("#findTrackArt").is_visible() and footer.locator("#writeButton").is_disabled()
 

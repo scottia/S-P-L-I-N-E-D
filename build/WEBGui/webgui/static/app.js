@@ -4285,7 +4285,8 @@ function preferCompAlbum(decision, index, preferred) {
   const preferOnly = () => {
     state.compPreferredAlbum = preferred ? null : {scope, albumRef: item.album_ref, provider:item.provider};
     if (item.candidateNumber) decision.songAlbum = preferred ? null : item.album_key;
-    if (preferred) renderMusicBrainzWorkspace();
+    // Reselecting the same cover would discard its prepared edits and upscale.
+    if (preferred || decision.selectedExisting === index) renderMusicBrainzWorkspace();
     else return selectExistingMusicBrainzArtwork(index);
   };
   if (!matches.length) {
