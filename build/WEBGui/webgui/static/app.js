@@ -98,7 +98,8 @@ const state = {
   libraryLoading: false, libraryReady: false, artistMetadataRequest: 0, artistQuery: "", artistLetter: "",
   artistProjectionRetry: 0,
   activeActionId: "", artistInfoExpanded: false, overviewSongsAndGenresVisible: true,
-  statusRevision: 0, statusType: "ready",
+  statusRevision: 0, statusType: "ready", statusMessage: "",
+  workspaceNotice: null, processingOutcome: null, showLastResult: false,
   statusBar: {intensity: "Full", position: "Top", size: "Small"},
   indexStatus: null, indexJobId: null, indexActionPending: "", indexStatusRevision: null, submittedIndexJobId: null, publishedIndexJobId: null,
   mediaStatePolicy: null,
@@ -168,21 +169,22 @@ const SOURCES = [
   ["Deezer", "deezer", "deezer"],
 ];
 
-function setStatus(message, type = "ready") {
-  const status = $("status");
-  const statusText = $("statusText");
-  if (type === "busy" && state.statusType === type && statusText.textContent === message) {
+function setStatus(message, type = "ready", outcome = null) {
+  if (type === "busy" && state.statusType === type && state.statusMessage === message)
     return state.statusRevision;
-  }
   state.statusRevision = Number(state.statusRevision || 0) + 1;
   state.statusType = type;
+  state.statusMessage = message;
   const revision = state.statusRevision;
-  if (statusText.textContent !== message) {
-    statusText.textContent = message;
-    statusText.title = message;
+  // Progress can change every poll. Keep the editor's latest notice across
+  // those updates and across the final result of an operation.
+  if (outcome) {
+    state.processingOutcome = outcome;
+    state.showLastResult = true;
+  } else if (type !== "busy") {
+    state.showLastResult = message === state.processingOutcome?.[1];
+    if (!state.showLastResult) state.workspaceNotice = {message, type};
   }
-  status.classList.toggle("busy", type === "busy");
-  status.classList.toggle("error", type === "error");
   if (typeof renderProcessingStatus === "function") renderProcessingStatus();
   return revision;
 }
@@ -512,7 +514,10 @@ function sourceDiagnosticEntry(item) {
   let source = Array.isArray(item) ? item[0] : item?.source || "";
   let message = Array.isArray(item) ? item[1] : item?.message || String(item || "");
   if (!source && message) {
-    const separated = message.match(/^([^:·]+)[:·]\s*(.+)$/);
+    // Album responses include redacted Python (source, reason) pairs
+    // as strings. Other searches supply arrays or named fields.
+    const separated = message.match(/^\(['"]([a-z0-9_. -]+)['"],\s*['"](.+)['"]\)$/i)
+      || message.match(/^([^:·]+)[:·]\s*(.+)$/);
     if (separated) { source = separated[1]; message = separated[2]; }
     else {
       const lowered = message.toLowerCase();
@@ -521,6 +526,32 @@ function sourceDiagnosticEntry(item) {
     }
   }
   return {key: sourceKey(source), message: String(message || "")};
+}
+function onlineCandidateCount(result) {
+  const count = result.candidates.length;
+  return count + (count === 1 ? " online candidate" : " online candidates");
+}
+function artworkWarningSummary(warnings, retry) {
+  const filtered = new Map(), failures = new Set(), other = new Set();
+  for (const item of warnings || []) {
+    const {key, message} = sourceDiagnosticEntry(item);
+    if (!message || (retry?.message && String(item).startsWith(retry.message))) continue;
+    const source = SOURCES.find(([, id]) => id && id === key)?.[0] || "Source";
+    const http = message.match(/\bHTTP\s+([45]\d\d)\b/i);
+    if (/^policy-filtered:/i.test(message)) {
+      const group = filtered.get(source) || {count:0, frontOnly:true};
+      group.count++;
+      if (!/not primary\/front/i.test(message)) group.frontOnly = false;
+      filtered.set(source, group);
+    } else if (http) failures.add(source + " HTTP " + http[1]);
+    else other.add(source + " warning");
+  }
+  const summary = [...failures, ...other];
+  for (const [source, {count, frontOnly}] of filtered) {
+    const images = count === 1 ? "image" : "images";
+    summary.push(source + " skipped " + count + (frontOnly ? " non-front " + images : " " + images + " by policy"));
+  }
+  return summary;
 }
 function sourceDiagnosticStatus(items, key) {
   const priorities = {filtered: 1, warning: 2, unavailable: 3};
@@ -6564,13 +6595,16 @@ function artistChoices(artist, results = [], base = artist?.local_candidates || 
   }
   return choices;
 }
+function artistSearchLabel() {
+  return "Searching configured artist-image sources for " + state.artist.name + "…";
+}
 async function searchArtist(signal = null) {
   if (!state.artist) { setStatus("Select an Artist to search for artwork"); return; }
   const id = state.artist.id;
   const request = ++state.searchRequest;
   const defaultPackage = artistArtworkActive() && !state.artistArtPage?.remote?.size && !state.themedPackaging;
   state.sourceDiagnostics = []; state.quickCandidateSource = null;
-  setStatus("Searching configured artist-image sources for " + state.artist.name + "…", "busy");
+  setStatus(artistSearchLabel(), "busy");
   try {
     const result = await api("/api/search/artist", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id}), signal});
     if (request !== state.searchRequest || state.artist?.id !== id || state.editorMode !== "artist") return;
@@ -6583,14 +6617,14 @@ async function searchArtist(signal = null) {
     if (defaultPackage && result.candidates.length && artistArtworkActive()) artEditor.defaultPackaging();
     updateSourceCounts("artist", state.candidates);
     renderSources(); renderCandidates(); renderPanes(); renderReview();
-    setStatus(result.candidates.length + " online candidates found" + (result.warnings.length ? " · " + result.warnings.length + " source warnings" : ""));
+    setProcessingOutcome("Artist Art", [onlineCandidateCount(result), ...artworkWarningSummary(result.warnings)].join(" · "), "done");
   } catch (error) {
     if (error?.name === "AbortError") return;
     if (request !== state.searchRequest) return;
     state.candidates = artistChoices(state.artist); state.artistArtPage = null; resetCandidateFilters();
     updateSourceCounts("artist", state.candidates);
     renderSources(); renderCandidates();
-    setStatus("Online artist search failed · local art remains available", "error");
+    setProcessingOutcome("Artist Art", "Online artist search failed · local art remains available", "error");
   }
 }
 function enterArtistArt(findMissing = false) {

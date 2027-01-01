@@ -46,7 +46,6 @@ const processingTracks = "#fallbackReport .fallback-track, .fallback-library-tra
 const processingControls = processingIds.map(id => "#" + id).join(", ") + ", " + processingTracks
   + ", :is(#musicbrainzReview,#compDecisionTools) button, [data-processing-control]";
 let processingCommand = "";
-let processingOutcome = null;
 let albumSearchActivity = null;
 let coverActivity = null;
 
@@ -158,8 +157,7 @@ function processingJobResult(job) {
 }
 
 function setProcessingOutcome(label, detail, tone = "idle") {
-  processingOutcome = [label, detail, tone];
-  renderProcessingStatus();
+  setStatus(detail, tone === "error" ? "error" : "ready", [label, detail, tone]);
 }
 
 function renderProcessingStatus() {
@@ -184,40 +182,52 @@ function renderProcessingStatus() {
   const count = total ? `${Number(progress.completed || 0)}/${total} ${job.kind === "scan" ? "Albums" : "tracks"}` : "";
   const subject = job?.kind === "scan" ? "Artist Album review" : job?.kind === "comp" ? "COMP track" : "Album embedding";
   const albumActivity = directAlbumSearch && (albumSearchActivity.message || albumSearchActivity.label);
+  const artistSearch = artistArtworkActive() && state.artistArtSearch && state.artist;
+  const progressText = state.statusType === "busy" ? state.statusMessage : "";
   const next = albumActivity ? ["In process", [albumActivity, state.album.name].filter(Boolean).join(" · "), "busy"]
     : activity ? ["In process", activity, "busy"]
+    : artistSearch ? ["In process", artistSearchLabel(), "busy"]
     : loadingSelectedRelease() ? ["In process", "Loading MusicBrainz cover…", "busy"]
     : ready ? ["Your turn", [prompt.context?.track_title || prompt.context?.album, prompt.label].filter(Boolean).join(" · "), "choice"]
     : unopened ? ["Review waiting", [subject, prompt.context?.track_title || prompt.context?.album].filter(Boolean).join(" · "), "choice"]
     : job?.state === "waiting" ? ["In process", job.decision ? "Applying the current decision…" : "Loading the current review…", "busy"]
     : job?.state === "running" ? ["In process", [job.kind === "embed-album" ? job.payload?.name : "", progress.message || subject].filter(Boolean).join(" · "), "busy"]
     : job ? ["Queued", [subject, job.payload?.name].filter(Boolean).join(" · "), "busy"]
-    : processingBlocked(job) || indexJob || state.statusType === "busy" ? ["In process", $("statusText").textContent, "busy"]
+    : progressText ? ["In process", progressText, "busy"]
+    : indexJob ? ["In process", indexJob.progress?.message || "Indexing the library…", "busy"]
+    : processingBlocked(job) ? ["In process", workspaceAction?.label || "Processing artwork…", "busy"]
     : workspaceAction ? ["In process", workspaceAction.label, "busy"]
     : pausedEmbeds ? ["Paused", `${pausedEmbeds} Album job(s) · Resume in Album Track Embedding`, "staged"]
     : staged ? ["Ready to embed", "Start Staged in Album Track Embedding", "staged"]
     : ["Ready", "No active work", "idle"];
-  const [lastLabel, lastDetail, tone] = processingOutcome || ["Last result", "No processing results yet", "idle"];
+  const [lastLabel, lastDetail, tone] = state.processingOutcome || ["Last result", "No processing results yet", "idle"];
+  const notice = state.workspaceNotice;
+  const workspaceText = notice?.message && ![next[1], lastDetail].includes(notice.message)
+    ? notice.message : "";
   const counts = [count, staged ? `${staged} staged` : ""].filter(Boolean).join(" · ");
   const parts = [[phase, next[0]], [$("processingDetail"), next[1]], [$("processingCount"), counts],
+    [$("statusText"), workspaceText || "No workspace updates"],
     [$("processingOutcomeLabel"), lastLabel], [$("processingOutcome"), lastDetail]];
   for (const [element, value] of parts) {
     if (element.textContent !== value) { element.textContent = value; element.title = value; }
   }
   const working = next[2] === "busy";
-  const workspaceText = $("statusText").textContent;
+  $("status").classList.toggle("busy", working);
+  $("status").classList.toggle("error", state.statusType === "error");
   const dialogResult = $("dialogBody")?.querySelector(".operation-result-title")?.textContent;
-  const showOutcome = processingOutcome && (job || processingCommand) && state.statusType !== "error";
   for (const id of ["status", "dialogActivity", "settingsStatusPreview"]) {
     const bar = $(id);
     if (!bar) continue;
-    const notice = id === "dialogActivity" && dialogResult === workspaceText ? "" : workspaceText;
-    const values = {tone: next[2], notice: state.statusType || "ready", outcome: tone,
-      working: String(working), summary: showOutcome || !notice ? "outcome" : "workspace"};
+    const visibleNotice = id === "dialogActivity" && dialogResult === workspaceText ? "" : workspaceText;
+    // Mild has space for only one secondary line. While working, favor
+    // the editor event over an unrelated earlier result.
+    const showOutcome = state.processingOutcome && (!visibleNotice || (!working && state.showLastResult));
+    const values = {tone: next[2], notice: visibleNotice ? notice.type : "ready", outcome: tone,
+      working: String(working), summary: showOutcome ? "outcome" : "workspace"};
     for (const [key, value] of Object.entries(values))
       if (bar.dataset[key] !== value) bar.dataset[key] = value;
     if (id !== "status") {
-      const text = [[next[0], next[1], counts].filter(Boolean).join(" · "), notice, [lastLabel, lastDetail].join(" · ")];
+      const text = [[next[0], next[1], counts].filter(Boolean).join(" · "), visibleNotice, [lastLabel, lastDetail].join(" · ")];
       for (const [index, value] of text.entries()) {
         const line = bar.children[index];
         if (line.textContent !== value) { line.textContent = value; line.title = value; }
@@ -1121,7 +1131,8 @@ async function searchAlbum(releaseId = null, signal = null, review = null, retry
   if (review) {
     if (state.queuedDecision !== review || (review.scanReview && !processingPromptReady(processingQueueJob()))) return;
     if (!result.candidates.length) {
-      setStatus(["No artwork found for this release · select another Album", ...(result.warnings || [])].join(" · "), "error");
+      setProcessingOutcome("Album artwork", ["No artwork found for this release · select another Album",
+        ...artworkWarningSummary(result.warnings)].join(" · "), "error");
       return;
     }
     const choice = appliedAlbumChoice();
@@ -1152,12 +1163,13 @@ function presentAlbumCandidates(id, result, review = null) {
   state.candidates = state.albumSearchCandidates; state.sourceDiagnostics = result.warnings || []; resetCandidateFilters();
   updateSourceCounts("cover", state.candidates);
   renderSources(); renderCandidates(); renderReview();
-  const warnings = result.warnings || [];
   const filtered = review && !$("candidateGrid").querySelector(".musicbrainz-existing-card");
-  setStatus((result.musicbrainz_retry?.message?.includes("503") ? "MusicBrainz 503 · " :
-    review ? "MusicBrainz Album selected · " : "") + result.candidates.length +
-    " online candidates" + (filtered ? " · Check Candidate Filter" : "") +
-    (warnings.length ? " · " + warnings.join("; ") : ""));
+  const retry = result.musicbrainz_retry;
+  const indexed = retry && result.warnings?.some(item => String(item).includes("Using indexed album details"));
+  setProcessingOutcome("Album artwork", [onlineCandidateCount(result),
+    retry?.message || (review ? "MusicBrainz Album selected" : ""), indexed && "Using indexed album details",
+    filtered && "Check Candidate Filter", ...artworkWarningSummary(result.warnings, retry)]
+    .filter(Boolean).join(" · "), "done");
 };
 function clearAlbumSearchSession(restoreLocal = true) {
   state.albumSearchActive = false; state.albumSearchAlbumId = ""; state.albumSearchCandidates = [];
@@ -1977,7 +1989,6 @@ async function stopCandidateWork(related = null) {
   if (!standalone && !singleId) await refreshOpenCompReport();
   renderCandidates(); renderHero(); renderWorkspace(); renderReview();
   setProcessingOutcome("Stopped", "Album or COMP processing stopped");
-  setStatus("Processing stopped");
 }
 async function activateCandidateWork(launch = launchCandidateWork) {
   if (artistArtworkActive()) {
@@ -1986,7 +1997,7 @@ async function activateCandidateWork(launch = launchCandidateWork) {
       state.artistArtSearch.abort();
       state.artistArtSearch = null;
       renderCandidateLaunchControl();
-      setStatus("Processing stopped");
+      setProcessingOutcome("Stopped", "Artist Art search stopped");
       return;
     }
     const controller = new AbortController();
@@ -1997,6 +2008,7 @@ async function activateCandidateWork(launch = launchCandidateWork) {
       if (state.artistArtSearch === controller) {
         state.artistArtSearch = null;
         renderCandidateLaunchControl();
+        renderProcessingStatus();
       }
     }
     return;
@@ -2680,7 +2692,7 @@ async function presentQueuedCandidates(job, prompt, options) {
   renderWorkspace(); renderSources(); renderCandidates(); renderReview();
   setStatus(existingCandidate
     ? `Existing library artwork selected · ${pendingExisting.title} · Upscale Preview or EMBED Comp`
-    : "Queued artwork review · select a candidate, then save from Selected Artwork", existingCandidate ? "ready" : "busy");
+    : "Queued artwork review · select a candidate, then save from Selected Artwork");
 }
 async function presentQueuedMusicBrainz(job, prompt, options) {
   if ($("workspaceDialog").open) $("workspaceDialog").close();
@@ -2775,7 +2787,7 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
     }, 0);
     return;
   }
-  setStatus(message, context.local_first ? "ready" : familyCount ? "busy" : "error");
+  setStatus(message, context.local_first || familyCount ? "ready" : "error");
   if (!samePrompt && job.kind === "comp" && typeof compReleaseHistory === "function" && $("taskReport")) {
     const decision = state.queuedDecision;
     const release = compReleaseHistory(decision).preferred;
@@ -3425,9 +3437,9 @@ async function performJobsPoll(background = false) {
     const latestResult = jobs.filter(job => processingKinds.has(job.kind)
       && ["staged", "done", "failed", "cancelled", "paused"].includes(job.state)
       && priorJobs.get(job.id)?.state !== job.state
-      && (priorJobs.has(job.id) || !processingOutcome))
+      && (priorJobs.has(job.id) || !state.processingOutcome))
       .sort((left, right) => String(right.updated_at || "").localeCompare(String(left.updated_at || "")))[0];
-    if (latestResult) processingOutcome = processingJobResult(latestResult);
+    if (latestResult) state.processingOutcome = processingJobResult(latestResult);
     renderProcessingStatus();
     const pendingCompJob = jobs.find(job => job.id === state.pendingCompWrite?.jobId);
     if (pendingCompJob && ["done", "failed", "cancelled"].includes(pendingCompJob.state)
@@ -3468,15 +3480,13 @@ async function performJobsPoll(background = false) {
     const completedAlbums = completedEmbedJobs.map(job => job.payload?.album_id).filter(Boolean);
     if (!artistArtwork && completedEmbedJobs.length && !activeEmbed && !waitingEmbedStatus) {
       const completedJob = completedEmbedJobs.at(-1);
-      setStatus(completedEmbedStatusMessage(completedJob), "ready");
+      setProcessingOutcome(...processingJobResult(completedJob));
     } else if ($("embedView").open && !activeEmbed && !waitingEmbedStatus) {
       const interrupted = jobs.find(job => job.kind === "embed-album"
         && ["failed", "cancelled", "paused"].includes(job.state)
         && ["queued", "running"].includes(priorJobs.get(job.id)?.state));
       if (interrupted) {
-        const album = interrupted.payload?.name || "Album";
-        const message = interrupted.error || `Album embedding ${interrupted.state} · ${album}`;
-        setStatus(message, interrupted.state === "failed" ? "error" : "ready");
+        setProcessingOutcome(...processingJobResult(interrupted));
       }
     }
     if (stagedChanged) { renderHero(); renderReview(); }
@@ -3516,7 +3526,7 @@ async function performJobsPoll(background = false) {
           state.reviewJobState = nextComp?.state || "";
           if (job.kind === "embed-album") {
             if (!completedEmbedJobs.some(item => item.id === job.id))
-              setStatus(completedEmbedStatusMessage(job), "ready");
+              setProcessingOutcome(...processingJobResult(job));
           } else if (job.kind === "scan") {
             const ids = job.result?.deferred_albums, info = job.result?.musicbrainz_retry;
             if (ids?.length && info && state.artist?.id === job.payload?.artist_id) {
@@ -3525,7 +3535,7 @@ async function performJobsPoll(background = false) {
               state.albumMusicBrainzRetry = {info, current, retry: signal => launchArtist(signal, ids)};
               syncAlbumMusicBrainzRetry();
             }
-            setStatus("Album batch complete · " + albumBatchSummary(job.result));
+            setProcessingOutcome(...processingJobResult(job));
           } else if (job.kind === "comp") {
             const unresolved = Number(job.result?.unresolved || 0) + Number(job.result?.failed || 0);
             const sameReport = selection === state.selectionRequest && report === state.compReportRequest &&
@@ -3545,11 +3555,11 @@ async function performJobsPoll(background = false) {
         } else if (job.state === "failed") {
           finishQueuedCompWrite(job);
           if (job.kind === "comp") renderReview();
-          setStatus(job.error || "Queued artwork failed", "error");
+          setProcessingOutcome(...processingJobResult(job));
         } else if (job.state === "cancelled") {
           finishQueuedCompWrite(job);
           if (job.kind === "comp") renderReview();
-          setStatus("Queued artwork cancelled", "ready");
+          setProcessingOutcome(...processingJobResult(job));
         }
       }
     }
@@ -5329,7 +5339,7 @@ async function chooseMusicBrainz(signal = null, advanced = null, retry = false) 
   resetCandidateFilters();
   renderWorkspace(); renderSources(); renderCandidates(); renderReview();
   const familyCount = new Set(matches.map(match => match.release_group_id || match.id).filter(Boolean)).size;
-  setStatus(`MusicBrainz Album results ready · ${familyCount} release ${familyCount === 1 ? "family" : "families"} · ${matches.length} editions`, matches.length ? "busy" : "error");
+  setProcessingOutcome("MusicBrainz", `Album results ready · ${familyCount} release ${familyCount === 1 ? "family" : "families"} · ${matches.length} editions`, matches.length ? "done" : "error");
 }
 async function upscaleArtist() {
   const snapshot = artistPreviewSnapshot();

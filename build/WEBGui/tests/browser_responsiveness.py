@@ -306,6 +306,101 @@ def check_artwork_presets(browser):
     page.close()
 
 
+def check_status_channels(browser):
+    page = browser.new_page(viewport={"width": 3440, "height": 1300}, has_touch=True)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.set_default_timeout(5000)
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("()=>typeof searchArtist==='function' && !!state.server")
+    page.evaluate("""()=>{
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write"};
+      state.libraryMode="artists";
+      state.artist={id:"d",name:"Dusty Springfield",portrait:"/fresh",banner:"/fresh",albums:[]};
+      state.editorMode="artist";
+      enterArtistArt();
+      displayProfiles.sync();
+      applyStatusBarPreferences({intensity:"Mild",position:"Middle",size:"Small"});
+      window.searchCalls=0;
+      const old=window.fetch;
+      window.fetch=(url,opts)=>{
+        if(url==="/api/search/artist"){
+          searchCalls++;
+          return new Promise(resolve=>{window.finishSearch=()=>resolve(Response.json({
+            candidates:[{kind:"artist",source:"Navidrome",image:"/fresh"}],warnings:[]}))});
+        }
+        if(url==="/api/search/album"){
+          const filtered="('coverartarchive', 'policy-filtered: Reference is not primary/front under active source policy')";
+          const forbidden="('deezer', 'artwork download returned HTTP 403 (https://example.invalid/album/image)')";
+          const candidates=Array.from({length:18},(_,i)=>({source:"iTunes",kind:"cover",image:"/fresh?"+i,width:1500,height:1500}));
+          return Promise.resolve(Response.json({warnings:[filtered,filtered,filtered,filtered,forbidden],candidates}));
+        }
+        return old(url,opts);
+      };
+    }""")
+    bar = page.locator("#status")
+    page.locator("#searchButton").tap()
+    page.wait_for_function("()=>searchCalls===1")
+    assert bar.inner_text().count("Searching configured artist-image sources for Dusty Springfield") == 1
+    page.locator("#themedPackaging").tap()
+    page.evaluate("()=>{for(let i=0;i<5;i++)renderProcessingStatus()}")
+    assert bar.get_attribute("data-working") == "true"
+    assert "In process" in bar.inner_text() and "Themed Packaging adjustments active" in bar.inner_text()
+    assert "Searching configured" in bar.inner_text()
+    page.evaluate("finishSearch()")
+    page.wait_for_function("()=>!state.artistArtSearch")
+    assert bar.get_attribute("data-working") == "false"
+    assert "1 online candidate" in bar.inner_text()
+    page.evaluate("applyStatusBarPreferences({intensity:'Full'})")
+    assert "Themed Packaging adjustments active" in bar.inner_text()
+    assert bar.inner_text().count("1 online candidate") == 1
+    # A late response cannot replace the cancellation or restart the progress bar.
+    page.locator("#searchButton").tap()
+    page.wait_for_function("()=>searchCalls===2")
+    page.locator("#displayStop").tap()
+    page.evaluate("finishSearch()")
+    page.wait_for_function("()=>!state.artistArtSearch && !$('status').classList.contains('busy')")
+    assert "Artist Art search stopped" in bar.inner_text()
+    assert page.evaluate("searchCalls") == 2
+    page.evaluate("""async()=>{
+      state.editorMode="album";
+      state.album={id:"a",artist_id:"d",artist_name:state.artist.name,name:"A Girl Called Dusty",tracks:20,candidates:[]};
+      state.artist.albums=[state.album];
+      renderWorkspace();displayProfiles.sync();
+      applyStatusBarPreferences({intensity:"Mild",size:"Small",position:"Middle"});
+      setStatus("Album artwork ready");
+      await searchAlbum();
+    }""")
+    for width in (3440, 1280):
+        page.set_viewport_size({"width": width, "height": 960})
+        assert bar.get_attribute("data-position") == "middle"
+        text = bar.inner_text()
+        assert "18 online candidates" in text and "Deezer HTTP 403" in text
+        assert "Cover Art Archive skipped 4 non-front images" in text
+        assert "policy-filtered" not in text and "https://" not in text
+        assert page.locator("#processingOutcome").evaluate("el=>el.clientWidth>0 && el.scrollWidth<=el.clientWidth")
+    assert page.evaluate("""()=>state.sourceDiagnostics.length===5 && state.candidates.length===18
+      && sourceDiagnosticStatus(state.sourceDiagnostics,"deezer").status==="unavailable"
+      && sourceDiagnosticStatus(state.sourceDiagnostics,"coverartarchive").status==="filtered" """)
+    assert page.evaluate("""()=>{
+      applyStatusBarPreferences({intensity:"Aggressive"});
+      setStatus("Themed Packaging adjustments active");
+      const job={id:"job",kind:"embed-album",state:"running",payload:{name:"Dusty in Memphis"},
+        progress:{completed:3,total:14,message:"Embedding track artwork"}};
+      state.jobs=[job];
+      setStatus(job.progress.message,"busy");
+      renderProcessingStatus();
+      const status=$("status").innerText;
+      return status.includes("3/14 tracks") && status.includes("Themed Packaging adjustments active")
+        && status.includes("18 online candidates") && status.split("Embedding track artwork").length===2;
+    }""")
+    assert not errors, errors
+    page.close()
+
+
 def check_album_embedding(browser):
     page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
     page.set_default_timeout(4500)
@@ -1016,6 +1111,7 @@ def exercise(browser):
     check_review_navigation(browser)
     check_album_assist(browser)
     check_album_embedding(browser)
+    check_status_channels(browser)
     check_edited_artwork(browser)
     check_artwork_presets(browser)
     check_comp_album_colors(browser)
