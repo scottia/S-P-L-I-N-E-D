@@ -1266,6 +1266,7 @@ def _manual_choose_release(
     musicbrainz_retry: dict | None = None,
     candidate_results: dict | None = None,
     more_songs: Any | None = None,
+    preview_songs: Any | None = None,
     retry_sources: Any | None = None,
     search_album: Any | None = None,
 ) -> tuple[str, Any | None, dict[str, Any]]:
@@ -1287,7 +1288,13 @@ def _manual_choose_release(
             f"{core.white(option['date'] or 'Unknown year')} · "
             f"{core.orange(option['title'])}"
         )
+    # Retain only the current prompt's returned preview handles. The browser
+    # can request a direction, never supply a URL, artist or album for a page.
+    pages = {}
     while True:
+        if not pages and candidate_results and candidate_results.get("preview_range"):
+            offset = candidate_results["preview_range"]["first"] - 1
+            pages[offset] = candidate_results.copy()
         raw_answer = core.read_input(
             ("Review song artwork" if candidate_results else "Review existing library artwork")
             if local_first else "    MusicBrainz release #: ",
@@ -1329,16 +1336,31 @@ def _manual_choose_release(
             local_first=local_first,
             musicbrainz_retry=musicbrainz_retry,
             candidate_results=candidate_results,
+            can_return_previews=bool(pages and not candidate_results.get("preview_range")),
             can_retry_sources=bool(retry_sources and not local_first),
         ).strip()
         answer = raw_answer.lower()
         selection = re.fullmatch(r"__comp_album_([0-9]{1,3})__", answer)
+        if answer in {"__comp_next__", "__comp_previous__", "__comp_back__"} and pages:
+            from webgui.comp_songs import PREVIEW_SIZE
+            step = {"__comp_next__": 1, "__comp_previous__": -1, "__comp_back__": 0}[answer]
+            target = offset + step * PREVIEW_SIZE
+            if target < 0 or target >= pages[offset]["preview_range"]["total"]:
+                raise ValueError("Choose an available preview page.")
+            if target not in pages:
+                more = preview_songs(candidate_results["albums"], target)
+                pages[target] = dict(pages[offset], **more)
+            offset = target
+            candidate_results.clear()
+            candidate_results.update(pages[offset])
+            continue
         if answer == "__retry_sources__" and retry_sources and not local_first:
             # A separate, explicit search. Keep the MB prompt and its Retry
             # authority intact even when the album is still unidentified.
             refreshed = retry_sources()
             if refreshed and (refreshed.get("candidates") or refreshed.get("albums") or not candidate_results):
                 candidate_results = refreshed
+                pages.clear()
             if not (refreshed and (refreshed.get("candidates") or refreshed.get("albums"))):
                 if not candidate_results:
                     candidate_results = dict(candidates=[], albums=[])
@@ -1361,22 +1383,23 @@ def _manual_choose_release(
                     candidate_results["warnings"].append("No additional album artwork found.")
             else:
                 found = search_album(album, not musicbrainz_retry)
+                candidate_results.pop("preview_range", None)
                 candidate_results.update(found, selected_album=album["album_key"],
                                          more_album_sources=bool(found.get("more_album_sources")))
             continue
         if answer == "__comp_nl__" and more_songs and candidate_results and candidate_results.get("offer_nl"):
-            extra = more_songs()
+            previous = candidate_results
+            if pages:
+                loaded = [item for page in pages.values() for item in page["candidates"]]
+                previous = dict(pages[offset], candidates=loaded)
+            extra = more_songs(previous)
             candidate_results["offer_nl"] = False
+            for page in pages.values():
+                page["offer_nl"] = False
             if extra:
-                from webgui.comp_songs import album_choices
-                albums = album_choices(candidate_results["albums"] + extra["albums"])
-                candidate_results["albums"] = albums
-                if not candidate_results.get("selected_album"):
-                    covers = {item["album_key"]: item for item in extra["candidates"]}
-                    covers.update({item["album_key"]: item for item in candidate_results["candidates"]
-                                   if item.get("album_key")})
-                    candidate_results["candidates"] = [covers[a["album_key"]] for a in albums if a["album_key"] in covers]
-                candidate_results["warnings"].extend(extra["warnings"])
+                pages.clear()
+                candidate_results.clear()
+                candidate_results.update(extra)
             continue
         if answer in {"__cancel__", "__manual_album_exit__"}:
             return "exit-album", None, {}
@@ -1693,6 +1716,7 @@ def run_manual_compilation_album(
     local_artist_lookup: Any | None = None,
     candidate_failover: Any | None = None,
     song_candidates: Any | None = None,
+    song_previews: Any | None = None,
     search_song_album: Any | None = None,
     verify_comp_identity: Any | None = None,
     musicbrainz_results_first: bool = False,
@@ -1861,7 +1885,6 @@ def run_manual_compilation_album(
         retry_identity = None
         candidate_results = None
         song_checked = failover_checked = False
-        lastfm_checked = False
         leave_track_unchanged = False
 
         while True:
@@ -1939,26 +1962,21 @@ def run_manual_compilation_album(
                         # This is the same edition the 503 branch would request.
                         # Do not repeat it automatically after an empty result.
                         failover_checked = True
-                    enabled = [s for s in sources if s == "lastfm"] if linked else sources
-                    if not local_first and song_candidates and {"itunes", "lastfm"}.intersection(enabled):
-                        suggestions = song_candidates(track, enabled, "US")
-                        lastfm_checked = not suggestions or not suggestions["albums"] or bool(suggestions.get("lastfm"))
+                    # A linked edition with no usable picture can still have
+                    # other iTunes editions containing the selected track.
+                    if not local_first and song_candidates and {"itunes", "lastfm"}.intersection(sources):
+                        suggestions = song_candidates(track, sources, "US")
                         if suggestions:
                             candidate_results = suggestions
                             local_first = bool(suggestions["albums"])
-                # A local or iTunes hit paused the initial pass. On Search
-                # MusicBrainz, finish assistance once, including on a re-edit.
-                if (not local_first and not lastfm_checked and "lastfm" in sources and song_candidates
+                # On an explicit search after local review, use the same
+                # provider order once without intercepting the requested MB search.
+                if (not local_first and not song_checked and remote_search_requested
+                        and song_candidates and {"itunes", "lastfm"}.intersection(sources)
                         and not authority_edit_pending and advanced_search is None and not discovery_results):
-                    lastfm_checked = True
-                    extra = song_candidates(track, ["lastfm"], "US")
-                    if extra and extra.get("lastfm"):
-                        if candidate_results:
-                            from webgui.comp_songs import album_choices
-                            candidate_results["albums"] = album_choices(candidate_results.get("albums", []) + extra["albums"])
-                            candidate_results["lastfm"] = extra["lastfm"]
-                        else:
-                            candidate_results = extra
+                    song_checked = True
+                    enabled = [s for s in sources if s in ("itunes", "lastfm")]
+                    candidate_results = song_candidates(track, enabled, "US")
                 if not local_first and advanced_search is None and not discovery_results and cache_key in discovery_cache:
                     discovery_results = list(discovery_cache[cache_key])
                     discovery_identity = identity_cache.get(cache_key)
@@ -2070,7 +2088,7 @@ def run_manual_compilation_album(
                                 candidate.setdefault("artist", candidate_results.get("artist"))
                                 candidate.setdefault("title", candidate_results.get("album"))
                             additional["candidates"] = candidate_results["candidates"] + additional["candidates"]
-                            for field in ("offer_nl", "lastfm", "albums"):
+                            for field in ("offer_nl", "lastfm", "albums", "preview_range"):
                                 additional[field] = candidate_results.get(field)
                         candidate_results = additional
                     elif hint:
@@ -2178,7 +2196,10 @@ def run_manual_compilation_album(
                         discovery_artist_ids=artist_discovery_ids,
                         musicbrainz_retry=lookup.retry_info(),
                         candidate_results=candidate_results,
-                        more_songs=(lambda: song_candidates(track, sources, "NL")) if song_candidates else None,
+                        more_songs=(lambda previous: song_candidates(track, sources, "NL", previous=previous))
+                        if song_candidates else None,
+                        preview_songs=(lambda albums, offset: song_previews(albums, offset, sources))
+                        if song_previews else None,
                         retry_sources=retry_sources if song_candidates or candidate_failover else None,
                         search_album=(lambda item, allow_mb, **kw: search_song_album(item, sources, allow_mb, **kw))
                         if search_song_album else None,

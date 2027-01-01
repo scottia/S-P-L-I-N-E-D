@@ -308,6 +308,8 @@ def check_album_assist(browser):
     filters = page.locator("#candidateResultControls .album-source-filters label")
     assert filters.count() == 5
     assert "Navidrom" in filters.nth(1).inner_text()
+    assert "iTunes" in filters.nth(2).inner_text()
+    assert "Last.fm" in filters.nth(3).inner_text()
     labels = page.locator("#candidateGrid .candidate-source-label")
     assert labels.all_text_contents() == ["Amazon", "Last.fm", "Navidrome", "iTunes"]
     assert labels.evaluate_all("items=>new Set(items.map(el=>getComputedStyle(el).color)).size") == 4
@@ -575,7 +577,7 @@ def exercise(browser):
       decision.context.candidate_results={offer_nl:true, candidates:[{}],
         albums:["Artist Releases","Soundtracks","Various Artists","Live / Compilations"].map((group,i)=>
           ({group,title:"Edition "+i,artist:"Act",edition:"US",album_key:String(i)}))};
-      decision.existingArtwork.push({kind:"cover",title:"Album picture",candidateNumber:1,
+      decision.existingArtwork.push({kind:"cover",title:"Album picture",candidateNumber:1,group:"Artist Releases",
         source:"iTunes",artist:"Act",album_ref:candidateAlbumRef({title:"Album picture",artist:"Act"}),
         width:1500,height:1500,image:"/fresh",edition:"US · +10.0s · review"});
       window.realSubmit=submitQueuedDecision;
@@ -590,14 +592,36 @@ def exercise(browser):
         "items => new Set(items.map(el => getComputedStyle(el).font)).size") == 1
     assert picker.locator("optgroup").evaluate_all("rows=>rows.map(x=>x.label)") == [
         "Artist Releases", "Soundtracks", "Various Artists", "Live / Compilations"]
+    page.evaluate("""() => {
+      state.queuedDecision.context.candidate_results.preview_range={first:1,last:10,total:12,album_key:"0"};
+      renderMusicBrainzWorkspace();
+    }""")
+    pages = page.locator("#musicbrainzReview .comp-cover-pages")
+    assert pages.locator("strong").inner_text() == "iTunes · 1–10 of 12"
+    assert pages.locator("button").first.is_disabled()
+    assert page.locator("#musicbrainzReview .comp-cover-group").inner_text() == "Artist Releases"
+    pages.locator("button").last.evaluate("b=>b.click()")
+    page.wait_for_function("()=>window.songAction==='__comp_next__'")
+    page.evaluate("""() => {
+      state.queuedDecision.context.candidate_results.preview_range={first:11,last:12,total:12,album_key:"2"};
+      renderMusicBrainzWorkspace();
+    }""")
+    assert picker.locator("select").input_value() == "3"
+    assert pages.locator("button").last.is_disabled()
+    pages.locator("button").first.evaluate("b=>b.click()")
+    page.wait_for_function("()=>window.songAction==='__comp_previous__'")
     picker.locator("select").evaluate("el=>{el.selectedIndex=3;el.onchange()}")
     picker.locator("button").evaluate("button=>button.click()")
     page.wait_for_function("()=>window.songAction==='__comp_album_4__'", timeout=3000)
     page.evaluate("""() => {
+      delete state.queuedDecision.context.candidate_results.preview_range;
+      state.queuedDecision.context.can_return_previews=true;
       Object.assign(state.queuedDecision.context.candidate_results,
         {selected_album:"3",more_album_sources:true});
       renderMusicBrainzWorkspace();
     }""")
+    assert pages.count() == 0
+    assert page.locator("#musicbrainzReview").get_by_text("← Album previews", exact=True).count() == 1
     assert picker.locator("button").inner_text() == "More via MusicBrainz"
     picker.locator("select").evaluate("el=>{el.selectedIndex=0;el.onchange()}")
     assert picker.locator("button").inner_text() == "Find album artwork"

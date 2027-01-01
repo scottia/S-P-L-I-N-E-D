@@ -3997,8 +3997,8 @@ function renderCandidateResultControls(candidates, more) {
   // Only the filters move. Leave candidate ranking and edition order alone.
   const filters = [...sources];
   if (album) {
-    const priority = {local: 0, navidrome: 1, lastfm: 2};
-    filters.sort(([a], [b]) => (priority[a] ?? 3) - (priority[b] ?? 3));
+    const priority = {local: 0, navidrome: 1, itunes: 2, lastfm: 3};
+    filters.sort(([a], [b]) => (priority[a] ?? 4) - (priority[b] ?? 4));
   }
   group.setAttribute("role", "radiogroup");
   group.setAttribute("aria-label", "Filter artwork by source");
@@ -4409,10 +4409,18 @@ function renderMusicBrainzWorkspace() {
     const albums = node("div", "musicbrainz-existing-grid");
     const other = node("div", "musicbrainz-existing-grid");
     const candidates = node("div", "musicbrainz-existing-grid");
+    let groupLabel = "", visibleCovers = 0;
     existing.forEach((item, index) => {
       if (!item || (item.candidateNumber && (!item.image || !candidateVisible(item)))) return;
       const cards = item.candidateNumber ? candidates :
         comp && item.kind === "artist-album-cover" && item.comp_match === "navidrome" ? albums : other;
+      if (item.candidateNumber) {
+        visibleCovers++;
+        if (suggestions?.preview_range && item.group && groupLabel !== item.group) {
+          groupLabel = item.group;
+          cards.append(node("h4", "comp-cover-group", groupLabel));
+        }
+      }
       const selected = decision.selectedExisting === index;
       const card = node("div", "musicbrainz-existing-card" + (selected ? " selected" : ""));
       card.setAttribute("role", "group");
@@ -4479,6 +4487,25 @@ function renderMusicBrainzWorkspace() {
       section.append(node("h3", "", label), other);
     }
     if (suggestions) {
+      const range = suggestions.preview_range;
+      const pageButton = (text, action, disabled=false) => {
+        const button = node("button", "song-search", text);
+        button.type = "button";
+        button.dataset.processingControl = "";
+        button.disabled = disabled;
+        button.onclick = () => runAction(() => {
+          if (activeArtworkDecision() === decision && !state.queuedDecisionPending)
+            return submitQueuedDecision(action);
+        });
+        return button;
+      };
+      const pageControls = () => {
+        const bar = node("div", "comp-cover-pages");
+        bar.append(node("strong", "", `iTunes · ${range.first}–${range.last} of ${range.total}`),
+          pageButton("← Previous", "__comp_previous__", range.first === 1),
+          pageButton("Next →", "__comp_next__", range.last === range.total));
+        return bar;
+      };
       if (suggestions.albums?.length) {
         const picker = node("div", "comp-song-albums");
         const choose = node("select", "");
@@ -4492,10 +4519,11 @@ function renderMusicBrainzWorkspace() {
           }
           const option = node("option", "", [album.title, album.artist, album.edition].filter(Boolean).join(" · "));
           option.value = String(i + 1);
-          option.selected = album.album_key === (decision.songAlbum || suggestions.selected_album);
+          option.selected = album.album_key === (decision.songAlbum || suggestions.selected_album || range?.album_key);
           group.append(option);
         });
         const search = node("button", "song-search");
+        search.title = "Search enabled artwork sources for the selected edition";
         const labelSearch = () => {
           const selected = suggestions.albums[choose.selectedIndex]?.album_key;
           search.textContent = decision.context?.musicbrainz_retry ? "Retry candidate sources" :
@@ -4516,11 +4544,16 @@ function renderMusicBrainzWorkspace() {
         picker.append(choose, search);
         section.append(node("h3", "", "Albums containing this song · " + suggestions.albums.length), picker);
       }
-      section.append(node("h3", "", [suggestions.album || "Candidate artwork", candidates.childElementCount].join(" · ")));
-      if (candidates.childElementCount) section.append(candidates);
+      const paged = range && (range.first > 1 || range.last < range.total);
+      if (decision.context.can_return_previews)
+        section.append(pageButton("← Album previews", "__comp_back__"));
+      if (paged) section.append(pageControls());
+      section.append(node("h3", "", [suggestions.album || "Candidate artwork", visibleCovers].join(" · ")));
+      if (visibleCovers) section.append(candidates);
       else section.append(node("p", "musicbrainz-empty", suggestions.candidates.length
         ? "No covers match your candidate filters." : suggestions.albums?.length && !suggestions.selected_album
           ? "Choose an album to search enabled sources." : "No artwork found from configured sources."));
+      if (paged && visibleCovers > 4) section.append(pageControls());
       if (suggestions.warnings?.length) section.append(node("p", "musicbrainz-empty", suggestions.warnings.join(" · ")));
       if (suggestions.offer_nl) {
         const market = node("button", "song-search", "Search iTunes NL");

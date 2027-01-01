@@ -1604,13 +1604,15 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #summaryDetail { line-height:1.55; color:var(--sub); font-size:15px; }
   & #taskReport #reviewNext { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   & #taskReport #reportSummary :is(#summaryMark,#reviewNext,#reportActions) { display:none; }
-  & #musicbrainzReview :is(.song-search,.album-assist,.musicbrainz-advanced),
+  & #taskChoices #musicbrainzReview button.song-search,
+  & #musicbrainzReview :is(.album-assist,.musicbrainz-advanced),
   & #compDecisionTools .musicbrainz-advanced {
     display:inline-flex; justify-content:center; align-items:center; padding:8px 15px;
     border-radius:22px; font-size:13px; font-weight:750; min-height:42px; white-space:nowrap;
     border:1px solid var(--accent); color:var(--accent); background:color-mix(in srgb,var(--accent) 13%,var(--studio));
   }
-  & #musicbrainzReview :is(.song-search,.album-assist,.musicbrainz-advanced):is(:hover,:focus-visible) {
+  & #taskChoices #musicbrainzReview button.song-search:enabled:is(:hover,:focus-visible),
+  & #musicbrainzReview :is(.album-assist,.musicbrainz-advanced):is(:hover,:focus-visible) {
     background:var(--accent); color:var(--studio);
   }
   & #musicbrainzReview .comp-song-albums {

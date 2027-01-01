@@ -10,6 +10,7 @@ import splined as core
 from . import library, provider_requests
 
 
+PREVIEW_SIZE = 10
 _pauses = provider_requests.Backoff()
 _version = re.compile(r"(?i)\s*(?:\(|\[| - | – | — )[^()\[\]]*?\b(?:live|mix|remix|edit|demo|"
                       r"re-?recorded|remaster(?:ed)?|mono|stereo|version)\b.*$")
@@ -120,8 +121,15 @@ def collections(rows, track, duration, market, *, credits=()):
             continue
         artist, song = _name(row.get("artistName")), _name(row.get("trackName"))
         album, key = _name(row.get("collectionName")), str(row.get("collectionId", ""))
-        if not album or not _matches(track, artist, song, credits):
+        if not album:
             continue
+        exact_credit = _matches(track, artist, song)
+        if not exact_credit:
+            if credits:
+                if not _matches(track, artist, song, credits):
+                    continue
+            elif not (core.itunes_article_variant(artist, track.artist) and _matches(track, track.artist, song)):
+                continue
         owner = _name(row.get("collectionArtistName")) or artist
         if not key.isdecimal():
             key = library.song_title(owner + " " + album)
@@ -138,15 +146,16 @@ def collections(rows, track, duration, market, *, credits=()):
         delta = actual / 1000 - expected if actual and expected else None
         different = delta is not None and abs(delta) > 3
         labels = [market, song]
-        if credits and not _matches(track, artist, song):
+        if not exact_credit:
             labels.append("Credit variant · review")
         if alternate:
             labels.append("Alternate version")
         if different:
             labels.append(f"{delta:+.1f}s · review")
         rank = 1 if delta is None else 2 if different else 0
+        single = library.song_title(album) == library.song_title(track.title + " - Single")
         label = dict(title=album, artist=owner, edition=" · ".join(labels), album_key="itunes:" + key,
-                     group=_group(row, album, owner, song), rank=(rank, alternate, not url))
+                     group=_group(row, album, owner, song), rank=(rank, alternate, not url, not exact_credit, not single))
         ranked.append(dict(label, ref=core.Ref("itunes", key, core.itunes_artwork_url(url))))
     return [(choice.pop("ref"), choice) for choice in album_choices(ranked)]
 
@@ -154,8 +163,8 @@ def collections(rows, track, duration, market, *, credits=()):
 def find(runtime, http, track, duration, sources, market, *, retry=False, credits=()):
     if market not in ("US", "NL") or not track.title or not track.artist:
         return [], None
-    # Only broaden an explicit retry, using the edition suffix already
-    # recognized by the matcher. Rank against the unchanged original title.
+    # A manual retry starts with the base title. Always rank against the
+    # unchanged original, including version and duration differences.
     title = (_version.sub("", track.title).strip() or track.title) if retry else track.title
     if retry:
         core.debug_log(f"comp.song retry market={market} base_title={title != track.title}")
@@ -165,19 +174,38 @@ def find(runtime, http, track, duration, sources, market, *, retry=False, credit
         credits = ()
     artist = credits[0] if credits else track.artist
     if "itunes" in sources:
-        try:
-            core.emit_ui("activity", category="provider", state="start", source="candidates",
-                         message=f"Searching iTunes {market} · {title}")
-            body = _read(http, "itunes", "https://itunes.apple.com/search", term=f"{artist} {title}",
-                         media="music", entity="song", country=market, limit=50)
-            rows = body.get("results", [])
-            hits = collections(rows, track, duration, market, credits=credits) if isinstance(rows, list) else []
-            core.debug_log(f"comp.song itunes_rows={len(rows) if isinstance(rows, list) else 0} "
-                           f"joint_credits={len(credits)} matched_collections={len(hits)}")
-            if hits:
-                return hits, None
-        except (OSError, ValueError, requests.RequestException, core.SplinedError):
-            core.debug_log("comp.song itunes unavailable")
+        searches = [dict(term=f"{artist} {title}")]
+        if market == "US" and "lastfm" in sources and not retry:
+            # An album title alone cannot establish that it contains this
+            # song. Try one different song query, then check the same full
+            # credits and original title before offering any collections.
+            base = _version.sub("", title).strip()
+            if base and base != title:
+                searches.append(dict(term=f"{artist} {base}"))
+            else:
+                searches.append(dict(term=title, attribute="songTerm"))
+        offers = []
+        for index, params in enumerate(searches):
+            try:
+                step = "Searching iTunes" if index == 0 else "Checking iTunes artist albums"
+                core.emit_ui("activity", category="provider", state="start", source="candidates",
+                             message=f"{step} {market} · {title}")
+                body = _read(http, "itunes", "https://itunes.apple.com/search", **params,
+                             media="music", entity="song", country=market, limit=50)
+                rows = body.get("results")
+                if not isinstance(rows, list):
+                    break
+                hits = collections(rows, track, duration, market, credits=credits)
+                core.debug_log(f"comp.song itunes_rows={len(rows)} joint_credits={len(credits)} "
+                               f"matched_collections={len(hits)}")
+                offers.extend(dict(label, ref=ref) for ref, label in hits)
+                if any(label["group"] == "Artist Releases" for _, label in hits):
+                    break
+            except (OSError, ValueError, requests.RequestException, core.SplinedError):
+                core.debug_log("comp.song itunes unavailable")
+                break
+        if offers:
+            return [(item.pop("ref"), item) for item in album_choices(offers)], None
     if "lastfm" in sources and market == "US":
         try:
             path = core.credential_file(runtime.config_file, runtime.cfg, "lastfm")

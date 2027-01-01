@@ -75,6 +75,7 @@ SUPPORTED_SOURCES = (
     "navidrome",
 )
 SUPPORTED_SOURCE_POLICIES = SUPPORTED_SOURCES
+ALBUM_ASSISTS = ("navidrome", "itunes", "lastfm")
 FIXED_CREDENTIAL_FILES = {
     "fanarttv": "fanarttv.json",
     "lastfm": "lastfm.json",
@@ -2586,6 +2587,22 @@ def itunes_artist_match(result_artist: str, authority_artist: str) -> bool:
     )
 
 
+def itunes_article_variant(artist: str, other: str) -> bool:
+    """A possible cover credit only. Never use this to verify an artist ID."""
+    left, right = artist.strip().casefold(), other.strip().casefold()
+    return bool(left and right and (left == "the " + right or right == "the " + left))
+
+
+def itunes_album_match(artist: str, title: str, expected_artist: str, expected_title: str) -> bool:
+    if itunes_artist_match(artist, expected_artist):
+        return title_match(title, expected_title)
+    if not itunes_article_variant(artist, expected_artist):
+        return False
+    # An article variant needs an exact album name, allowing Apple's single suffix.
+    names = [norm_provider(re.sub(r"(?i)\s+[-–—]\s+single$", "", t)) for t in (title, expected_title)]
+    return bool(names[0] and names[0] == names[1])
+
+
 def itunes_artwork_url(url: str, size: int = 3000) -> str:
     return re.sub(
         r"/\d+x\d+bb(?=[./])",
@@ -2705,9 +2722,7 @@ def _itunes_refs_from_ids(
 
             if not collection_id or not artwork:
                 continue
-            if not itunes_artist_match(artist, rel.artist_credit):
-                continue
-            if not title_match(title, rel.release_group_title or rel.title):
+            if not itunes_album_match(artist, title, rel.artist_credit, rel.release_group_title or rel.title):
                 continue
 
             refs.append(
@@ -2727,7 +2742,7 @@ def discover_itunes(
     config_file: Path,
     cfg: dict[str, Any],
     rel: Release,
-    *, allow_siblings: bool = True,
+    *, allow_siblings: bool = True, searched_title: str = "",
 ) -> list[Ref]:
     # First use any Apple relationship already attached to the exact MB release.
     exact_ids: list[str] = []
@@ -2750,6 +2765,8 @@ def discover_itunes(
 
     # Keep the keyless iTunes Search API as the normal path.
     for album in titles:
+        if searched_title and same_text(album, searched_title):
+            continue
         searches = [
             {"term": f"{rel.artist_credit} {album}"},
             {"term": album, "attribute": "albumTerm"},
@@ -2784,9 +2801,7 @@ def discover_itunes(
 
                 if not iid or iid in seen or not art:
                     continue
-                if not itunes_artist_match(result_artist, rel.artist_credit):
-                    continue
-                if not title_match(result_title, album):
+                if not itunes_album_match(result_artist, result_title, rel.artist_credit, album):
                     continue
 
                 seen.add(iid)
@@ -3509,7 +3524,7 @@ def discover_all(
     rel: Release,
     sources: list[str],
     queried_sources: set[str] | None = None,
-    *, mb_failover: bool = False,
+    *, mb_failover: bool = False, itunes_searched_title: str = "",
 ) -> tuple[list[Ref], list[tuple[str, str]]]:
     preview = scan_preview()
 
@@ -3534,8 +3549,8 @@ def discover_all(
             if source == "deezer":
                 found = discover_deezer(http, rel)
             elif source == "itunes":
-                found = (discover_itunes(http, config_file, cfg, rel, allow_siblings=False)
-                         if mb_failover else discover_itunes(http, config_file, cfg, rel))
+                found = discover_itunes(http, config_file, cfg, rel, allow_siblings=not mb_failover,
+                                        searched_title=itunes_searched_title)
             elif source == "fanarttv":
                 found = discover_fanart(http, config_file, cfg, rel)
             elif source == "lastfm":
@@ -3598,11 +3613,18 @@ def discover_all(
         max_workers=max(1, min(PROVIDER_DISCOVERY_WORKERS, len(sources))),
         thread_name_prefix="splined-provider",
     ) as executor:
-        scheduled = [(source, executor.submit(work, source)) for source in sources]
+        # Complete each enabled album assist before starting the next one.
+        # Independent artwork providers still run alongside the first lookup.
+        assists = [name for name in ALBUM_ASSISTS if name in sources]
+        scheduled = {source: executor.submit(work, source) for source in sources if source not in assists[1:]}
+        for previous, source in zip(assists, assists[1:]):
+            scheduled[previous].result()
+            _check_request_cancelled()
+            scheduled[source] = executor.submit(work, source)
         # Merge in configured source order so candidate ordering and every
         # downstream tie-break remain identical to the sequential baseline.
-        for source, future in scheduled:
-            found, error = future.result()
+        for source in sources:
+            found, error = scheduled[source].result()
             refs.extend(found)
             if error is not None:
                 diag.append((source, error))

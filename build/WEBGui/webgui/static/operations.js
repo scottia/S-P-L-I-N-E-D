@@ -2387,7 +2387,9 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
       const skipped = compReportGroups().find(group => group.id === scope.album_id)?.tracks.find(t => t.key === scope.track_key);
       if (skipped && !compTrackVerified(skipped)) skipped.skipped = true;
       setStatus("Track skipped · keeping the current artwork", "busy");
-    } else if (value === "__retry_sources__" || String(value).startsWith("__comp_album_")) {
+    } else if (["__comp_next__", "__comp_previous__", "__comp_back__"].includes(value)) {
+      setStatus("Loading album previews · " + track, "busy");
+    } else if (value === "__retry_sources__" || String(value).startsWith("__comp_album_") || value === "__comp_nl__") {
       setStatus("Searching candidate sources · " + track, "busy");
     } else if (musicBrainz) {
       const subject = track ? " · " + track : "";
@@ -2417,6 +2419,7 @@ async function selectExistingMusicBrainzArtwork(index) {
   if (checkPreferredCompTrack(decision, index)) return submitQueuedDecision("m");
   clearCompDerivedPreview();
   decision.selectedExisting = index;
+  if (existing.candidateNumber && existing.album_key) decision.songAlbum = existing.album_key;
   decision.selectedResult = null;
   if (existing.candidateNumber || (typeof displayProfiles !== "undefined" && displayProfiles.adaptive())) {
     decision.selected = null;

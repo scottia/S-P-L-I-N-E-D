@@ -3995,11 +3995,14 @@ class Services:
 
     def _album_assist(self, http, release, sources):
         """Query enabled live sources once for this edition, before MusicBrainz."""
-        enabled = [s for s in sources if s in ("navidrome", "lastfm")]
+        enabled = [s for s in core.ALBUM_ASSISTS if s in sources]
         if not enabled or not release.artist_credit or not release.title:
             return None
         core._check_request_cancelled()
-        refs, warnings = core.discover_all(http, self.runtime.config_file, self.runtime.cfg, release, enabled)
+        # Search by name without starting an Apple relationship lookup on
+        # MusicBrainz before the other independent sources have had a turn.
+        refs, warnings = core.discover_all(http, self.runtime.config_file, self.runtime.cfg, release, enabled,
+                                           mb_failover=True)
         core._check_request_cancelled()
         core.debug_log(f"album.assist sources={','.join(enabled)} refs={len(refs)} warnings={len(warnings)}")
         return release, enabled, refs, warnings
@@ -4037,7 +4040,10 @@ class Services:
             if release:
                 core.debug_log("album.search.metadata source=" + ("selected-release" if release_id else "index"))
         assist = None
-        if ({"navidrome", "lastfm"}.intersection(sources) and not self.catalog.is_fallback_album(row)
+        # An explicit metadata retry or an unhydrated manual release ID
+        # must still look up that edition before artwork discovery.
+        if (not retry and (release or not release_id or interactive_lookup is not None)
+                and any(s in sources for s in core.ALBUM_ASSISTS) and not self.catalog.is_fallback_album(row)
                 and (release or mbid == core.valid_mbid(row["musicbrainz_albumid"]))):
             assist = self._album_assist(http, release or self._indexed_release(row), sources)
         retry_info = None
@@ -4097,31 +4103,55 @@ class Services:
                        f"results={len(result['candidates'])}")
         return result
 
-    def _song_candidates(self, track, duration, sources, market, pictures, *, retry=False, credits=()):
+    def _song_previews(self, albums, pictures, sources, offset=0, existing=()):
+        """Page over ranked picture URLs. Keep pictureless editions in the album picker."""
+        core._check_request_cancelled()
+        unique = {}
+        for album in albums:
+            ref = pictures.get(album["album_key"])
+            if ref and ref.url:
+                unique.setdefault(ref.url, (ref, album))
+        page = list(unique.values())[offset:offset + comp_songs.PREVIEW_SIZE]
+        result = dict(candidates=[], warnings=[])
+        if not page:
+            return result
+        end = offset + len(page)
+        available = {item["album_key"]: item for item in existing if item.get("album_key")}
+        pending = [ref for ref, album in page if album["album_key"] not in available]
+        if pending:
+            core.emit_ui("activity", category="provider", state="start", source="candidates",
+                         message=f"Loading iTunes artwork · {offset + 1}–{end} of {len(unique)}")
+            labels = {ref.id: album for ref, album in page}
+            result = self._album_candidates(core.Http(), None, sources, song_refs=pending, labels=labels)
+            available.update((item["album_key"], item) for item in result["candidates"])
+        result["candidates"] = [available[a["album_key"]] for _, a in page if a["album_key"] in available]
+        result["preview_range"] = dict(first=offset + 1, last=end, total=len(unique),
+                                       album_key=page[0][1]["album_key"])
+        return result
+
+    def _song_candidates(self, track, duration, sources, market, pictures, *, retry=False, credits=(), previous=None):
         http = core.Http()
         hits, hint = comp_songs.find(self.runtime, http, track, duration, sources, market,
                                     retry=retry, credits=credits)
-        # Bound automatic downloads only. A fourth or pictureless collection
-        # is still selectable and can be searched across the other sources.
-        unique = {}
         for ref, label in hits:
-            if ref.url:
+            if ref.url and (previous is None or label["album_key"] not in pictures):
                 pictures[label["album_key"]] = ref
-                unique.setdefault(ref.url, ref)
-        previews = list(unique.values())[:3]
-        result = dict(candidates=[], warnings=[])
-        if previews:
-            core.emit_ui("activity", category="provider", state="start", source="candidates",
-                         message="Loading iTunes artwork · " + track.title)
-            labels = {ref.id: label for ref, label in hits}
-            result = self._album_candidates(http, None, sources, song_refs=previews, labels=labels)
-        elif hint and not hits and set(sources) - _SONG_ALBUM_ID_SOURCES - {"lastfm"}:
+        albums = [label for _, label in hits]
+        existing = ()
+        if previous:
+            # A manual market expansion shares the same 50-edition limit.
+            if not albums:
+                return None
+            albums = comp_songs.album_choices(previous["albums"] + albums)
+            existing = previous["candidates"]
+        result = self._song_previews(albums, pictures, sources, existing=existing)
+        if hint and not hits and set(sources) - _SONG_ALBUM_ID_SOURCES - {"lastfm"}:
             # A single Last.fm album needs no edition choice. Use its names
             # for artwork only. An explicit MB search passes Last.fm alone.
             result = self._selected_song_album(hint, pictures, sources, allow_mb=False)
             result.update(selected_album=hint["album_key"],
                           more_album_sources=bool(_SONG_ALBUM_ID_SOURCES.intersection(sources)))
-        result.update(albums=[label for _, label in hits] + ([hint] if hint else []),
+        result.update(albums=albums + ([hint] if hint else []),
                       lastfm=hint, offer_nl="itunes" in sources and market == "US")
         core.debug_log(f"comp.song market={market} collections={len(hits)} pictures={len(result['candidates'])} "
                        f"lastfm_hint={bool(hint)}")
@@ -4180,6 +4210,7 @@ class Services:
             refs, warnings = song_refs, []
         else:
             refs, warnings, search = [], [], list(sources)
+            itunes_searched_title = ""
             if assist:
                 requested, checked, earlier, issues = assist
                 if (requested.mbid == release.mbid and core.same_text(requested.artist_credit, release.artist_credit)
@@ -4188,6 +4219,15 @@ class Services:
                     if (release.release_group_title and not requested.release_group_title
                             and not any(ref.source == "lastfm" for ref in earlier)):
                         checked = [s for s in checked if s != "lastfm"]
+                    # An exact Apple link or a newly available group can add
+                    # editions. Do not repeat the indexed album name search.
+                    if "itunes" in checked and not mb_failover and (
+                            any(core.apple_album_id_from_url(url) for url in release.external_urls
+                                if url not in requested.external_urls)
+                            or (not any(ref.source == "itunes" for ref in earlier)
+                                and (release.release_group_id or release.release_group_title))):
+                        checked = [s for s in checked if s != "itunes"]
+                        itunes_searched_title = requested.title
                     search = [s for s in search if s not in checked]
                     refs.extend(ref for ref in earlier if ref.source in sources)
                     warnings.extend(issues)
@@ -4196,7 +4236,7 @@ class Services:
                 search = [s for s in search if s != seed.source]
             if search:
                 found, issues = core.discover_all(http, r.config_file, r.cfg, release, search,
-                                                   **({"mb_failover": True} if mb_failover else {}))
+                                                   mb_failover=mb_failover, itunes_searched_title=itunes_searched_title)
                 refs.extend(found)
                 warnings.extend(issues)
             refs.sort(key=lambda ref: sources.index(ref.source))
@@ -4802,7 +4842,7 @@ class Services:
 
         song_pictures = {}
 
-        def song_candidates(track, sources, market, *, retry=False):
+        def song_candidates(track, sources, market, *, retry=False, previous=None):
             if not live or not self.catalog.navidrome_connected:
                 return None
             target = live.rows.get(track.path.relative_to(live.music).as_posix())
@@ -4810,7 +4850,7 @@ class Services:
                 return None
             participants = json.loads(target["participants"])
             return self._song_candidates(track, participants.get("duration"), sources, market, song_pictures,
-                                         retry=retry, credits=live.song_credit_names(track, participants))
+                                         retry=retry, credits=live.song_credit_names(track, participants), previous=previous)
 
         def update_track_context(track):
             nonlocal live
@@ -4939,6 +4979,8 @@ class Services:
                 local_artist_lookup=local_artist_lookup,
                 candidate_failover=self._failover_candidates,
                 song_candidates=song_candidates,
+                song_previews=lambda albums, offset, sources: self._song_previews(
+                    albums, song_pictures, sources, offset),
                 search_song_album=lambda item, sources, allow_mb, **kw: self._selected_song_album(
                     item, song_pictures, sources, allow_mb=allow_mb, **kw),
                 verify_comp_identity=verify_comp_identity,
@@ -5134,7 +5176,7 @@ class Services:
         if (advanced is None and not self.catalog.is_fallback_album(row)
                 and (not artist or artist == row["artist_name"]) and (not title or title == row["album_name"])):
             sources = core.resolve_sources(self.runtime.cfg, None, None, [])
-            if {"navidrome", "lastfm"}.intersection(sources):
+            if any(s in sources for s in core.ALBUM_ASSISTS):
                 assist = self._album_assist(core.Http(), self._indexed_release(row), sources)
         try:
             results = self._musicbrainz_results(row, artist, title, advanced)
