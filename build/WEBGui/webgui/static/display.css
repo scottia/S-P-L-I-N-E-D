@@ -1519,7 +1519,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #trackSearchBar { flex:none; display:flex; align-items:center; background:var(--soft); border-radius:12px; }
   & #trackSearch { color:var(--ink); flex:1; min-width:0; font-size:15px; padding:10px 0 10px 12px; background:none; border:0; border-radius:12px; }
   & #taskReport #trackSearchBar #mediaFilterToggle { flex:none; width:42px; height:42px; padding:0; font-size:0; }
-  & #taskReport.reviewing #trackSteps button { display:none; }
+  & #taskReport.reviewing #taskIdentity #trackSteps button { display:none; }
   & #taskReport.reviewing #trackSteps { font-size:14px; font-variant-numeric:tabular-nums; }
   & #taskReport #trackList #trackScope button[aria-pressed=false] { color:var(--sub); }
   & #taskReport #trackList #trackScope button[aria-pressed=true] { color:var(--accent); background:var(--soft); border-radius:10px; }

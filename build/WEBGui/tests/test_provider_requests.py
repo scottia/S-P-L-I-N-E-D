@@ -558,6 +558,47 @@ class ProviderRequests(TestCase):
                 self.assertEqual(call.kwargs["candidate_results"]["album"], "First release")
                 self.assertFalse(call.kwargs["identity"]["verified_recording_id"])
 
+    def test_find_artwork_uses_live_album_after_empty_song_search(self):
+        import splined_scan as scan
+        compilation.install(core)
+        with TemporaryDirectory() as folder:
+            path = Path(folder)
+            title, artist = "Bridge Over Troubled Water", "Simon and Garfunkel"
+            track = core.Track(path / "19.mp3", title, artist, "Jaar", None, None, "", "19", "")
+            local = dict(track_path=str(path / "Artist" / "song.mp3"), album_name=title,
+                         kind="artist-album-cover", comp_match="navidrome", album_artist=artist,
+                         musicbrainz_albumid="aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa")
+            for pictures in ([dict(image="cover")], []):
+                events = []
+                def songs(item, enabled, market):
+                    events.append("songs")
+                    return dict(albums=[], candidates=[], warnings=[], offer_nl=True)
+                def linked(release, lookup):
+                    self.assertEqual((release.title, release.artist_credit), (title, artist))
+                    self.assertIsNone(lookup)
+                    events.append("album")
+                    return dict(album=title, artist=artist, candidates=pictures, warnings=[])
+                def resolve(*args, **kwargs):
+                    events.append("mb")
+                    return compilation.DiscoveryResolution((), "")
+                with patch.object(scan, "_manual_emit_existing_artwork", return_value=[local]), \
+                        patch.object(scan, "_manual_musicbrainz_options", return_value=self.options), \
+                        patch.object(core, "compilation_resolve_interactive_identity", side_effect=resolve), \
+                        patch.object(core, "read_input", return_value="__manual_album_exit__") as prompt:
+                    scan.run_manual_compilation_album(
+                        core.AlbumDir(path, [track.path]), [track], http=self.http,
+                        config_file=path / "settings", cfg={"mode": "read"}, sources=["itunes", "lastfm"], cache=path,
+                        format_order=[], summary=core.Summary(), api_queried=set(), unresolved_items=[],
+                        state={}, local_artwork_lookup=lambda *a, **kw: [local], musicbrainz_results_first=True,
+                        song_candidates=songs, candidate_failover=linked, find_artwork=True)
+                self.assertEqual(events, ["songs", "album"] + ([] if pictures else ["mb"]))
+                first = prompt.call_args_list[0].kwargs
+                self.assertEqual(first["local_first"], bool(pictures))
+                self.assertEqual(first["candidate_results"]["candidates"], pictures)
+                self.assertTrue(first["candidate_results"]["offer_nl"])
+                self.assertTrue(first["can_retry_sources"])
+                self.assertFalse(first["identity"]["verified_recording_id"])
+
     def test_linked_album_without_art_still_checks_itunes_songs_before_lastfm(self):
         import splined_scan as scan
         compilation.install(core)

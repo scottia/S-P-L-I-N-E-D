@@ -346,10 +346,14 @@ def check_all_tracks_editor(browser):
         image:"/fresh?initial="+i,artwork_present:true}));
       state.fallbackReportExpanded=true;
       window.saves=[];
+      window.stops=[];
+      window.checks=0;
       const original=window.fetch;
       window.fetch=async (url,opts)=>{
-        if(url.startsWith("/api/fallback/track-status?"))
+        if(url.startsWith("/api/fallback/track-status?")){
+          checks++;
           return Response.json({status:"green",completed:true,artwork_present:true});
+        }
         if(url.startsWith("/api/fallback/track?")){
           const track=state.fallbackTracks.find(t=>url.endsWith("key="+t.key));
           return Response.json({...track,image:"/fresh?read="+saves.length});
@@ -360,10 +364,19 @@ def check_all_tracks_editor(browser):
         }
         if(url==="/api/jobs" && opts?.method==="POST"){
           window.job={...JSON.parse(opts.body),id:"single",progress:{prompt:{nonce:"n"}},state:"waiting"};
+          if(window.runOnly){
+            job.id="search-"+job.payload.track_keys[0];job.state="running";job.progress={};
+          }
           return Response.json({id:job.id});
         }
         if(url==="/api/jobs/action"){
-          saves.push(JSON.parse(JSON.parse(opts.body).value));
+          const action=JSON.parse(opts.body);
+          if(action.action==="cancel"){
+            stops.push(action);
+            job.state="cancelled";
+            return Response.json({});
+          }
+          saves.push(JSON.parse(action.value));
           job.state="done";
           return Response.json({});
         }
@@ -380,6 +393,27 @@ def check_all_tracks_editor(browser):
     footer = page.locator("#taskCommit")
     footer.locator("#findTrackArt").wait_for()
     assert wheel.is_hidden()
+    # Primary actions track EMBED in each palette. Keep the secondary and
+    # destructive actions visually distinct, including with a green accent.
+    assert page.evaluate("""()=>{
+      const root=document.documentElement;
+      const appearance=id=>{
+        const s=getComputedStyle($(id));
+        return [s.backgroundColor,s.color,s.fontSize,s.fontWeight,s.borderRadius].join("|");
+      };
+      const consistent=()=>["findTrackArt","reportClose","upscaleButton","musicbrainzButton","uploadArtwork"]
+        .every(id=>appearance(id)===appearance("writeButton")) &&
+        new Set(["writeButton","revertArt","previewFiles"].map(id=>getComputedStyle($(id)).backgroundColor)).size===3;
+      const theme=root.dataset.theme;
+      const initial=consistent();
+      root.dataset.theme="light";
+      const light=consistent();
+      root.dataset.theme=theme;
+      root.style.setProperty("--cyan","#69b36c");
+      const green=consistent() && getComputedStyle($("writeButton")).backgroundColor==="rgb(105, 179, 108)";
+      root.style.removeProperty("--cyan");
+      return initial && light && green;
+    }""")
     assert footer.locator("#trackPosition").inner_text() == "1 / 2"
     assert footer.locator("#previousTrack").is_disabled()
     assert footer.locator("#revertArt").is_visible() and footer.locator("#revertArt").is_disabled()
@@ -413,6 +447,52 @@ def check_all_tracks_editor(browser):
     assert page.evaluate("saves[1].action==='webgui-embed-candidate' && state.fallbackTrack?.image==='/fresh?read=2'")
     assert wheel.is_hidden() and footer.locator("#trackPosition").inner_text() == "1 / 2"
     assert footer.locator("#findTrackArt").is_visible() and footer.locator("#writeButton").is_disabled()
+
+    # All Tracks navigation stops only the selected one-track search.
+    # Neither the old prompt nor any edits may appear on the next track.
+    page.evaluate("""()=>{
+      window.previousChecks=checks;
+      window.startReview=()=>{
+        const key=state.fallbackTrack.key;
+        window.job={kind:"comp",id:"search-"+key,payload:{album_id:"jaar",track_keys:[key]},
+          state:"waiting",progress:{prompt:{nonce:"n"}}};
+        state.jobs=[job];state.reviewJobId=job.id;state.reviewJobState=job.state;
+        state.queuedDecision={jobId:job.id,nonce:"n",jobKind:"comp",kind:"musicbrainz-results",
+          payload:job.payload,context:{album_id:"jaar",track_key:key},options:[],
+          existingArtwork:[{image:"/fresh?old",title:"Bridge Over Troubled Water"}]};
+        state.candidates=[{image:"/fresh?old"}];
+        state.fx.comp={Exposure:22};state.fit.comp={zoom:1.2,x:0,y:0};
+        renderCompWorkspace();renderWorkspace();renderProcessingStatus();displayProfiles.sync();
+      };
+      startReview();
+    }""")
+    review = page.locator("#musicbrainzReview")
+    assert "Bridge Over Troubled Water" in review.inner_text()
+    assert page.evaluate("""()=>{
+      job.payload.comp_review_id="batch";
+      const batchLocked=!allTracksSearchId();
+      delete job.payload.comp_review_id;
+      state.writePending=true;
+      const writeLocked=!allTracksSearchId();
+      state.writePending=false;
+      return batchLocked && writeLocked;
+    }""")
+    page.locator(".fallback-track").last.tap()
+    page.wait_for_function("()=>state.fallbackTrack?.key==='k1' && !state.launchStopping")
+    assert review.is_hidden() and not review.text_content()
+    assert page.evaluate("""()=>!state.queuedDecision && !state.candidates.length && !state.fit.comp
+      && !Object.keys(state.fx.comp).length && !state.compThumbnailPreview && !state.compUpload""")
+    page.evaluate("window.runOnly=true")
+    footer.locator("#findTrackArt").tap()
+    page.wait_for_function("()=>state.reviewJobId==='search-k1' && !state.launchActive")
+    footer.locator("#previousTrack").tap()
+    page.wait_for_function("()=>state.fallbackTrack?.key==='k0' && !state.launchStopping")
+    page.evaluate("startReview()")
+    page.locator("#displayStop").tap()
+    page.wait_for_function("()=>!state.queuedDecision && !state.launchStopping")
+    assert review.is_hidden() and not review.text_content()
+    assert page.evaluate("stops") == [dict(action="cancel", id="search-"+key) for key in ("k0", "k1", "k0")]
+    assert page.evaluate("saves.length===2 && checks===previousChecks")
     page.close()
 
 

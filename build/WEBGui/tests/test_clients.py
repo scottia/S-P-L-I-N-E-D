@@ -3171,7 +3171,7 @@ class Postgres(unittest.TestCase):
             # should show enabled song suggestions in that same first prompt.
             service.runtime.cfg["sources"]["cover_sources"] = ["itunes", "lastfm", "musicbrainz"]
             for scope in ("", "A"):
-                suggestion = dict(albums=[dict(title="Other edition")], candidates=[], warnings=[])
+                suggestion = dict(albums=[dict(title="Other edition")], candidates=[dict(image="cover")], warnings=[])
                 with patch.object(service, "_song_candidates", return_value=suggestion) as songs, \
                         patch.object(core, "compilation_resolve_interactive_identity",
                                      side_effect=AssertionError("unexpected MusicBrainz lookup")), \

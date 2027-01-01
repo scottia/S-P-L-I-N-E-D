@@ -123,6 +123,7 @@ function processingBlocked(job = processingQueueJob()) {
 }
 
 function processingControlBlocked(control, blocked) {
+  if (control.matches("#previousTrack, #nextTrack, " + processingTracks) && allTracksSearchId()) return false;
   if (control.id === "searchButton" && (artistArtworkActive() || findingAlbumArt())) return false;
   if (["writeButton", "upscaleButton"].includes(control.id) && artistArtworkSelection()) return false;
   if (control.textContent === "STOP PROCESS") return false;
@@ -238,7 +239,7 @@ function renderProcessingStatus() {
   document.querySelectorAll("[data-processing-control]").forEach(update);
   if (compRowView && !$("reportSummary").hidden) syncReportWheel();
   // All track buttons share a lock. Never rescan the job history per row.
-  const tracksBlocked = blocked || !!job;
+  const tracksBlocked = (blocked || !!job) && !allTracksSearchId();
   if (tracksBlocked !== trackControlsBlocked) {
     trackControlsBlocked = tracksBlocked;
     document.querySelectorAll(processingTracks).forEach(row => setBlocked(row, tracksBlocked));
@@ -1894,7 +1895,8 @@ async function launchCandidateWork(signal = null) {
 }
 async function stopCandidateWork(related = null) {
   if (state.launchStopping) return;
-  abortCompReads();
+  const singleId = allTracksSearchId();
+  if (!singleId) abortCompReads();
   state.stopGeneration = (state.stopGeneration || 0) + 1;
   const request = state.selectionRequest;
   const batch = typeof displayProfiles !== "undefined" && state.jobs.some(displayProfiles.ownsBatch);
@@ -1922,22 +1924,34 @@ async function stopCandidateWork(related = null) {
   const ids = new Set(jobs.map(job => job.id));
   if (state.queuedDecision?.jobId) ids.add(state.queuedDecision.jobId);
   const standalone = (direct || cover) && !ids.size && !batch;
-  const cancels = related || standalone ? [] : [
+  const cancels = singleId || related || standalone ? [] : [
     post("/api/jobs/action", {action: "cancel", kind: "scan"}),
     post("/api/jobs/action", {action: "cancel", kind: "comp"}),
   ];
   const outcomes = await Promise.allSettled([cancelDirectSearch(direct), cancelDirectSearch(cover), ...cancels,
     ...[...ids].map(id => post("/api/jobs/action", {action: "cancel", id})),
   ]);
+  if (singleId && state.queuedDecision?.jobId === singleId)
+    state.compReleaseReview?.picks.delete(compReviewTrack(state.queuedDecision));
   if (state.queuedDecision?.jobKind === "direct-musicbrainz") clearQueuedDecision();
   else if (["scan", "comp"].includes(state.queuedDecision?.jobKind)) state.queuedDecision = null;
   if (jobs.some(job => job.id === state.reviewJobId)) { state.reviewJobId = null; state.reviewJobState = ""; }
-  state.launchActive = false; state.launchStopping = false; state.launchAbort = null; state.activeCompLaunch = "";
   state.pendingMusicBrainzExisting = null;
+  if (singleId) {
+    discardCompEdits();
+    state.candidates = [];
+    state.sourceDiagnostics = [];
+    state.compare.clear();
+    if (state.compReportVisible) state.compPreviewMode = true;
+    else state.fallbackPreviewMode = true;
+    renderMusicBrainzWorkspace();
+    renderCandidates(); renderWorkspace();
+  }
   // Do not depend on the periodic poll here: it may already be in flight and
   // its re-entry guard would leave the just-cancelled jobs looking active.
   // Read the queue back immediately so the same button returns to LAUNCH.
   const latestJobs = standalone ? null : await api("/api/jobs").catch(() => null);
+  state.launchActive = false; state.launchStopping = false; state.launchAbort = null; state.activeCompLaunch = "";
   if (Array.isArray(latestJobs)) {
     state.jobs = latestJobs;
     renderQueue();
@@ -1951,7 +1965,7 @@ async function stopCandidateWork(related = null) {
   // A cancelled batch may already have committed one or more verified tracks.
   // Rebuild the open report from durable state before returning its controls
   // to LAUNCH so colors and counts cannot retain the pre-run snapshot.
-  if (!standalone) await refreshOpenCompReport();
+  if (!standalone && !singleId) await refreshOpenCompReport();
   renderCandidates(); renderHero(); renderWorkspace(); renderReview();
   setProcessingOutcome("Stopped", "Album or COMP processing stopped");
   setStatus("Processing stopped");

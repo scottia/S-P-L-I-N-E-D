@@ -1292,6 +1292,7 @@ def _manual_choose_release(
     # can request a direction, never supply a URL, artist or album for a page.
     pages = {}
     while True:
+        can_retry_sources = bool(retry_sources and (not local_first or (candidate_results or {}).get("album")))
         if not pages and candidate_results and candidate_results.get("preview_range"):
             offset = candidate_results["preview_range"]["first"] - 1
             pages[offset] = candidate_results.copy()
@@ -1337,7 +1338,7 @@ def _manual_choose_release(
             musicbrainz_retry=musicbrainz_retry,
             candidate_results=candidate_results,
             can_return_previews=bool(pages and not candidate_results.get("preview_range")),
-            can_retry_sources=bool(retry_sources and not local_first),
+            can_retry_sources=can_retry_sources,
         ).strip()
         answer = raw_answer.lower()
         selection = re.fullmatch(r"__comp_album_([0-9]{1,3})__", answer)
@@ -1354,7 +1355,7 @@ def _manual_choose_release(
             candidate_results.clear()
             candidate_results.update(pages[offset])
             continue
-        if answer == "__retry_sources__" and retry_sources and not local_first:
+        if answer == "__retry_sources__" and can_retry_sources:
             # A separate, explicit search. Keep the MB prompt and its Retry
             # authority intact even when the album is still unidentified.
             refreshed = retry_sources()
@@ -1980,6 +1981,21 @@ def run_manual_compilation_album(
                     song_checked = True
                     enabled = sources if local_first else [s for s in sources if s in ("itunes", "lastfm")]
                     candidate_results = song_candidates(track, enabled, "US")
+                # A local picture is a choice, not a completed Find artwork
+                # search. If song assistance came up empty, use the linked
+                # Navidrome edition just as we do for a missing local front.
+                if (find_artwork and local_first and local_review and not failover_checked
+                        and not (candidate_results or {}).get("candidates")
+                        and advanced_search is None and not authority_edit_pending):
+                    linked = _failover_album(album_rows, [], album.path)
+                    if linked and candidate_failover:
+                        found = candidate_failover(linked, None)
+                        failover_checked = True
+                        candidate_results = {**(candidate_results or {}), **found}
+                    # Keep the local rows above the results. Fall through to
+                    # MB automatically only when no usable choice was found.
+                    local_first = bool(candidate_results and (
+                        candidate_results.get("candidates") or candidate_results.get("albums")))
                 if not local_first and advanced_search is None and not discovery_results and cache_key in discovery_cache:
                     discovery_results = list(discovery_cache[cache_key])
                     discovery_identity = identity_cache.get(cache_key)
