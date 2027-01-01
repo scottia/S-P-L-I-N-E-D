@@ -532,7 +532,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     & header button { background:transparent; font-size:22px; }
     & #letterGrid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:4px; }
     & button { border:0; border-radius:9px; color:var(--ink); background:var(--soft); min-height:44px; min-width:0; padding:0; font-weight:650; }
-    & button[aria-pressed=true] { background:var(--accent); color:#10161a; }
+    & button[aria-pressed=true] { background:color-mix(in srgb,currentColor 16%,transparent); color:var(--accent); }
     & button:disabled { opacity:.35; cursor:default; }
   }
   & .workspace #artistList {
@@ -1174,7 +1174,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   &[data-task=album] #taskEditor #taskCommit button { width:100%; }
   &[data-phone=true] #taskEditor #taskCommit #writeScope { flex:1 1 100%; font-size:12px; }
   &[data-phone=true] #taskEditor #taskCommit :is(#writeButton,#previewFiles,#revertArt,#embedBatchButton) { padding:0 9px; }
-  &[data-phone=true][data-split=false] #taskEditor #taskCommit :is(#writeButton,#previewFiles,#revertArt) { flex:1 0 auto; margin:0; }
+  &[data-phone=true][data-split=false]:not([data-task=art]) #taskEditor #taskCommit :is(#writeButton,#previewFiles,#revertArt) { flex:1 0 auto; margin:0; }
   &[data-phone=true][data-split=false] #taskEditor #fileSizes { margin:0; }
   &[data-phone=true][data-split=false][data-task=album] #taskEditor #review .selected-frame-shell { max-width:min(65vw,27dvh); }
   @media(max-height:600px) {
@@ -1325,25 +1325,29 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #taskCommit #writeScope { margin-right:auto; font-weight:500; color:var(--sub); font-size:13px; }
   &[data-task=art] {
     & #taskChoices #musicbrainzButton:disabled { display:none; }
-    & #taskEditor #packageOptions { display:flex; gap:4px 12px; align-items:center; flex-wrap:wrap; }
+    & #taskEditor #packageOptions { display:flex; }
     & #taskEditor #taskChoices #packageOptions { order:1; }
     & #taskEditor #taskChoices #candidateDock { order:2; }
     & #taskEditor #taskChoices :is(#sourceArea,#artInfo) { order:3; }
-    & #taskEditor #liveArtwork #packageOptions { margin-top:12px; border-top:1px solid var(--hair); padding-top:8px; gap:4px 22px; }
-    &[data-phone=true] #taskEditor #liveArtwork #packageOptions { margin-top:2px; padding-top:0; gap:4px 10px; }
+    & #taskEditor #liveArtwork #packageOptions { margin-top:12px; border-top:1px solid var(--hair); padding-top:8px; }
+    &[data-phone=true] #taskEditor #liveArtwork #packageOptions { margin-top:2px; padding-top:0; }
     &[data-phone=true][data-split=true] #taskEditor #candidateGrid .candidate-card .candidate-image-button { aspect-ratio:2.5; }
     &[data-phone=true][data-split=true] #taskEditor #previewLine { min-height:34px; }
-    &[data-phone=true] #taskEditor #liveArtwork #packageOptions button { font-size:12px; }
-    & #taskEditor #packageOptions button { position:static; width:auto; aspect-ratio:auto; transform:none; font-size:13px; min-height:44px; }
-    @container (max-width:352px) {
-      & #taskEditor #taskChoices #packageOptions { justify-content:space-between; gap:3px; }
-      & #taskEditor #taskChoices #packageOptions button { font-size:12px; }
+    & #taskEditor #packageOptions button { position:static; width:auto; aspect-ratio:auto; transform:none; }
+    & #taskEditor #packageOptions, & #taskEditor #taskChoices #candidateActions {
+      gap:8px; align-items:stretch; flex-wrap:wrap;
     }
-    & #taskEditor #packageOptions #themedPackaging[aria-pressed=true] { box-shadow:inset 0 -2px var(--accent); }
-    & #taskEditor #taskChoices #candidateActions #searchButton {
-      min-height:44px; color:var(--accent); background:color-mix(in srgb,var(--accent) 11%,var(--surface));
-      padding:0 13px; font-weight:650; order:-2;
+    & #taskEditor #taskChoices #candidateActions button, & #taskEditor #packageOptions button,
+    & #taskEditor #taskCommit :is(#writeButton,#previewFiles,#revertArt) {
+      flex:1 1 0; min-width:0; min-height:44px; margin:0; padding:5px 8px;
+      white-space:normal; overflow-wrap:anywhere; line-height:1.25; text-align:center;
     }
+    /* A narrow source pane fits two pairs of actions better than four
+       squeezed labels. A disconnected library still has just two actions. */
+    @container (max-width:439px) {
+      & #taskEditor #taskChoices #candidateActions button { flex-basis:calc(50% - 4px); }
+    }
+    & #taskEditor #taskChoices #candidateActions #searchButton { order:-2; }
     & #taskEditor #candidateActions #uploadArtwork { order:-1; }
     & #taskChoices #componentChoice { gap:10px; margin:6px 0; flex-wrap:wrap; }
     & #componentChoice [data-component=artist], & .candidate-radio.artist { --role:#409cff; }
@@ -1393,8 +1397,6 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     & #taskChoices #candidateGrid .candidate-card strong { color:var(--ink); font-size:13px; margin-top:4px; }
     & #taskEditor #taskCommit { gap:8px; flex-wrap:wrap; }
     & #taskEditor #taskCommit #writeScope { flex:1 1 100%; text-align:center; font-size:12px; }
-    & #taskEditor #taskCommit :is(#writeButton,#previewFiles,#revertArt) { flex:1 0 auto; }
-    & #taskEditor #taskCommit #writeButton { min-height:44px; margin-left:auto; }
     & #taskEditor #taskCommit #writeButton::after { inset:0; }
     & #artTools { border-bottom:1px solid var(--hair); }
     & #taskEditor #taskChoices #artTools button { min-height:44px; }
@@ -1653,7 +1655,9 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #taskReport #taskEditor :is(#searchButton,#editorThumb,#writeScope,#previewFiles:disabled),
   & #taskReport #taskEditor #taskCommit:not(.all-tracks) #revertArt:disabled { display:none; }
   & #taskReport #taskEditor #trackSteps { flex:none; color:var(--sub); font-size:12px; flex-wrap:nowrap; }
-  & #taskReport #taskEditor #trackSteps button { width:42px; font-size:25px; }
+  & #taskReport #taskEditor #trackSteps button {
+    width:42px; font-size:25px; background:color-mix(in srgb,currentColor 12%,transparent);
+  }
   & #taskReport #taskEditor #taskCommit.all-tracks #trackSteps {
     font-variant-numeric:tabular-nums; white-space:nowrap;
   }

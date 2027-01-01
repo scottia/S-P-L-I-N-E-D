@@ -410,7 +410,16 @@ def check_all_tracks_editor(browser):
       const light=consistent();
       root.dataset.theme=theme;
       root.style.setProperty("--cyan","#69b36c");
-      const green=consistent() && getComputedStyle($("writeButton")).backgroundColor==="rgb(105, 179, 108)";
+      const sample=document.createElement("span");
+      sample.style.backgroundColor="color-mix(in srgb,currentColor 12%,transparent)";
+      document.body.append(sample);
+      const green=consistent() && getComputedStyle($("writeButton")).color==="rgb(105, 179, 108)"
+        && ["writeButton","revertArt","previewFiles"].every(id=>{
+          const style=getComputedStyle($(id));
+          sample.style.color=style.color;
+          return style.backgroundColor===getComputedStyle(sample).backgroundColor;
+        });
+      sample.remove();
       root.style.removeProperty("--cyan");
       return initial && light && green;
     }""")
@@ -540,7 +549,7 @@ def check_review_navigation(browser):
     assert page.locator("#albumGrid .album-card").count() == 1
     assert "Soundtrack" in page.locator("#albumGrid").inner_text()
     page.evaluate("""async ()=>{
-      state.libraryMode="artists";state.artist={id:"artist",name:"Act",albums:[]};
+      state.libraryMode="artists";state.artist={id:"artist",name:"Act",navidrome_connected:true,albums:[]};
       enterArtistArt();
       const old=window.fetch;
       window.fetch=async url=>url==="/api/search/artist"
@@ -548,6 +557,23 @@ def check_review_navigation(browser):
       try {await searchArtist()} finally {window.fetch=old}
     }""")
     assert page.locator("#themedPackaging").get_attribute("aria-pressed") == "true"
+    # Resizing the source pane should put four equally padded actions into
+    # one row or two pairs without pushing the labels into the rounded ends.
+    for pane, rows in ((562, 1), (390, 2)):
+        assert page.evaluate("""([width,rows])=>{
+          $("taskEditor").style.setProperty("--tablet-review",width+"px");
+          const fits=(id,count,lines)=>{
+            const host=$(id);
+            const actions=[...host.querySelectorAll("button")].filter(b=>b.offsetHeight);
+            return actions.length===count && host.scrollWidth<=host.clientWidth &&
+              new Set(actions.map(b=>b.offsetTop)).size===lines &&
+              actions.every(b=>Math.abs(b.offsetWidth-actions[0].offsetWidth)<=1
+                && parseFloat(getComputedStyle(b).paddingInlineStart)>=8
+                && b.scrollWidth<=b.clientWidth && b.scrollHeight<=b.clientHeight);
+          };
+          return fits("candidateActions",4,rows) && fits("packageOptions",3,1) && fits("taskCommit",3,1);
+        }""", [pane, rows])
+    page.evaluate('$("taskEditor").style.removeProperty("--tablet-review")')
     page.locator("#themedPackaging").tap(timeout=3000)
     assert not page.evaluate("state.themedPackaging")
     page.locator("#partTabs [data-part=artist]").tap(timeout=3000)

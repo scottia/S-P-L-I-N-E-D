@@ -12,7 +12,6 @@
 }
 [data-icon=neon] .brand-icon { filter:saturate(1.6) drop-shadow(0 0 4px var(--cyan)); }
 [data-icon=mono] .brand-icon { filter:grayscale(1) contrast(1.25); }
-html[data-theme=light] .workspace #taskEditor #taskCommit :is(#previewFiles,#writeButton),
 html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
 
 .display-settings .settings-fields { max-width:none; }
@@ -176,14 +175,11 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
 .theme-panel .theme-row :is(select,input) { margin:0; flex:none; }
 .theme-panel .theme-row:has(#theme-frame) svg { stroke:var(--swatch); }
 
-/* Text actions share the editor's filled EMBED style across palettes.
-   Keep toolbar icons, tabs, filters, status indicators and artwork rows
-   separate. Each container still owns its layout and available width. */
+/* Derive the tint and keyline from the action's own theme or status color.
+   Keep tabs, filters, status indicators and artwork rows separate. */
 :root:not([data-layout=desktop]) {
-  --action-ink:#071618;
-  &[data-theme=light] { --action-ink:#fff; }
   & :is(
-    #taskEditor #taskCommit > button, #taskEditor #outputLine button,
+    #taskEditor #taskCommit > button, #taskEditor #outputLine button, #taskEditor #packageOptions button,
     #taskReport #taskEditor #taskChoices #candidateActions button,
     #taskChoices #candidateActions button, #taskChoices #compDecisionTools .musicbrainz-menu,
     #taskChoices #musicbrainzReview :is(.musicbrainz-review-heading :is(button,a), .musicbrainz-existing-select,
@@ -191,34 +187,40 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
     .workspace #taskOverview #artistActions #artistLinks :is(#artistArtEntry,#searchButton:not(.stop-in-nav),#compReportButton,#displayQueue),
     #workspaceControls :is(#displayQueue,#displayStop),
     #reportActions button:not(#reportMusicBrainzRetry), #reportTools button, #reviewNext,
-    #embedView .embed-actions button, #removeAllStaged, #embedAllAlbums,
+    #embedView :is(.embed-actions,.queue-card) button, #removeAllStaged, #embedAllAlbums,
+    .auth-form button, .settings-content-header button, #workspaceDialog .rating-stars ~ button:last-child,
     .local-match-actions button, .album-category-actions button, #advancedDialog .mb-options :is(button,a),
-    .operation-button, .theme-panel .launch-options > button, .album-category-save
+    .operation-button, .theme-panel .launch-options > button, .album-category-save, .advanced-submit
   ) {
-    background:var(--action-fill,var(--accent));
-    color:var(--action-text,var(--action-ink));
-    border-color:transparent;
+    color:var(--action-color,var(--accent));
+    background:color-mix(in srgb,currentColor 12%,transparent);
+    border:1px solid color-mix(in srgb,currentColor 48%,transparent);
     border-radius:var(--shape,24px);
     font-size:13px;
     font-weight:650;
-    &:is(:enabled,a):hover { filter:brightness(1.08); }
+    &:is(:enabled,a):hover, &[aria-pressed=true], &#currentRadio.active {
+      background:color-mix(in srgb,currentColor 20%,transparent);
+      border-color:currentColor;
+    }
     &:focus-visible { outline:2px solid var(--ink); outline-offset:2px; }
-    &[aria-pressed=true] { box-shadow:inset 0 0 0 2px currentColor; }
+    &[aria-pressed=true], &#currentRadio.active { box-shadow:inset 0 0 0 1px currentColor; }
     &:disabled { opacity:.45; }
   }
   & :is(#revertArt,#displayStop,#removeAllStaged,#reportResetMatches,.stop-process,.stop-in-nav,.danger-action) {
-    --action-fill:var(--danger);
+    --action-color:var(--danger);
   }
   & :is(#taskReport #previewFiles,#skipTrack,#undoUpscale,#reportLocal,.local-match-review,#pauseAfterAlbum,#pauseAllAlbums,
         .album-category-actions button:not(.album-category-save),#embedBatchButton.staged) {
-    --action-fill:var(--soft);
-    --action-text:var(--ink);
+    --action-color:var(--ink);
   }
-  & #artistLinks :is(#artistArtEntry,#searchButton,#compReportButton):not(.stop-in-nav) { --action-fill:var(--action-rank); }
-  & #displayQueue { --action-fill:var(--stage-color); }
+  & #artistLinks :is(#artistArtEntry,#searchButton,#compReportButton):not(.stop-in-nav) { --action-color:var(--action-rank); }
+  & #displayQueue { --action-color:var(--stage-color); }
+  & :is(#startStaged,.advanced-submit,.auth-form button,.settings-content-header button) { --action-color:var(--green); }
+  & #reportSave { --action-color:var(--completed-artist,var(--green)); }
   & #advancedDialog .mb-options :is(button,a)::after { color:currentColor; }
-  & #embedBatchButton:not(.staged) { --action-fill:var(--violet); }
+  & #embedBatchButton:not(.staged) { --action-color:var(--violet); }
   & #taskEditor #taskCommit > button { min-height:44px; }
+  & #taskEditor #taskCommit :is(#reportClose,#saveAlbum) { padding-inline:12px; }
   & #taskChoices #musicbrainzReview :is(.musicbrainz-info-link,.song-search),
   & #taskEditor :is(#candidateActions,#outputLine) button { min-height:42px; }
 }
