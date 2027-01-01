@@ -305,6 +305,22 @@
       </div>
     </dialog>
   </template>
+  <dialog id="candidateArtDialog" class="studio-popup" aria-labelledby="candidateArtTitle" aria-describedby="candidateArtTarget">
+    <header>
+      <div><h2 id="candidateArtTitle">Candidate Art</h2><p id="candidateArtTarget"></p></div>
+      <button id="candidateArtCompare" type="button" disabled>Compare</button>
+      <button id="candidateArtClose" type="button" aria-label="Close Candidate Art" autofocus>×</button>
+    </header>
+    <div class="candidate-art-body">
+      <figure><img id="candidateArtPreview" alt="Selected artwork"><figcaption id="candidateArtCaption" aria-live="polite"></figcaption></figure>
+      <div id="candidateArtTiles" role="group" aria-label="Available artwork"></div>
+    </div>
+    <footer>
+      <button id="candidateArtSkip" type="button">Skip Track</button>
+      <button id="candidateArtRevert" type="button">Revert Art</button>
+      <button id="candidateArtEmbed" type="button">Embed Art</button>
+    </footer>
+  </dialog>
   <dialog id="workspaceDialog" class="workspace-dialog"><div class="dialog-heading"><h2 id="dialogTitle">Workspace information</h2><button id="closeDialog" type="button" aria-label="Close dialog">×</button></div><div id="dialogActivity" class="activity-status dialog-activity" role="status"><span class="status-current"></span><span class="status-workspace"></span><span class="status-outcome"></span><span class="status-rail" aria-hidden="true"><span class="status-progress"></span></span></div><div id="dialogBody"></div></dialog>
 </body>
 </html>

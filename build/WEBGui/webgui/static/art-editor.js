@@ -688,17 +688,14 @@ const artEditor = (() => {
     $("previewFiles").disabled = busy || (compare ? state.compare.size < 2 : !available);
     const label = compare ? "Compare Files" : "Preview Files";
     if ($("previewFiles").textContent !== label) $("previewFiles").textContent = label;
-    const cover = album && !results && editableArtworkSource();
-    $("selectedArt").hidden = !(art || cover) || tool !== "images";
+    $("selectedArt").hidden = !art || tool !== "images";
     $("revertArt").hidden = !canFit;
     $("taskChoices").inert = canFit && busy;
     $("liveArtwork").inert = canFit && busy;
     $("effectPanel").hidden = tool === "images";
     $("adjustArt").textContent = tool === "images" ? "Adjust" : "Done";
     const selected = art ? roles.map(source) : [editableArtworkSource()];
-    const coverImage = tool === "images" && cover && (state.renderedPreview.album?.image || state.upscalePreview?.image || cover);
-    const picked = album && (activeArtworkDecision()?.selected || state.selectedCover);
-    const signature = JSON.stringify([key, tool, part, component, selected, coverImage, picked?.source,
+    const signature = JSON.stringify([key, tool, part, component, selected,
       state.themedPackaging, activeArtworkDecision()?.nonce, state.graphicalEnhancement.adjustment_presets,
       art ? roles.map(k => !!state.artistUpscaleSources[k]) : !!state.upscalePreview]);
     if (signature === viewKey) {
@@ -708,12 +705,7 @@ const artEditor = (() => {
     viewKey = signature;
     const host = $("effectPanel");
     host.replaceChildren();
-    if (coverImage) {
-      const summary = node("div", "selected-cover");
-      summary.append(image(coverImage, "", "Selected cover"), node("strong", "", "Cover"),
-        node("span", "", picked?.source || "Current Cover"));
-      $("selectedArt").querySelector("div").replaceChildren(summary);
-    } else if (art) {
+    if (art) {
       $("selectedArt").querySelector("div").replaceChildren(...roles.map(kind => {
         const button = toolButton("", () => selectPart(kind), "selected-" + kind);
         button.append(thumb(kind), node("span", "", names[kind]));

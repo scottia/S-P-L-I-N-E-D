@@ -763,6 +763,7 @@ const displayProfiles = (() => {
     $("candidateGrid").before($("selectedArt"));
     place($("sourceArea"), "reviewChoice", "singleAlbumOverviewFacts");
     place($("candidateActions"), "musicbrainzButton", "uploadArtwork", "refreshArtist", "editArtist");
+    $("uploadArtwork").after(candidateArtButton());
     place($("packageOptions"), "currentRadio", "unknownArtist", "themedPackaging");
     $("currentRadio").textContent = "Current Package";
     $("unknownArtist").textContent = "Unknown Artist";
@@ -946,7 +947,7 @@ const displayProfiles = (() => {
     $("findTrackArt").hidden = !report || !track || compReviewLocked() || state.server?.mode !== "write";
     setText(query("#previewLine strong"), task === "art" ? (root.dataset.subject === "package" ? "Artist Package" :
       root.dataset.subject === "banner" ? "Banner" : "Portrait") : report ? "Track artwork" : ($("review").dataset.quality || "Album cover"));
-    setText(query("#choicesTitle strong"), report ? "Track artwork" : "Cover options");
+    setText(query("#choicesTitle strong"), report ? "Track artwork" : task === "album" ? "Artwork sources" : "Cover options");
   }
   // Skip only advances an Album. Stop remains available even while reviewing
   // that Album, scrolling through a report or looking at the Queue.

@@ -345,6 +345,7 @@ def check_album_assist(browser):
     page.wait_for_function("()=>albumsRequested===2 && !$('advancedDialog').open", timeout=3000)
     page.locator("#musicbrainzReview .album-assist").tap(timeout=3000)
     assert page.evaluate("albumsRequested") == 2
+    page.locator("#candidateResultControls summary").tap(timeout=3000)
     filters = page.locator("#candidateResultControls .album-source-filters label")
     assert filters.count() == 5
     assert "Navidrom" in filters.nth(1).inner_text()
@@ -353,6 +354,59 @@ def check_album_assist(browser):
     labels = page.locator("#candidateGrid .candidate-source-label")
     assert labels.all_text_contents() == ["Amazon", "Last.fm", "Navidrome", "iTunes"]
     assert labels.evaluate_all("items=>new Set(items.map(el=>getComputedStyle(el).color)).size") == 4
+    # The popup and the default list use the same review in Artists and V/A OST.
+    page.set_default_timeout(4000)
+    assert page.locator("#candidateGrid .musicbrainz-existing-card").count() == 4
+    assert not page.locator("#candidateGrid .candidate-card").count()
+    gallery = page.locator("#candidateArtDialog")
+    trigger = page.locator("#uploadArtwork + .candidate-art-open")
+    trigger.tap()
+    tiles = gallery.locator(".candidate-image-button")
+    assert tiles.count() == 4 and gallery.locator("#candidateArtSkip").inner_text() == "Skip Album"
+    assert tiles.first.evaluate("el=>Math.abs(el.clientWidth-el.clientHeight)<2")
+    tiles.nth(1).tap()
+    assert gallery.locator("#candidateArtPreview").get_attribute("src") == "/fresh?1"
+    gallery.locator("#candidateArtClose").tap()
+    assert page.evaluate("state.selectedCover.image==='/fresh?1' && albumsRequested===2")
+    page.evaluate("()=>{state.libraryMode='albums';renderWorkspace();displayProfiles.sync()}")
+    trigger.tap()
+    assert tiles.nth(1).get_attribute("aria-pressed") == "true"
+    for index in (1, 2):
+        gallery.locator(".candidate-compare").nth(index).tap()
+    gallery.locator("#candidateArtCompare").tap()
+    assert page.locator("#dialogBody .compare-preview").count() == 2
+    page.keyboard.press("Escape")
+    gallery.locator("#candidateArtRevert").tap()
+    page.wait_for_function("()=>!state.selectedCover")
+    tiles.last.tap()
+    page.evaluate("""()=>{$("embedBatchButton").addEventListener("click",e=>{
+      e.stopImmediatePropagation(); window.staged=state.selectedCover.image;
+    },{capture:true,once:true})}""")
+    gallery.locator("#candidateArtEmbed").tap()
+    assert gallery.is_hidden() and page.evaluate("window.staged==='/fresh?3' && albumsRequested===2")
+
+    # The Artist Albums queue can poll again while the grid is open. Keep the
+    # queue's original option number and forward Skip only to this album.
+    page.route("**/api/album?id=a", lambda route: route.fulfill(json=dict(
+        id="a", name="Still on My Mind", artist_name="Dido", tracks=12, artist_id="artist", candidates=[])))
+    page.evaluate("""async()=>{
+      window.scan={id:"scan",kind:"scan",payload:{artist_id:"artist",album_ids:["a"]},state:"waiting",
+        progress:{prompt:{nonce:"first",context:{album_id:"a",kind:"candidates"}}}};
+      state.jobs=[scan];state.reviewJobId=scan.id;state.reviewJobState=scan.state;
+      const offers=state.candidates.map((c,i)=>({...c,number:i+10}));
+      window.scanPoll=()=>presentQueuedCandidates(scan,scan.progress.prompt,offers);
+      await scanPoll();displayProfiles.sync();
+      skipQueuedAlbum=async()=>{window.skipped=state.album.id};
+    }""")
+    assert page.locator("#candidateGrid .musicbrainz-existing-card").count() == 4
+    trigger.tap()
+    tiles.nth(2).tap()
+    page.evaluate("scanPoll()")
+    assert gallery.is_visible() and page.evaluate("activeArtworkDecision().selected.queueValue===12")
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert gallery.evaluate("el=>el.scrollWidth<=el.clientWidth")
+    gallery.locator("#candidateArtSkip").tap()
+    page.wait_for_function("()=>window.skipped==='a'")
     page.close()
 
 
@@ -508,6 +562,11 @@ def check_all_tracks_editor(browser):
           && preparations.length===2 && preparations[1].upscale && preparations[1].image==="/fresh?fitted"
           && state.fx.comp.Clarity===37 && state.fx.comp.Exposure===-16""")
         assert page.evaluate('artEditor.placement("comp")') == dict(zoom=1.2, x=-3, y=2, crop=4)
+    gallery = page.locator("#candidateArtDialog")
+    page.locator("#musicbrainzReview .candidate-art-open").tap()
+    gallery.locator(".candidate-image-button").tap()
+    assert page.evaluate("activeCompPrepared()===edited && state.upscalePreview===upscaled && preparations.length===2")
+    gallery.locator("#candidateArtClose").tap()
     footer.locator("#writeButton").tap()
     page.wait_for_function("()=>saves.length===2 && !state.writePending && !state.pendingCompWrite")
     assert page.evaluate("saves[1].action==='webgui-embed-candidate' && state.fallbackTrack?.image==='/fresh?read=2'")
@@ -564,6 +623,33 @@ def check_all_tracks_editor(browser):
     assert review.is_hidden() and not review.text_content()
     assert page.evaluate("stops") == [dict(action="cancel", id="search-"+key) for key in ("k0", "k1", "k0")]
     assert page.evaluate("saves.length===2 && checks===previousChecks")
+
+    # Umbrella in Needs Art. The multi-track prompt mixes missing, local
+    # and remote artwork. STOP must not expose the previous review's grid.
+    page.evaluate("""()=>{
+      state.compFilter="needsArt";
+      Object.assign(state.fallbackTrack,{status:"blue",completed:false,reapply_matching:true});
+      startReview();
+      job.payload.track_keys.push("k1");
+      const cover={candidateNumber:1,image:"/fresh?rihanna",source:"iTunes",title:"Good Girl Gone Bad",width:1500,height:1500};
+      const decision=state.queuedDecision;
+      decision.context.candidate_results={candidates:[cover]};
+      decision.existingArtwork=[null,{image:"/fresh?local",title:"Local artwork"},cover];
+      state.candidates=[cover];
+      renderCompWorkspace();renderWorkspace();renderProcessingStatus();displayProfiles.sync();
+    }""")
+    review.locator(".candidate-art-open").tap()
+    assert gallery.locator(".candidate-image-button").count() == 2
+    gallery.locator(".candidate-image-button").last.tap()
+    page.wait_for_function("()=>state.queuedDecision.selectedExisting===2")
+    gallery.locator("#candidateArtRevert").tap()
+    page.wait_for_function("()=>state.queuedDecision.selectedExisting===null")
+    page.keyboard.press("Escape")
+    page.locator("#displayStop").tap()
+    page.wait_for_function("()=>!state.queuedDecision && !state.launchStopping")
+    assert page.evaluate("!state.candidates.length && !state.compThumbnailPreview && saves.length===2 && job.state==='cancelled'")
+    assert review.is_hidden() and gallery.is_hidden()
+    assert not page.locator("#candidateGrid .candidate-card,#candidateArtTiles .candidate-card").count()
     page.close()
 
 
@@ -649,7 +735,10 @@ def check_artist_comp_after_save(browser):
       pollJobs=()=>performJobsPoll();
       renderCompWorkspace();renderMusicBrainzWorkspace();renderReview();displayProfiles.sync();
     }""")
-    footer.locator("#writeButton").tap()
+    page.locator("#musicbrainzReview .candidate-art-open").tap()
+    assert page.locator("#candidateArtSkip").inner_text() == "Skip Track"
+    assert page.locator("#candidateArtSkip").is_enabled()
+    page.locator("#candidateArtEmbed").tap()
     page.wait_for_function("()=>writes.length===1 && !state.writePending && !!state.pendingCompWrite")
     assert page.locator("#reportWheel").is_hidden()
     assert page.locator("#needsArt").get_attribute("aria-pressed") == "true"

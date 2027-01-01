@@ -181,6 +181,8 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
   & :is(
     #taskEditor #taskCommit > button, #taskEditor #outputLine button, #taskEditor #packageOptions button,
     #taskReport #taskEditor #taskChoices #candidateActions button,
+    #candidateArtDialog :is(footer button,#candidateArtCompare,.candidate-compare),
+    #taskChoices #candidateGrid .musicbrainz-existing-select,
     #taskChoices #candidateActions button, #taskChoices #compDecisionTools .musicbrainz-menu,
     #taskChoices #musicbrainzReview :is(.musicbrainz-review-heading :is(button,a), .musicbrainz-existing-select,
         .musicbrainz-review-actions :is(button,a), .musicbrainz-release-actions :is(button,a),
@@ -216,12 +218,12 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
       justify-self:start; width:fit-content; max-width:100%; min-height:44px; padding:6px 14px;
     }
   }
-  & :is(#revertArt,#displayStop,#removeAllStaged,#reportResetMatches,.stop-process,.stop-in-nav,.danger-action,
+  & :is(#candidateArtRevert,#revertArt,#displayStop,#removeAllStaged,#reportResetMatches,.stop-process,.stop-in-nav,.danger-action,
         #resetEnhancements,#effectPanel .effect-line button,#effectPanel .group-head button,#coverSliders .group-head button,
         #candidateDisregardSource,#mediaActions button:nth-child(2)) {
     --action-color:var(--danger);
   }
-  & :is(#taskReport #previewFiles,#skipTrack,#undoUpscale,#reportLocal,.local-match-review,#pauseAfterAlbum,#pauseAllAlbums,
+  & :is(#candidateArtSkip,#taskReport #previewFiles,#skipTrack,#undoUpscale,#reportLocal,.local-match-review,#pauseAfterAlbum,#pauseAllAlbums,
         .local-match-tools button + button,.display-actions button:not(.active),#clearCandidateFilter,#mediaActions button:last-child,
         .album-category-actions button:not(.album-category-save),#embedBatchButton.staged) {
     --action-color:var(--ink);

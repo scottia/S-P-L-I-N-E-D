@@ -996,6 +996,7 @@ renderReview = function () {
   $("writeButton").hidden = !!(compContext && !usesAllTracksEditor() && !decision &&
     unchangedCompPreview() && !writePending && !compWritePending);
   $("writeNotice").hidden = true;
+  syncCandidateArt();
 };
 function configureMusicBrainzRetry(button, info, retry) {
   button.title = info.message;
@@ -1149,7 +1150,7 @@ function presentAlbumCandidates(id, result, review = null) {
   updateSourceCounts("cover", state.candidates);
   renderSources(); renderCandidates(); renderReview();
   const warnings = result.warnings || [];
-  const filtered = review && !$("candidateGrid").querySelector(".candidate-card");
+  const filtered = review && !$("candidateGrid").querySelector(".musicbrainz-existing-card");
   setStatus((result.musicbrainz_retry?.message?.includes("503") ? "MusicBrainz 503 · " :
     review ? "MusicBrainz Album selected · " : "") + result.candidates.length +
     " online candidates" + (filtered ? " · Check Candidate Filter" : "") +
@@ -1896,6 +1897,7 @@ async function launchCandidateWork(signal = null) {
 async function stopCandidateWork(related = null) {
   if (state.launchStopping) return;
   const singleId = allTracksSearchId();
+  const track = currentCompSelectionScope();
   if (!singleId) abortCompReads();
   state.stopGeneration = (state.stopGeneration || 0) + 1;
   const request = state.selectionRequest;
@@ -1921,6 +1923,7 @@ async function stopCandidateWork(related = null) {
   // cancelling only the stale browser snapshot lets that album resume under a
   // later single-track launch. The scoped cancel is the same queue authority
   // used by Windows and guarantees that STOP PROCESS really stops the run.
+  const stoppingComp = state.queuedDecision?.jobKind === "comp" || jobs.some(job => job.kind === "comp");
   const ids = new Set(jobs.map(job => job.id));
   if (state.queuedDecision?.jobId) ids.add(state.queuedDecision.jobId);
   const standalone = (direct || cover) && !ids.size && !batch;
@@ -1937,7 +1940,10 @@ async function stopCandidateWork(related = null) {
   else if (["scan", "comp"].includes(state.queuedDecision?.jobKind)) state.queuedDecision = null;
   if (jobs.some(job => job.id === state.reviewJobId)) { state.reviewJobId = null; state.reviewJobState = ""; }
   state.pendingMusicBrainzExisting = null;
-  if (singleId) {
+  // The decision supplies the candidates for a COMP review. Once cancelled,
+  // never reinterpret them as ordinary covers in the editor behind it.
+  if (stoppingComp && track && request === state.selectionRequest && !state.writePending &&
+      !state.pendingCompWrite && JSON.stringify(currentCompSelectionScope()) === JSON.stringify(track)) {
     discardCompEdits();
     state.candidates = [];
     state.sourceDiagnostics = [];
