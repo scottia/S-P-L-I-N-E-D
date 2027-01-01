@@ -21,6 +21,21 @@ def serve(route):
     return route.fulfill(json={"authenticated": False})
 
 
+def check_action_tints(controls):
+    assert controls.count()
+    assert controls.evaluate_all("""buttons => buttons.every(button=>{
+      const s=getComputedStyle(button);
+      const sample=document.createElement("span");
+      sample.style.color=s.color;
+      sample.style.backgroundColor="color-mix(in srgb,currentColor 12%,transparent)";
+      document.body.append(sample);
+      const ok=s.backgroundColor===getComputedStyle(sample).backgroundColor
+        && s.borderRadius==="24px" && s.borderTopWidth==="1px";
+      sample.remove();
+      return ok;
+    })""")
+
+
 def check_comp_album_colors(browser):
     page = browser.new_page(viewport={"width": 1280, "height": 960})
     page.route("**/*", serve)
@@ -112,6 +127,7 @@ def check_edited_artwork(browser):
     }""")
     retry = page.locator(".musicbrainz-identity .mb-retry")
     assert retry.inner_text() == "MusicBrainz Retry"
+    check_action_tints(retry)
     style = retry.evaluate("""e=>{const s=getComputedStyle(e);
       return [s.color,parseFloat(s.fontSize),s.justifySelf,s.textAlign]}""")
     assert style[0] == "rgb(255, 133, 133)" and style[1] >= 17 and style[2:] == ["start", "left"], style
@@ -505,6 +521,68 @@ def check_all_tracks_editor(browser):
     page.close()
 
 
+def check_artist_theme(page):
+    # The tablet used to temporarily take the status out of the layout
+    # on a save notice, then hide it entirely on the next preview.
+    page.evaluate("""async ()=>{
+      const bar=$("status"), workspace=document.querySelector(".workspace");
+      for(const [intensity,lines] of [["Mild",2],["Full",3],["Aggressive",3],["Off",0]]){
+        applyStatusBarPreferences({intensity,position:"Middle",size:"Medium"});
+        const top=workspace.getBoundingClientRect().top;
+        for(const [msg,type] of [["Artwork written","ready"],["Upscale preview · Portrait","ready"],
+                                 ["Writing","busy"],["Error","error"]]){
+          setStatus(msg,type);
+          await Promise.resolve();
+          const rect=bar.getBoundingClientRect();
+          const rows=Array.from(bar.querySelectorAll(".workspace-status-row")).filter(x=>x.offsetHeight);
+          if(rect.width!==innerWidth || rect.bottom>top || workspace.getBoundingClientRect().top!==top
+             || rows.length!==lines || !bar.querySelector(".status-rail").offsetHeight)
+            throw Error(intensity+" status moved or lost rows on "+msg);
+        }
+      }
+    }""")
+    # Check the rendered shade on the actual composited surface, including
+    # the selected artist background. The classification data stays intact.
+    page.evaluate("""()=>{
+      state.server.media_classification={types:{artist_complete:"ARTIST",album_name_cover_present:"ALBUM"},
+        ranks:{artist_complete:1,album_name_cover_present:2},disabled:{},
+        colors:{artist_complete:["#1BD4FA"],album_name_cover_present:["#FFD65A"]}};
+      const list=$("artistList");
+      list.replaceChildren();
+      list.classList.add("expanded");
+      appendArtistRow(list,{...state.artist,albums:1,missing_artist_art:false,all_albums_complete:true});
+      list.append(albumRow({id:"1",name:"Super Hits",tracks:10,static_cover_found:true},true));
+      list.querySelector(".status-orbit").classList.add("selected");
+      $("displayQueue").style.setProperty("--stage-ready","#32DDA0");
+      applyDatabaseMonitor({text:"Postgres",color:"#32DDA0"});
+      $("quickTheme").value="light";
+      $("quickTheme").dispatchEvent(new Event("change"));
+      const ctx=document.createElement("canvas").getContext("2d",{willReadFrequently:true});
+      function luminance(){
+        const [r,g,b]=Array.from(ctx.getImageData(0,0,1,1).data,
+          x=>x<=10?x/3294.6:((x/255+.055)/1.055)**2.4);
+        return .2126*r+.7152*g+.0722*b;
+      }
+      for(const selector of [".library-row .row-copy strong",".library-row .row-copy small",
+          ".album-row .row-copy strong","#displayQueue","#selectedQuality","#artistsTab",
+          "#selectedArt .selected-artist","#selectedArt .selected-banner","#uploadArtwork"]){
+        const el=document.querySelector(selector), layers=[];
+        if(!el?.offsetWidth) throw Error("Missing label "+selector);
+        for(let a=el;a;a=a.parentElement) layers.unshift(getComputedStyle(a).backgroundColor);
+        for(const layer of ["white",...layers]){ctx.fillStyle=layer;ctx.fillRect(0,0,1,1)}
+        const bg=luminance();
+        ctx.fillStyle=getComputedStyle(el).color;ctx.fillRect(0,0,1,1);
+        const ratio=(bg+.05)/(luminance()+.05);
+        if(ratio<4.5) throw Error(selector+" Light contrast "+ratio);
+      }
+      $("quickTheme").value="default";
+      $("quickTheme").dispatchEvent(new Event("change"));
+      if(getComputedStyle(list.querySelector(".row-copy strong")).color!=="rgb(27, 212, 250)"
+        ||getComputedStyle(list.querySelector(".album-row strong")).color!=="rgb(255, 214, 90)")
+        throw Error("Theme switch changed the classification colors");
+    }""")
+
+
 def check_review_navigation(browser):
     page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
     page.route("**/*", serve)
@@ -579,6 +657,7 @@ def check_review_navigation(browser):
     page.locator("#partTabs [data-part=artist]").tap(timeout=3000)
     page.locator("#partTabs [data-part=package]").tap(timeout=3000)
     assert not page.evaluate("state.themedPackaging")
+    check_artist_theme(page)
     page.close()
 
 
@@ -682,6 +761,7 @@ def exercise(browser):
         assert results.count() == 3 and results.first.get_attribute("data-release-index") == "2"
         assert results.first.get_attribute("aria-pressed") == "true"
         assert results.locator("strong").first.inner_text() == "The One Who Really Loves You"
+        check_action_tints(page.locator("#musicbrainzReview .musicbrainz-release-actions button"))
         page.locator("#musicbrainzReview .musicbrainz-filter select").last.select_option(label="Album")
         assert results.count() == 1 and results.first.get_attribute("data-release-index") == "2"
 
@@ -921,6 +1001,7 @@ def exercise(browser):
     dialog.wait_for(timeout=4000)
     assert page.evaluate("requests.map(r=>r.url)") == ["/api/comp/local-matches"]
     selected = dialog.locator(".local-match-track input")
+    check_action_tints(dialog.locator(".local-match-tools button"))
 
     def checked():
         return selected.evaluate_all("rows=>rows.map(r=>r.checked)")

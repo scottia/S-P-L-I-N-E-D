@@ -183,13 +183,18 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
     #taskReport #taskEditor #taskChoices #candidateActions button,
     #taskChoices #candidateActions button, #taskChoices #compDecisionTools .musicbrainz-menu,
     #taskChoices #musicbrainzReview :is(.musicbrainz-review-heading :is(button,a), .musicbrainz-existing-select,
-        .musicbrainz-review-actions button, .song-search, .album-assist),
+        .musicbrainz-review-actions :is(button,a), .musicbrainz-release-actions :is(button,a),
+        .musicbrainz-identity .mb-retry, .song-search, .album-assist),
     .workspace #taskOverview #artistActions #artistLinks :is(#artistArtEntry,#searchButton:not(.stop-in-nav),#compReportButton,#displayQueue),
-    #workspaceControls :is(#displayQueue,#displayStop),
-    #reportActions button:not(#reportMusicBrainzRetry), #reportTools button, #reviewNext,
+    #taskOverview .overview-actions :is(button,#artistFacts summary),
+    #workspaceControls :is(#displayQueue,#displayStop,#albumMusicBrainzRetry),
+    #reportActions button, #reportTools button, #reviewNext,
     #embedView :is(.embed-actions,.queue-card) button, #removeAllStaged, #embedAllAlbums,
     .auth-form button, .settings-content-header button, #workspaceDialog .rating-stars ~ button:last-child,
-    .local-match-actions button, .album-category-actions button, #advancedDialog .mb-options :is(button,a),
+    .local-match-actions button, .local-match-tools button, .display-actions button,
+    #filterSheet :is(#filterDone,#mediaActions button,.filter-actions button),
+    #taskChoices :is(#resetEnhancements,#effectPanel .effect-line button,#effectPanel .group-head button,#coverSliders .group-head button),
+    .album-category-actions button, #advancedDialog .mb-options :is(button,a),
     .operation-button, .theme-panel .launch-options > button, .album-category-save, .advanced-submit
   ) {
     color:var(--action-color,var(--accent));
@@ -198,21 +203,33 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
     border-radius:var(--shape,24px);
     font-size:13px;
     font-weight:650;
-    &:is(:enabled,a):hover, &[aria-pressed=true], &#currentRadio.active {
+    &:is(:enabled,a,summary):hover, &[aria-pressed=true], &#currentRadio.active {
       background:color-mix(in srgb,currentColor 20%,transparent);
       border-color:currentColor;
     }
     &:focus-visible { outline:2px solid var(--ink); outline-offset:2px; }
     &[aria-pressed=true], &#currentRadio.active { box-shadow:inset 0 0 0 1px currentColor; }
     &:disabled { opacity:.45; }
+    &:is(#albumMusicBrainzRetry,#reportMusicBrainzRetry,.mb-retry) {
+      --action-color:var(--retry-color,#ff8585);
+      font-size:17px; font-weight:700; text-align:left; justify-content:flex-start;
+      justify-self:start; width:fit-content; max-width:100%; min-height:44px; padding:6px 14px;
+    }
   }
-  & :is(#revertArt,#displayStop,#removeAllStaged,#reportResetMatches,.stop-process,.stop-in-nav,.danger-action) {
+  & :is(#revertArt,#displayStop,#removeAllStaged,#reportResetMatches,.stop-process,.stop-in-nav,.danger-action,
+        #resetEnhancements,#effectPanel .effect-line button,#effectPanel .group-head button,#coverSliders .group-head button,
+        #candidateDisregardSource,#mediaActions button:nth-child(2)) {
     --action-color:var(--danger);
   }
   & :is(#taskReport #previewFiles,#skipTrack,#undoUpscale,#reportLocal,.local-match-review,#pauseAfterAlbum,#pauseAllAlbums,
+        .local-match-tools button + button,.display-actions button:not(.active),#clearCandidateFilter,#mediaActions button:last-child,
         .album-category-actions button:not(.album-category-save),#embedBatchButton.staged) {
     --action-color:var(--ink);
   }
+  & :is(#refreshArtistInfo,.display-actions button.active,.musicbrainz-release-actions .primary) { --action-color:var(--green); }
+  & #showAllAlbums[aria-expanded=true] { --action-color:var(--yellow); }
+  & #musicbrainzArtistButton { --action-color:color-mix(in srgb,#ad70ff 70%,var(--ink)); }
+  & .musicbrainz-review-actions a { --action-color:var(--violet); }
   & #artistLinks :is(#artistArtEntry,#searchButton,#compReportButton):not(.stop-in-nav) { --action-color:var(--action-rank); }
   & #displayQueue { --action-color:var(--stage-color); }
   & :is(#startStaged,.advanced-submit,.auth-form button,.settings-content-header button) { --action-color:var(--green); }
@@ -221,6 +238,51 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
   & #embedBatchButton:not(.staged) { --action-color:var(--violet); }
   & #taskEditor #taskCommit > button { min-height:44px; }
   & #taskEditor #taskCommit :is(#reportClose,#saveAlbum) { padding-inline:12px; }
+  & #taskChoices #musicbrainzReview .musicbrainz-release-actions { padding:0; background:none; border:0; }
+  & #taskChoices #musicbrainzReview :is(.musicbrainz-release-actions :is(button,a),.musicbrainz-review-actions a) {
+    display:grid; place-items:center; min-width:0; min-height:42px; padding:6px 10px;
+    text-align:center; white-space:normal; overflow-wrap:anywhere; text-decoration:none;
+  }
+  & :is(.local-match-tools,.display-actions,#filterSheet .filter-actions,#mediaActions) button,
+  & #taskEditor #taskChoices :is(#resetEnhancements,#effectPanel .effect-line button,#effectPanel .group-head button,#coverSliders .group-head button) {
+    padding:6px 12px; min-height:42px; height:auto; aspect-ratio:auto;
+  }
+  & #filterSheet :is(.filter-actions,#mediaActions) { flex-wrap:wrap; }
+  & #filterSheet :is(.filter-actions,#mediaActions) button { flex:1 0 auto; }
   & #taskChoices #musicbrainzReview :is(.musicbrainz-info-link,.song-search),
   & #taskEditor :is(#candidateActions,#outputLine) button { min-height:42px; }
+}
+
+/* Bright classification swatches also label text on pale surfaces. Limit
+   lightness locally, leaving dots, frame colors and provider badges intact. */
+:root:not([data-layout=desktop]) {
+  & .workspace :is(#artistList,#albumGrid,#taskReport #fallbackReport,#reportHeading) .classified-name {
+    color:var(--label-color);
+  }
+  &[data-theme=light] {
+    --retry-color:#991b30;
+    & .workspace #libraryHead .library-tabs button.active { background:color-mix(in srgb,currentColor 14%,var(--studio)); }
+    & .workspace #libraryHead .library-tabs #fallbackTab { color:var(--home-tint,var(--violet)); }
+    & #musicbrainzArtistButton { --action-color:var(--violet); }
+    & #taskChoices #selectedArt .selected-artist { color:var(--blue); }
+    & #taskChoices #selectedArt .selected-banner { color:var(--pink); }
+    & #artistList .library-row .row-copy strong { --label-color:var(--status-color-light,var(--ink)); }
+    & .album-count-completed { --label-color:var(--album-complete-color,var(--green)); }
+    & .album-count-process { --label-color:var(--album-process-color,var(--yellow)); }
+    & :is(.fallback-library-status,.fallback-track-status) { --label-color:var(--comp-track-name-color,var(--sub)); }
+    & .fallback-track.error .fallback-track-status { --label-color:var(--comp-report-error-color,var(--danger)); }
+    & #selectedQuality.database-monitor { --label-color:var(--database-monitor-color,var(--green)); }
+    & #displayQueue, & #artistLinks :is(#artistArtEntry,#searchButton:not(.stop-in-nav),#compReportButton) {
+      --label-color:var(--action-color,var(--accent));
+    }
+    & .workspace :is(.classified-name,#artistList .library-row .row-copy strong,
+        .album-count-completed,.album-count-process,.fallback-library-status,#trackList #fallbackReport .fallback-track-status,
+        #selectedQuality.database-monitor,#displayQueue,
+        #taskOverview #artistActions #artistLinks :is(#artistArtEntry,#searchButton:not(.stop-in-nav),#compReportButton)) {
+      color:color-mix(in srgb,var(--label-color) 38%,black);
+      @supports (color:oklch(from red l c h)) {
+        color:oklch(from var(--label-color) min(l,.44) c h);
+      }
+    }
+  }
 }

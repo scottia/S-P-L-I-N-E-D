@@ -1264,15 +1264,6 @@ const displayProfiles = (() => {
     sync();
     if (!old || old.mode !== mode) requestAnimationFrame(updateBiographyToggle);
   }
-  let noticeTimer;
-  new MutationObserver(() => {
-    if (!mounted) return;
-    const el = $("status");
-    const important = /written|work complete|staged|failed|error|blocked|removed|finish the active/i.test($("statusText").textContent);
-    el.classList.toggle("notice", important);
-    clearTimeout(noticeTimer);
-    if (important) noticeTimer = setTimeout(() => el.classList.remove("notice"), 2300);
-  }).observe($("statusText"), {childList:true});
   const observer = new MutationObserver(sync);
   for (const id of ["artistList", "candidateGrid", "selectedFrame", "fallbackReport", "mediaStatusChips", "albumGrid"])
     observer.observe($(id), {childList: true});

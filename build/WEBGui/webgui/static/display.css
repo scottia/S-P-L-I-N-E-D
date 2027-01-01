@@ -341,11 +341,10 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     background:var(--studio); box-shadow:none;
   }
   & .app-header::before, & .app-header .header-actions:not(:has(button:not([hidden]))) { display:none; }
+  /* Reserve the same header space for notices, progress and idle messages.
+     The status intensity and size preferences control the visible rows. */
   & .app-header #status {
     min-height:0; height:auto; margin:0; width:100%; background:var(--surface);
-  }
-  &:not([data-profile=desktop][data-layout=wide]) .app-header:not(:has(> .brand)) #status:not(.busy,.error,.notice):not(:has(.status-rail[aria-valuenow])) {
-    position:absolute; clip-path:inset(50%); height:1px; width:1px; overflow:hidden;
   }
   & .app-header:has(> .brand) {
     display:grid; grid-template-columns:37% minmax(0,1fr); gap:4px 10px;
@@ -356,10 +355,6 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
       position:static; grid-column:2; grid-row:1; clip-path:none;
       height:auto; width:auto; min-width:0; overflow:hidden;
     }
-  }
-  &:not([data-task=report],[data-profile=desktop][data-layout=wide]) .app-header:not(:has(> .brand)) #status.notice:not(.busy,.error) {
-    position:fixed; top:calc(var(--safe-top) + var(--bar)); right:var(--pad);
-    max-width:min(510px,92vw); z-index:28; pointer-events:none;
   }
   & .workspace {
     flex:1; height:auto; min-height:0; padding:0; margin:0; gap:0; overflow:hidden;
@@ -436,20 +431,11 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     background:color-mix(in srgb,currentColor 13%,var(--studio));
   }
   & .workspace #workspaceControls #displayStop { color:#ff8585; }
-  & .workspace #workspaceControls #albumMusicBrainzRetry,
-  & .workspace #musicbrainzReview .musicbrainz-identity .mb-retry {
-    color:#ff8585; font-size:17px; font-weight:700; text-align:left;
-    justify-content:flex-start; justify-self:start; width:fit-content; max-width:100%;
-    min-height:44px; padding:6px 14px; border:1px solid currentColor;
-    background:color-mix(in srgb,currentColor 10%,var(--studio));
-  }
   & .musicbrainz-identity .mb-retry { margin-top:6px; }
   & .workspace #workspaceControls #searchStatus {
     color:#ffad58;
     @media (prefers-reduced-motion:no-preference) { animation:searching-art 1.4s ease-in-out infinite; }
   }
-  &[data-theme=light] .workspace #workspaceControls :is(#displayStop,#albumMusicBrainzRetry),
-  &[data-theme=light] .workspace #musicbrainzReview .musicbrainz-identity .mb-retry { color:#ae2334; }
   &[data-theme=light] .workspace #workspaceControls #searchStatus { color:#984400; }
   & .workspace #searchButton.stop-in-nav,
   & .workspace:has(#displayStop:not([hidden])) :is(.fallback-launch,.musicbrainz-review-actions .stop-process) { display:none !important; }
@@ -582,9 +568,6 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #taskEditor .selected-frame-shell #selectedFrame { background:transparent; }
   & #taskEditor .selected-frame-shell #selectedFrame:empty { display:none; }
   & .workspace #albumChildren { min-height:38px; font-size:13px; }
-  &:not([data-profile=desktop][data-layout=wide]) .app-header #status.busy :is(.status-outcome,.status-workspace) { display:none; }
-  & .app-header #status.busy { padding:2px 6px; }
-  & .app-header #status.busy .status-current { min-height:19px; }
   & #taskReport #taskEditor #candidateDock #compDecisionTools { position:static; overflow:auto; }
   & #taskReport #taskEditor #review :is(#reviewExtra,#artMetadata) { display:none; }
   & #taskReport #trackList .fallback-track.selected { opacity:1; }
@@ -862,9 +845,6 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #taskOverview .overview-actions #artistFacts[open] summary { height:auto; }
   & #taskOverview .overview-actions #artistFacts summary::before { content:"▸"; }
   & #taskOverview .overview-actions #artistFacts[open] summary::before { content:"▾"; }
-  & #taskOverview .overview-actions #refreshArtistInfo { color:var(--green); }
-  & #taskOverview .overview-actions #musicbrainzArtistButton { color:color-mix(in srgb,#ad70ff 70%,var(--ink)); }
-  & #taskOverview .overview-actions #showAllAlbums[aria-expanded=true] { color:var(--yellow); }
   & #taskOverview .similar-artists { max-width:100%; overflow:auto; }
   & #artistHighlights { display:grid; gap:15px; margin-top:22px; grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr)); }
   & #artistHighlights:has(#topSongs[hidden]) { display:none; }
@@ -1211,11 +1191,9 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     &:hover { border-color:var(--accent); }
   }
   & #effectPanel .editor-tint { width:34px; height:28px; margin-top:22px; }
-  & #effectPanel .effect-line { display:flex; align-items:start; gap:17px; position:relative; margin:16px 0 5px; }
+  & #effectPanel .effect-line { display:flex; align-items:center; gap:10px; margin:16px 0 5px; }
   & .effect-line .art-range { flex:1; display:grid; grid-template-columns:1fr auto; }
-  & .effect-line output { margin-right:64px; }
   & .effect-line input { grid-column:1/-1; grid-row:2; }
-  & #effectPanel .effect-line button { position:absolute; top:-12px; right:0; }
   & .art-range { display:flex; gap:8px; align-items:center; font-size:15px; min-height:44px; font-weight:500; }
   & .art-range span { min-width:82px; }
   & .art-range output { font-size:13px; color:var(--accent); min-width:48px; text-align:right; }

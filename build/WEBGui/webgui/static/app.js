@@ -638,6 +638,11 @@ function artistDisplayNameRule(artist, settings = activeMediaClassification()) {
   const albumCountRule = artistFileListName(artist, settings, ["ARTIST", "ALBUM"]);
   return settings.types?.[albumCountRule.key] === "ALBUM" ? albumCountRule : rule;
 }
+// Keep the classification swatch separate from the foreground used on Light.
+function setClassificationLabel(element, color) {
+  element.style.setProperty("--label-color", color);
+  element.classList.toggle("classified-name", Boolean(color));
+}
 function applyArtistFileListName(element, artist) {
   const settings = activeMediaClassification();
   const name = artistDisplayNameRule(artist, settings);
@@ -646,7 +651,7 @@ function applyArtistFileListName(element, artist) {
   element.style.setProperty("--status-color", name.hex || fallback);
   element.style.setProperty("--status-color-light", name.hex || fallback);
   const count = element.querySelector(".row-copy small");
-  if (count) count.style.color = artistFileListName(artist, settings, ["ARTIST", "ALBUM"]).hex;
+  if (count) setClassificationLabel(count, artistFileListName(artist, settings, ["ARTIST", "ALBUM"]).hex);
 }
 function applyMediaStatePolicyPalette() {
   const root = document.documentElement;
@@ -2661,7 +2666,8 @@ function renderOverviewCards(albums, artist, compIds, emptyMessage) {
       staged.style.setProperty("--staged-indicator-b", mediaPolicyColor("purple"));
       bannerNode.append(staged);
     }
-    const albumName = node("strong", "", album.name); if (cardState.nameColor) albumName.style.color = cardState.nameColor;
+    const albumName = node("strong", "", album.name);
+    setClassificationLabel(albumName, cardState.nameColor);
     body.append(picture, albumName, albumRatings.foot(album));
     button.append(bannerNode, body);
     if (rated) button.append(open);
@@ -2777,7 +2783,8 @@ function renderFallbackOverview() {
     }
     cover.append(dots);
     const body = node("span", "album-card-body");
-    const albumName = node("strong", "", album.name); if (cardState.nameColor) albumName.style.color = cardState.nameColor;
+    const albumName = node("strong", "", album.name);
+    setClassificationLabel(albumName, cardState.nameColor);
     body.append(cover, albumName, albumRatings.foot(album));
     const compiled = albumBannerStyle(albumDisplayBannerKind(reportAlbum, state.artist, cardState)), banner = node("span", "album-type-banner", compiled.name);
     banner.style.setProperty("--banner-bg", compiled.background); banner.style.setProperty("--banner-ink", compiled.letters); banner.style.borderColor = compiled.frame;
@@ -3486,8 +3493,8 @@ function paintCompAlbumProgress(section) {
   const color = total && section.verified === total ? completedCompAlbumName().hex : "";
   const counts = section.album.lastElementChild;
   counts.textContent = `${section.verified}/${total}`;
-  counts.style.color = color;
-  section.album.querySelector("strong").style.color = color;
+  setClassificationLabel(counts, color);
+  setClassificationLabel(section.album.querySelector("strong"), color);
 }
 
 // Status probes mutate the existing track objects. Keep the ordered buttons,
@@ -3691,7 +3698,7 @@ function renderCompWorkspace(filterOnly = false) {
     button.onclick = callback;
   };
   $("taskReport").classList.toggle("report-complete", complete);
-  $("reportName").style.color = !artist && complete ? completedCompAlbumName().hex : "";
+  setClassificationLabel($("reportName"), !artist && complete ? completedCompAlbumName().hex : "");
   $("trackMeter").max = tracks.length || 1;
   $("trackMeter").value = verified;
   const progress = `${verified} of ${tracks.length} verified`;
