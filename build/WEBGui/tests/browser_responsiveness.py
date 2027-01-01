@@ -303,8 +303,21 @@ def check_album_assist(browser):
       displayProfiles.sync();
     }""")
     assert page.locator("#musicbrainzReview .musicbrainz-release-row").count() == 1
-    page.locator("#musicbrainzReview .album-assist").tap(timeout=3000)
+    menu = page.locator("#musicbrainzReview .musicbrainz-menu")
+    assert menu.inner_text() == "MusicBrainz"
+    menu.tap(timeout=3000)
+    options = page.locator("#advancedDialog .mb-options")
+    assert options.locator("a,button").all_text_contents() == ["MB INFO", "MB Search", "MB Advanced"]
+    assert "query=Dido" in options.locator("a").get_attribute("href")
     assert page.evaluate("albumsRequested") == 1
+    options.get_by_text("MB Advanced", exact=True).tap(timeout=3000)
+    assert page.locator("#advancedDialog [name=album]").is_visible()
+    page.keyboard.press("Escape")
+    menu.tap(timeout=3000)
+    options.get_by_text("MB Search", exact=True).tap(timeout=3000)
+    page.wait_for_function("()=>albumsRequested===2 && !$('advancedDialog').open", timeout=3000)
+    page.locator("#musicbrainzReview .album-assist").tap(timeout=3000)
+    assert page.evaluate("albumsRequested") == 2
     filters = page.locator("#candidateResultControls .album-source-filters label")
     assert filters.count() == 5
     assert "Navidrom" in filters.nth(1).inner_text()
@@ -504,7 +517,7 @@ def exercise(browser):
       && $("processingDetail").textContent.includes("MusicBrainz cover")
       && $("musicbrainzButton").getAttribute("aria-disabled")==="true" """)
     page.evaluate("""()=>{
-      $("musicbrainzReview").querySelector(".musicbrainz-advanced").click();
+      $("musicbrainzReview").querySelector(".musicbrainz-menu").click();
       if ($("advancedDialog").open) throw Error("Advanced search during preview");
       $("musicbrainzButton").click();
     }""")
@@ -512,8 +525,9 @@ def exercise(browser):
     page.evaluate("""()=>{window.fetch=beforePreview; finishPreview(Response.json({image:""}))}""")
     page.wait_for_function("()=>!processingBlocked()",timeout=3000)
 
-    page.locator("#musicbrainzReview .musicbrainz-advanced").evaluate("b=>b.click()")
+    page.locator("#musicbrainzReview .musicbrainz-menu").evaluate("b=>b.click()")
     assert page.locator("#advancedDialog").is_visible()
+    page.locator("#advancedDialog").get_by_text("MB Advanced", exact=True).click()
     page.locator("#advancedDialog [name=artist]").fill("Artist")
     assert page.locator("#advancedDialog .advanced-submit").is_enabled()
     page.locator("#closeAdvanced").click()
@@ -568,7 +582,8 @@ def exercise(browser):
     variant = page.locator(".musicbrainz-existing-card").filter(has_text="Symbol album")
     assert "Review cover · title variant" in variant.inner_text()
     assert variant.locator("button").all_text_contents() == ["Use cover"]
-    assert page.locator("#musicbrainzReview").get_by_text("Search MusicBrainz", exact=True).count() == 1
+    assert page.locator("#musicbrainzReview").get_by_text("Search MusicBrainz", exact=True).count() == 0
+    assert page.locator("#musicbrainzReview .musicbrainz-menu").inner_text() == "MusicBrainz"
     assert buttons.all_text_contents() == ["Prefer for matches (2)", "Prefer for matches (1)"]
     # Non-library collections share the COMP editor, never local preference
     # authority. Picking album four posts its prompt index, not a title or URL.
@@ -585,6 +600,11 @@ def exercise(browser):
       renderMusicBrainzWorkspace();
     }""")
     picker = page.locator("#musicbrainzReview .comp-song-albums")
+    page.locator("#musicbrainzReview .musicbrainz-menu").evaluate("b=>b.click()")
+    options = page.locator("#advancedDialog .mb-options")
+    assert options.locator("a,button").all_text_contents() == ["MB INFO", "MB Search", "MB Advanced"]
+    options.get_by_text("MB Search", exact=True).click()
+    page.wait_for_function("()=>window.songAction==='m' && !$('advancedDialog').open", timeout=3000)
     assert page.locator("#musicbrainzReview .song-search").all_text_contents() == [
         "Find album artwork", "Search iTunes NL"]
     assert page.locator("#musicbrainzReview .artwork-source[data-provider=itunes]").count() == 1

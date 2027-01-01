@@ -1605,14 +1605,15 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #taskReport #reviewNext { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   & #taskReport #reportSummary :is(#summaryMark,#reviewNext,#reportActions) { display:none; }
   & #taskChoices #musicbrainzReview button.song-search,
-  & #musicbrainzReview :is(.album-assist,.musicbrainz-advanced),
-  & #compDecisionTools .musicbrainz-advanced {
+  & #musicbrainzReview .album-assist,
+  & #compDecisionTools .musicbrainz-menu {
     display:inline-flex; justify-content:center; align-items:center; padding:8px 15px;
     border-radius:22px; font-size:13px; font-weight:750; min-height:42px; white-space:nowrap;
     border:1px solid var(--accent); color:var(--accent); background:color-mix(in srgb,var(--accent) 13%,var(--studio));
   }
   & #taskChoices #musicbrainzReview button.song-search:enabled:is(:hover,:focus-visible),
-  & #musicbrainzReview :is(.album-assist,.musicbrainz-advanced):is(:hover,:focus-visible) {
+  & #musicbrainzReview .album-assist:is(:hover,:focus-visible),
+  & #compDecisionTools .musicbrainz-menu:is(:hover,:focus-visible) {
     background:var(--accent); color:var(--studio);
   }
   & #musicbrainzReview .comp-song-albums {
@@ -1723,7 +1724,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #compDecisionTools .comp-authority-editor input { width:100%; font-size:16px; min-height:44px; }
   & #compDecisionTools .comp-authority-editor summary, & #compDecisionTools .comp-mb-info { font-size:13px; padding:12px 0; }
   & #compDecisionTools .comp-mb-info { background:none; border:0; color:var(--accent); }
-  & #taskReport:has(#musicbrainzButton:enabled) .comp-authority-actions > .comp-music-search { display:none; }
+  & #taskReport:has(#compDecisionTools:not([hidden])) #musicbrainzButton { display:none; }
   @container (min-width:891px) {
     & #taskReport #showTracks { display:none; }
   }
@@ -2083,6 +2084,19 @@ dialog.studio-popup {
   bottom:calc(100vh - var(--visible-height,100dvh) - var(--visible-top,0px));
   max-height:calc(var(--visible-height,100dvh) - 20px);
   scroll-padding-block:70px 14px;
+  &:has(.mb-options) { width:min(340px,94vw); }
+  & .mb-options {
+    display:grid; gap:9px;
+    & :is(button,a) {
+      display:flex; align-items:center; justify-content:space-between; gap:12px;
+      min-height:48px; padding:10px 16px; border:1px solid var(--line); border-radius:12px;
+      background:var(--card); color:var(--text); font-family:inherit; font-weight:650;
+      font-size:15px; line-height:1.3; text-decoration:none;
+    }
+    & :is(button,a)::after { content:"›"; color:var(--green); font-size:20px; }
+    & a::after { content:"↗"; font-size:16px; }
+    & :is(button,a):is(:hover,:focus-visible) { color:var(--green); border-color:currentColor; }
+  }
 }
 :root #taskChoices #musicbrainzReview .musicbrainz-existing-card:has(.candidate-preference) {
   & .candidate-preference { display:flex; flex-direction:column; grid-column:1/-1; gap:3px; }

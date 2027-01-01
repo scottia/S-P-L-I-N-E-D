@@ -4097,14 +4097,55 @@ function appendMusicBrainzFilters(host, decision) {
   select("Artist", artists, "artistFilter"); select("Release Type", types, "releaseTypeFilter"); host.append(controls);
 }
 // The native modal keeps the editor and its scroll position behind the keyboard.
-function advancedSearchButton(decision, content) {
-  const button = node("button", "musicbrainz-advanced", "MusicBrainz Advanced");
+function musicBrainzActions(decision, content, artistId, artistName) {
+  const button = node("button", "musicbrainz-info-link musicbrainz-menu", "MusicBrainz");
   button.type = "button";
   button.setAttribute("aria-haspopup", "dialog");
   button.onclick = () => {
     if (processingBlocked() || activeArtworkDecision() !== decision) return;
     const modal = $("advancedDialog"), viewport = window.visualViewport;
-    $("advancedBody").replaceChildren(content);
+    const options = node("div", "mb-options");
+    const info = externalLink(node("a", "", "MB INFO"), artistId
+      ? "https://musicbrainz.org/artist/" + encodeURIComponent(artistId)
+      : "https://musicbrainz.org/search?query=" + encodeURIComponent(artistName) + "&type=artist&method=indexed");
+    const search = node("button", "", "MB Search");
+    const advanced = node("button", "", "MB Advanced");
+    search.type = advanced.type = "button";
+    const current = () => activeArtworkDecision() === decision && !processingBlocked() && !state.queuedDecisionPending;
+    info.addEventListener("click", () => modal.close());
+    const compResults = decision.jobKind === "comp" && decision.kind === "musicbrainz-results";
+    const retry = compResults && decision.context?.musicbrainz_retry && $("musicbrainzReview").querySelector(".mb-retry");
+    if (compResults && !decision.context?.local_first && !retry) search.title = "Show current MusicBrainz results";
+    search.onclick = () => {
+      if (!current()) return;
+      modal.close();
+      if (decision.context?.local_first) return runAction(() => submitQueuedDecision("m"));
+      if (retry) {
+        if (retry.disabled) retry.scrollIntoView({block:"nearest"});
+        else retry.click();
+        return;
+      }
+      if (compResults) {
+        // These results are already in the current prompt. Sending "m"
+        // again is only valid while reviewing local artwork.
+        $("musicbrainzReview").querySelector(".musicbrainz-results-controls")?.scrollIntoView({block:"start"});
+        return;
+      }
+      return runAction(chooseMusicBrainz);
+    };
+    const show = (title, body) => {
+      $("advancedTitle").textContent = title;
+      $("closeAdvanced").setAttribute("aria-label", "Close " + title);
+      $("advancedBody").replaceChildren(body);
+      modal.scrollTop = 0;
+    };
+    advanced.onclick = () => {
+      if (!current()) return;
+      show("MusicBrainz Advanced", content);
+      content.querySelector("input")?.focus({preventScroll:true});
+    };
+    options.append(info, search, advanced);
+    show("MusicBrainz", options);
     modal.review = decision;
     const fit = () => {
       modal.style.setProperty("--visible-height", (viewport?.height || innerHeight) + "px");
@@ -4121,11 +4162,10 @@ function advancedSearchButton(decision, content) {
     };
     $("closeAdvanced").onclick = () => modal.close();
     modal.showModal();
-    content.querySelector("input")?.focus({preventScroll:true});
   };
   return button;
 }
-function appendMusicBrainzAuthorityEditor(host, decision, currentAlbum) {
+function appendMusicBrainzAuthorityEditor(host, decision, currentAlbum, artistId, artistName) {
   const albumSearch = decision.jobKind === "direct-musicbrainz"
     || (decision.jobKind === "scan" && state.editorMode === "album" && !state.album?.fallback);
   const authority = decision.authority || {}, details = node("div", "musicbrainz-authority-editor");
@@ -4162,7 +4202,8 @@ function appendMusicBrainzAuthorityEditor(host, decision, currentAlbum) {
       ? chooseMusicBrainz(null, advanced)
       : submitQueuedDecision(JSON.stringify({action: "manual-advanced-search", ...advanced})));
   });
-  fields.append(apply); details.append(fields); host.append(advancedSearchButton(decision, details));
+  fields.append(apply); details.append(fields);
+  host.append(musicBrainzActions(decision, details, artistId, artistName));
 }
 function compPreferenceScope(payload) {
   if (payload?.artist_id) return "artist:" + payload.artist_id;
@@ -4324,10 +4365,7 @@ function renderMusicBrainzWorkspace() {
   if (comp) copy.append(node("strong", "", decision.context?.local_first && !suggestions ? "Library matches" : "Artwork sources"));
   else copy.append(node("span", "musicbrainz-kicker", "MusicBrainz"), node("h2", "", `${directAlbum ? "ALBUM" : "TRACK"}  ${trackArtist} — ${trackTitle}`));
   const artistId = String(identity.focused_artist_mbid || authority.artist_mbids || "").split(/[;,]/)[0].trim();
-  const info = externalLink(node("a", "musicbrainz-info-link", "MB INFO"),
-    artistId ? "https://musicbrainz.org/artist/" + encodeURIComponent(artistId)
-    : "https://musicbrainz.org/search?query=" + encodeURIComponent(trackArtist) + "&type=artist&method=indexed");
-  heading.append(copy, info); host.append(heading);
+  heading.append(copy); host.append(heading);
   if (directAlbum && decision.assistedArtwork) {
     const {candidates, showPictures} = decision.assistedArtwork;
     const sources = [...new Set(candidates.map(candidate => candidate.source))].join(" · ");
@@ -4384,7 +4422,7 @@ function renderMusicBrainzWorkspace() {
     upload.type = "button";
     upload.title = "Replace this COMP track's embedded artwork";
     upload.addEventListener("click", () => chooseArtworkUpload({replaceCompTrack: true}));
-    heading.insertBefore(upload, info);
+    heading.append(upload);
   }
   authorityCard.append(currentHeading);
   const currentBody = node("div", "musicbrainz-current-body");
@@ -4401,7 +4439,7 @@ function renderMusicBrainzWorkspace() {
   if (applied) currentCopy.append(node("small", "operation-success", "Applied for embedding · " + applied.id));
   currentBody.append(currentCopy); authorityCard.append(currentBody);
   if (!comp) host.append(authorityCard);
-  appendMusicBrainzAuthorityEditor(host, decision, comp ? authorityCard : null);
+  appendMusicBrainzAuthorityEditor(heading, decision, comp ? authorityCard : null, artistId, trackArtist);
   const existing = decision.existingArtwork || [];
   if (existing.some(Boolean) || decision.context?.candidate_results) {
     const section = node("section", "musicbrainz-result-section existing");
@@ -4662,7 +4700,7 @@ function renderMusicBrainzWorkspace() {
   });
   if (!visible.length && !decision.context?.local_first && !decision.context?.musicbrainz_retry) host.append(node("p", "musicbrainz-empty", (decision.options || []).length
     ? "No MusicBrainz release families match the current filters."
-    : `MusicBrainz returned no selectable release families for ${trackArtist} — ${trackTitle}. Use MusicBrainz Advanced or keep the current track unchanged.`));
+    : `MusicBrainz returned no selectable release families for ${trackArtist} — ${trackTitle}. Choose MusicBrainz → MB Advanced or keep the current track unchanged.`));
   if (decision.authoritySaved?.message) host.append(node("p", "operation-success", decision.authoritySaved.message));
   distinctDiagnostics(decision.diagnostics).forEach(message => host.append(node("p", "operation-error", message)));
   const actions = node("div", "musicbrainz-review-actions");
@@ -4676,13 +4714,6 @@ function renderMusicBrainzWorkspace() {
   if (processing && !comp) {
     const stop = node("button", "stop-process", state.launchStopping ? "STOPPING" : "STOP PROCESS"); stop.type = "button";
     stop.disabled = state.launchStopping; stop.addEventListener("click", () => runAction(stopCandidateWork)); actions.append(stop);
-  }
-  if (decision.context?.local_first) {
-    const search = node("button", "musicbrainz-info-link", "Search MusicBrainz"); search.type = "button";
-    search.dataset.processingControl = "";
-    search.addEventListener("click", () => runAction(() => submitQueuedDecision("m")));
-    if (comp) heading.append(search);
-    else actions.append(search);
   }
   const back = node("button", "", "Back to Candidates"); back.type = "button";
   back.disabled = decision.context?.can_back === false;
@@ -4873,13 +4904,6 @@ function renderQueuedCompTools() {
     node("span", "", authority.artist_mbids ? "Artist ID verified/selected" : "Artist ID unresolved"));
   host.append(ids);
   const controls = node("div", "comp-authority-actions");
-  const decisionButton = (label, value) => {
-    const button = node("button", "", label); button.type = "button";
-    button.addEventListener("click", () => runAction(() => submitQueuedDecision(value))); controls.append(button); return button;
-  };
-  if (decision.kind === "musicbrainz-results") decisionButton("Back to Candidates", "__manual_candidates__");
-  else decisionButton(decision.context?.musicbrainz_back ? "MusicBrainz Results" : "Search MusicBrainz",
-    decision.context?.musicbrainz_back ? "__manual_mb_results__" : "m").classList.add("comp-music-search");
   const details = node("form", "musicbrainz-authority-fields");
   const recording = node("input"); recording.type = "text"; recording.placeholder = "Recording MBID"; recording.value = authority.recording_mbid || "";
   const artist = node("input"); artist.type = "text"; artist.placeholder = "Artist MBID"; artist.value = authority.artist_mbids || "";
@@ -4895,12 +4919,9 @@ function renderQueuedCompTools() {
     const label = node("label", "", input.placeholder);
     label.append(input); details.append(label);
   }
-  details.append(apply); controls.append(advancedSearchButton(decision, details));
+  details.append(apply);
   const artistId = String(authority.artist_mbids || "").split(/[;,]/)[0].trim();
-  const info = externalLink(node("a", "comp-mb-info", "MB INFO"),
-    artistId ? "https://musicbrainz.org/artist/" + encodeURIComponent(artistId)
-    : "https://musicbrainz.org/search?query=" + encodeURIComponent(authority.artist || decision.context?.track_artist || "") + "&type=artist&method=indexed");
-  controls.append(info);
+  controls.append(musicBrainzActions(decision, details, artistId, authority.artist || decision.context?.track_artist || ""));
   if (decision.kind === "musicbrainz-results") {
     const artists = [...new Set((decision.options || []).map(option => option.recording_artist || option.artist || "").filter(Boolean))];
     const types = [...new Set((decision.options || []).map(option => option.release_class || "").filter(Boolean))];
