@@ -490,6 +490,96 @@ def check_album_embedding(browser):
     page.close()
 
 
+def check_batch_embedding(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
+    page.set_default_timeout(4500)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("() => typeof performJobsPoll === 'function' && !!state.server")
+    page.evaluate("""async () => {
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write",media_classification:{types:{album_name_error:"ALBUM"},ranks:{},colors:{
+        album_name_error:["#ed4567"],frame_error:["#ed4567"],dot_error:["#ed4567"]}},
+        album_status_key:{columns:[],groups:[{id:"album_dot",rows:[{key:"dot_error",label:"Error"}]}]}};
+      window.makeBatch=()=>[11,11,12,10,14,12].map((tracks,i)=>({
+        kind:"embed-album",id:String(i),state:"staged",progress:{},
+        payload:{album_id:"a"+i,tracks,artist:"Dwight Yoakam",name:"Album "+i}
+      }));
+      window.batch=makeBatch(); window.actions=[];
+      window.finish=job=>{job.state="done";job.result={verified:true,tracks:job.payload.tracks}};
+      pollJobs=()=>performJobsPoll();
+      const orig=window.fetch;
+      window.fetch=async(url,opts)=>{
+        if(url==="/api/jobs")return Response.json(batch);
+        if(url==="/api/jobs/control-state")return Response.json({});
+        if(url==="/api/jobs/action"){
+          const body=JSON.parse(opts.body);
+          actions.push(body);
+          const job=batch.find(j=>j.id===body.id);
+          switch(body.action){
+            case "start":batch.forEach(j=>j.state="queued");batch[0].state="running";break;
+            case "pause":job.state="paused";job.progress.manual_pause=true;break;
+            case "remove-paused":batch=batch.filter(j=>!body.value.includes(j.id));break;
+            case "retry":job.state="queued";break;
+            case "exit-album":job.progress.exited=true;break;
+            case "exit-errors":batch.forEach(j=>j.progress.exited=true);break;
+            default:throw Error(body.action);
+          }
+          return Response.json({});
+        }
+        return orig(url,opts);
+      };
+      await pollJobs();displayProfiles.openStaging();
+    }""")
+    dialog = page.locator("#embedView")
+    paused, failed = page.locator("#removePaused"), page.locator("#removeErrored")
+    assert paused.is_disabled() and failed.is_disabled()
+    assert dialog.get_by_role("button", name="Remove All", exact=True).count() == 0
+    page.locator("#startStaged").tap()
+    page.locator("#embedQueue .state-queued").last.get_by_text("Pause", exact=True).tap()
+    page.wait_for_function("()=>!$('removePaused').disabled")
+    paused.tap()
+    page.wait_for_function("()=>batch.length===5 && $('removePaused').disabled")
+    assert page.evaluate("actions.at(-1).value") == ["5"]
+    page.evaluate("""async()=>{finish(batch[0]);batch[1].state="failed";batch[2].state="running";await pollJobs()}""")
+    error = page.locator("#embedQueue .state-failed")
+    assert error.locator("button").all_text_contents() == ["Retry", "Error / Exit"]
+    assert error.evaluate("""el=>{const style=getComputedStyle(el);
+      return style.borderTopColor===getComputedStyle(el.querySelector("strong")).color &&
+        style.backgroundColor!==getComputedStyle(document.querySelector(".state-done")).backgroundColor &&
+        getComputedStyle(el.querySelector("strong"),"::before").content.includes("●")}""")
+    assert failed.is_enabled() and page.evaluate("!batchClose")
+    error.locator(".retry-album").tap()
+    page.wait_for_function("()=>batch[1].state==='queued' && $('removeErrored').disabled")
+    page.evaluate("""async()=>{batch[1].state=batch[2].state="failed";finish(batch[3]);finish(batch[4]);await pollJobs()}""")
+    page.locator("#embedQueue .exit-album").first.tap()
+    page.wait_for_function("()=>document.querySelectorAll('#embedQueue .state-failed').length===1")
+    assert page.locator("#embedQueue .state-done").count() == 3
+    assert page.evaluate("!batchClose && albumEmbedFailed('a1')")
+    failed.tap()
+    page.wait_for_function("()=>!!batchClose")
+    assert page.evaluate("actions.at(-1).value") == ["2"]
+    card = page.evaluate("albumCardState({id:'a2',static_cover_found:true},null)")
+    assert not card["fullyComplete"] and card["frame"] == card["nameColor"] == "#ed4567", card
+    assert any(dot[4] == "dot_error" for dot in card["dots"])
+    assert "3 albums verified" in dialog.inner_text()
+    page.evaluate("async()=>{batch=makeBatch();await pollJobs()}")
+    assert page.evaluate("!batchClose && $('embedView').open")
+    page.evaluate("async()=>{batch.forEach(j=>{finish(j);j.progress.exited=true});await pollJobs()}")
+    assert page.locator("#embedQueue .queue-card").count() == 0
+    assert "6 albums verified" in dialog.inner_text()
+    page.wait_for_timeout(4100)
+    assert dialog.is_visible()
+    dialog.wait_for(state="hidden", timeout=2500)
+    page.evaluate("async()=>{displayProfiles.openStaging();await pollJobs()}")
+    assert page.evaluate("!batchClose && $('embedView').open && !albumEmbedFailed('a2')")
+    assert not errors, errors
+    page.close()
+
+
 def check_album_assist(browser):
     page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
     page.route("**/*", serve)
@@ -1111,6 +1201,7 @@ def exercise(browser):
     check_review_navigation(browser)
     check_album_assist(browser)
     check_album_embedding(browser)
+    check_batch_embedding(browser)
     check_status_channels(browser)
     check_edited_artwork(browser)
     check_artwork_presets(browser)

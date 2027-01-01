@@ -2026,6 +2026,7 @@ dialog.studio-popup {
   & .stage-controls { display:grid; gap:12px; }
   & .subcopy, & #embedQueueFooter, & .queue-card small { color:var(--muted); font-size:13px; line-height:1.4; }
   & #embedQueueStatus { color:var(--green); font-weight:650; }
+  &.batch-finished :is(.stage-controls > .subcopy,.embed-actions,.queue-heading,#embedQueue) { display:none; }
   & #albumEmbedding:not([hidden]) ~ * { display:none; }
   & #albumEmbedding {
     gap:14px;
@@ -2033,13 +2034,8 @@ dialog.studio-popup {
     & .row-copy { display:grid; gap:5px; }
     & .queue-card { align-items:center; }
     & #albumEmbeddingLabel { color:var(--stage-color,var(--green)); font-size:16px; }
-    &[data-phase=failed] .queue-card {
-      border-color:var(--danger); background:color-mix(in srgb,var(--danger) 11%,var(--window));
-    }
     &[data-phase=failed] { --stage-color:var(--danger); }
-    &[data-phase=failed] #albumEmbeddingTitle, & #albumEmbeddingError { color:var(--danger); }
-    &[data-phase=failed] #albumEmbeddingTitle::before { content:"●"; margin-right:7px; }
-    & #albumEmbeddingError { line-height:1.45; overflow-wrap:anywhere; }
+    & #albumEmbeddingError { color:var(--danger); line-height:1.45; overflow-wrap:anywhere; }
     & #albumEmbeddingNotice:empty { display:none; }
   }
   & :is(.queue-heading,#embedQueue) { margin:0 var(--edge) 10px; }
@@ -2049,7 +2045,15 @@ dialog.studio-popup {
   & .queue-card img { border-radius:8px; }
   & .queue-card .row-copy { flex:1 1 210px; min-width:0; }
   & .row-copy :is(small,strong) { white-space:normal; overflow-wrap:anywhere; }
-  & #removeAllStaged { flex:none; color:var(--red,#fc807c); }
+  & :is(#albumEmbedding[data-phase=failed] .queue-card,.queue-card.state-failed) {
+    border-color:var(--danger); background:color-mix(in srgb,var(--danger) 11%,var(--window));
+    & strong, & .operation-error { color:var(--danger); overflow-wrap:anywhere; }
+    & strong::before { content:"●"; margin-right:7px; }
+  }
+  & .queue-card.state-done {
+    border-color:var(--green); background:color-mix(in srgb,var(--green) 9%,var(--window));
+    & strong { color:var(--green); }
+  }
   @media(max-width:540px) {
     & .queue-card .row-copy { flex:1 1 65%; }
     & .queue-card .row-copy:first-child { flex-basis:100%; }

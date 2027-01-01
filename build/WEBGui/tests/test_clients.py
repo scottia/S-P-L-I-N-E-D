@@ -601,6 +601,85 @@ class Postgres(unittest.TestCase):
                 self.assertEqual(embed.call_count, 3)
                 wait_for(other["id"], "staged")
 
+    def test_batch_embeds_bypass_failures_and_release_only_resolved_snapshots(self):
+        from time import monotonic, sleep
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fixture(root/"music")
+        store = setup(root/"v4_common", root/"music", "Compilations", 64)
+        disposable_postgres(self, store)
+        with TestClient(create_app(store, token=TOKEN)) as client:
+            enroll(client)
+            context = client.app.state.context
+            service, queue = context.require(), context.jobs
+            attempts = []
+            removed = []
+
+            def stage(name, immediate=False):
+                payload = {"album_id": name, "tracks": 2, "prepared_file": name, "embed_now": immediate}
+                return queue.enqueue("embed-album", payload, staged=not immediate)["id"]
+
+            def validate(payload):
+                if payload["album_id"] == "unreadable":
+                    raise OSError("Cannot read staged file")
+
+            def embed(payload, progress, cancelled):
+                name = payload["album_id"]
+                attempts.append(name)
+                if name == "single" or (name == "retry" and attempts.count(name) == 1):
+                    raise ValueError("Write failed")
+                return {"verified": True, "tracks": 1 if name == "partial" else 2}
+
+            def jobs():
+                return {job["id"]: job for job in queue.list()}
+
+            def wait_for(job_id, expected):
+                deadline = monotonic() + 10
+                while monotonic() < deadline:
+                    job = jobs()[job_id]
+                    if job["state"] == expected:
+                        return job
+                    sleep(.05)
+                self.fail((job["state"], job["error"]))
+
+            with (
+                patch.object(service, "validate_staged_album", side_effect=validate),
+                patch.object(service, "embed_album", side_effect=embed),
+                patch.object(service, "remove_staged_artwork", side_effect=lambda p: removed.append(p["album_id"])),
+            ):
+                single = stage("single", True)
+                wait_for(single, "failed")
+                unreadable, retry, partial, good, paused = map(stage, ["unreadable", "retry", "partial", "good", "paused"])
+                queue.action("pause", paused)
+                queue.action("start", kind="embed-album")
+                self.assertFalse(wait_for(good, "done")["progress"].get("exited"))
+                self.assertEqual(attempts, ["single", "retry", "partial", "good"])
+                self.assertIn("Cannot read", jobs()[unreadable]["error"])
+                self.assertIn("every track", jobs()[partial]["error"])
+                self.assertEqual(removed, [])
+                queue.action("retry", retry)
+                queue.action("exit-errors", value=[single, retry, good, paused], kind="embed-album")
+                self.assertFalse(wait_for(retry, "done")["progress"].get("exited"))
+                self.assertEqual(removed, [])
+                queue.action("remove-paused", value=[good, partial, paused], kind="embed-album")
+                self.assertNotIn(paused, jobs())
+                queue.action("exit-album", unreadable)
+                self.assertEqual(removed, ["paused", "unreadable"])
+                self.assertFalse(jobs()[good]["progress"].get("exited"))
+                queue.action("exit-errors", value=[single, unreadable, partial], kind="embed-album")
+                receipts = jobs()
+                self.assertFalse(receipts[single]["progress"].get("exited"))
+                self.assertEqual(receipts[partial]["state"], "failed")
+                self.assertTrue(all(receipts[key]["progress"]["exited"] for key in (unreadable, partial, retry, good)))
+                with self.assertRaises(ValueError):
+                    queue.action("retry", partial)
+                self.assertCountEqual(removed, ["paused", "unreadable", "partial", "retry", "good"])
+                # All-green batches release automatically even without a browser.
+                final = stage("final")
+                queue.action("start", kind="embed-album")
+                self.assertTrue(wait_for(final, "done")["progress"]["exited"])
+                self.assertEqual(attempts[-2:], ["retry", "final"])
+
     def test_job_history_poll_uses_direct_json(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         fixture(root/"music")

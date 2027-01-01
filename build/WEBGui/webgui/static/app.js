@@ -1915,7 +1915,7 @@ function updateAlbumEmbedErrors(jobs) {
     const id = job.payload?.album_id;
     if (!id || seen.has(id) || job.kind !== "embed-album" || !["failed", "done"].includes(job.state)) continue;
     seen.add(id);
-    if (job.state === "failed" && job.payload.embed_now) errors.add(id);
+    if (job.state === "failed") errors.add(id);
   }
   const changed = errors.size !== albumEmbedErrors.size || [...errors].some(id => !albumEmbedErrors.has(id));
   albumEmbedErrors = errors;
@@ -6974,8 +6974,6 @@ $("upscaleButton").addEventListener("click", () => runAction(() => artistArtwork
   ? showUpscalePreview()
   : runProcessingCommand("Preparing upscale preview…", showUpscalePreview)));
 $("embedBatchButton").addEventListener("click", () => runAction(() => runProcessingCommand("Staging Album · " + (state.album?.name || ""), stageAlbumOnce)));
-$("removeAllStaged").addEventListener("click", () => runAction(() => runProcessingCommand(
-  "Clearing staged Albums…", () => queueAction("clear", null, null, null, "embed-album"))));
 $("collapseLibrary").addEventListener("click", () => { const collapsed = document.querySelector(".workspace").classList.toggle("library-collapsed"); $("collapseLibrary").textContent = collapsed ? "+" : "−"; $("collapseLibrary").title = collapsed ? "Expand Media Library" : "Collapse Media Library"; fitReviewToViewport(); });
 $("mediaFilterToggle").addEventListener("click", () => {
   displayProfiles.sheet("media");

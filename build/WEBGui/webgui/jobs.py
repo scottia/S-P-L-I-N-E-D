@@ -291,6 +291,9 @@ class JobQueue:
                 "error='Recovering interrupted catalog generation',updated_at=now() "
                 "WHERE kind='index' AND state IN ('running','waiting')"
             )
+            # Reconcile already verified batches left by an earlier worker.
+            completed = self._retire_completed_batch(db)
+        self._release_snapshots(completed)
         for row in comp_rows:
             prepared = row["progress"].get("prepared_comp", {})
             if isinstance(prepared, dict):
@@ -379,7 +382,8 @@ class JobQueue:
             rows = db.execute(
                 "SELECT *, xmin::text AS revision FROM web_jobs WHERE "
                 "state NOT IN ('done','failed','cancelled') "
-                "OR (kind='embed-album' AND state='failed' AND progress->>'exited' IS DISTINCT FROM 'true') "
+                "OR (kind='embed-album' AND progress->>'exited' IS DISTINCT FROM 'true' "
+                "AND (state='failed' OR (state='done' AND payload->>'embed_now' IS DISTINCT FROM 'true'))) "
                 "OR id IN (SELECT id FROM web_jobs ORDER BY created_at DESC LIMIT 200) "
                 "ORDER BY created_at DESC"
             ).fetchall()
@@ -387,8 +391,8 @@ class JobQueue:
         for row in rows:
             if preview is not None and row["kind"] == "scan":
                 preview.attach(row)
-            if row["kind"] == "embed-album" and not (
-                row["payload"].get("embed_now") and (row["state"] == "done" or row["progress"].get("exited"))
+            if row["kind"] == "embed-album" and not row["progress"].get("exited") and not (
+                row["payload"].get("embed_now") and row["state"] == "done"
             ):
                 row["payload"] = self.services.staged_album_status(row["payload"])
             row["created_at"] = row["created_at"].isoformat()
@@ -692,6 +696,35 @@ class JobQueue:
             ],
         }
 
+    @staticmethod
+    def _retire_completed_batch(db):
+        # Serialize the last write with concurrent exits. Keep verification
+        # receipts for polling clients, releasing only the prepared snapshots.
+        db.raw.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':embed-batch',0))"
+        )
+        rows = db.raw.execute("""
+            UPDATE web_jobs SET progress=progress || '{"exited":true}'::jsonb
+            WHERE kind='embed-album' AND payload->>'embed_now' IS DISTINCT FROM 'true'
+              AND progress->>'exited' IS DISTINCT FROM 'true' AND state='done'
+              AND result->'verified'='true'::jsonb AND result->'tracks'=payload->'tracks'
+              AND NOT EXISTS (
+                SELECT 1 FROM web_jobs pending
+                WHERE pending.kind='embed-album' AND pending.payload->>'embed_now' IS DISTINCT FROM 'true'
+                  AND pending.progress->>'exited' IS DISTINCT FROM 'true'
+                  AND pending.state NOT IN ('done','cancelled')
+              )
+            RETURNING payload
+        """).fetchall()
+        return [row["payload"] for row in rows]
+
+    def _release_snapshots(self, payloads):
+        for payload in payloads:
+            try:
+                self.services.remove_staged_artwork(payload)
+            except OSError:
+                core.runtime_log("warning", "Could not remove staged artwork for Album " + str(payload.get("album_id")))
+
     def action(self, action, job_id=None, value=None, nonce=None, kind=None):
         kind = str(kind or "").strip()
         if kind and kind not in {
@@ -737,13 +770,15 @@ class JobQueue:
                     raise ValueError("This Album job is no longer awaiting retry")
                 try:
                     self.services.validate_staged_album(retry_row["payload"])
-                except ValueError as error:
+                except (OSError, ValueError) as error:
                     with closing(self.db.connect()) as db, db:
                         db.execute(
                             "UPDATE web_jobs SET state='failed',error=?,updated_at=now() "
                             "WHERE id=? AND state IN ('failed','paused') AND progress->>'exited' IS DISTINCT FROM 'true'",
                             (str(error), job_id),
                         )
+                    if isinstance(error, OSError):
+                        raise ValueError("Cannot read the staged Album. Check the files before retrying.") from error
                     raise
 
         cleanup_payloads = []
@@ -761,7 +796,7 @@ class JobQueue:
                         for item in staged:
                             try:
                                 self.services.validate_staged_album(item["payload"])
-                            except ValueError as error:
+                            except (OSError, ValueError) as error:
                                 db.execute(
                                     "UPDATE web_jobs SET state='failed',error=?,updated_at=now() WHERE id=? AND state='staged'",
                                     (str(error), item["id"]),
@@ -789,7 +824,7 @@ class JobQueue:
                     for item in staged:
                         try:
                             self.services.validate_staged_album(item["payload"])
-                        except ValueError as error:
+                        except (OSError, ValueError) as error:
                             db.execute(
                                 "UPDATE web_jobs SET state='failed',error=?,updated_at=now() WHERE id=? AND state='staged'",
                                 (str(error), item["id"]),
@@ -814,7 +849,7 @@ class JobQueue:
                 if not result.rowcount:
                     raise ValueError("This decision is no longer current")
             elif action == "retry":
-                if retry_row and retry_row["kind"] == "embed-album" and retry_row["payload"].get("embed_now"):
+                if retry_row and retry_row["kind"] == "embed-album":
                     # Serialize with enqueue. Never replay an older snapshot
                     # after the owner has staged a new cover for this album.
                     album_id = retry_row["payload"]["album_id"]
@@ -830,14 +865,21 @@ class JobQueue:
                 db.execute(
                     "UPDATE web_jobs SET state='queued',decision=NULL,"
                     "progress=CASE WHEN state='failed' THEN progress-'prompt'-'completed'-'message' "
-                    "ELSE progress-'prompt' END,"
+                    "ELSE progress-'prompt'-'manual_pause' END,"
                     "error='',updated_at=now() WHERE id=? AND state IN ('failed','paused') "
                     "AND progress->>'exited' IS DISTINCT FROM 'true'",
                     (job_id,),
                 )
             elif action in {"pause", "cancel"}:
                 state = "paused" if action == "pause" else "cancelled"
-                if job_id:
+                if job_id and action == "pause":
+                    db.execute(
+                        "UPDATE web_jobs SET state='paused',updated_at=now(),"
+                        "progress=CASE WHEN kind='embed-album' THEN progress || jsonb_build_object('manual_pause',true) "
+                        "ELSE progress END WHERE id=? AND state IN ('queued','running','waiting','staged')",
+                        (job_id,),
+                    )
+                elif job_id:
                     db.execute(
                         "UPDATE web_jobs SET state=?,updated_at=now() WHERE id=? AND state NOT IN ('done','failed','cancelled')",
                         (state, job_id),
@@ -853,28 +895,43 @@ class JobQueue:
                         "UPDATE web_jobs SET state=?,updated_at=now() WHERE state NOT IN ('done','failed','cancelled')",
                         (state,),
                     )
-            elif action == "exit-album":
-                # Release this snapshot, preserving the failed outcome for
-                # classification in recent history. A concurrent retry wins or
-                # loses atomically and can never lose its running artwork.
-                row = db.execute(
-                    "UPDATE web_jobs SET progress=progress || jsonb_build_object('exited',true) "
-                    "WHERE id=? AND kind='embed-album' AND payload->>'embed_now'='true' "
-                    "AND state='failed' AND progress->>'exited' IS DISTINCT FROM 'true' RETURNING payload",
-                    (job_id,),
-                ).fetchone()
-                if not row:
+            elif action in {"exit-album", "exit-errors", "remove-paused"}:
+                # Limit bulk actions to the rows the operator saw. Recheck
+                # state atomically so a resumed or retried job keeps its files.
+                individual = action == "exit-album"
+                ids = [job_id] if individual else value
+                if (not individual and kind != "embed-album") or not (
+                    isinstance(ids, list) and ids and all(isinstance(i, str) and i for i in ids)
+                ):
+                    raise ValueError("Choose staged Albums")
+                if action == "remove-paused":
+                    rows = db.raw.execute(
+                        "DELETE FROM web_jobs WHERE id=ANY(%s) AND kind='embed-album' AND state='paused' "
+                        "AND payload->>'embed_now' IS DISTINCT FROM 'true' AND progress->>'manual_pause'='true' "
+                        "RETURNING payload", (ids,),
+                    ).fetchall()
+                else:
+                    rows = db.raw.execute(
+                        "UPDATE web_jobs SET progress=progress || jsonb_build_object('exited',true) "
+                        "WHERE id=ANY(%s) AND kind='embed-album' AND state='failed' "
+                        "AND (%s OR payload->>'embed_now' IS DISTINCT FROM 'true') "
+                        "AND progress->>'exited' IS DISTINCT FROM 'true' RETURNING payload",
+                        (ids, individual),
+                    ).fetchall()
+                if individual and not rows:
                     raise ValueError("This Album is no longer awaiting error review")
-                cleanup_payloads.append(row["payload"])
+                cleanup_payloads.extend(row["payload"] for row in rows)
             elif action == "remove":
                 if not job_id:
                     raise ValueError("Choose a job")
                 row = db.execute(
-                    "SELECT kind,state,payload FROM web_jobs WHERE id=?", (job_id,)
+                    "SELECT kind,state,payload FROM web_jobs WHERE id=? FOR UPDATE", (job_id,)
                 ).fetchone()
                 if row and row["state"] in {"running", "waiting"}:
                     raise ValueError("Pause work before removing it")
                 if row and row["kind"] == "embed-album":
+                    if row["state"] not in {"staged", "paused", "cancelled"}:
+                        raise ValueError("This Album has changed. Review its current Staging status.")
                     cleanup_payloads.append(row["payload"])
                 db.execute("DELETE FROM web_jobs WHERE id=?", (job_id,))
             elif action == "clear":
@@ -885,7 +942,7 @@ class JobQueue:
                     ).fetchone()
                     if running:
                         raise ValueError(
-                            "Pause ALL Albums and wait for the current track before removing the queue"
+                            "Pause running Albums and wait for the current track before removing the queue"
                         )
                     if kind == "embed-album":
                         cleanup_payloads.extend(
@@ -917,8 +974,9 @@ class JobQueue:
                     )
             else:
                 raise ValueError("Unknown queue action")
-        for payload in cleanup_payloads:
-            self.services.remove_staged_artwork(payload)
+            if action != "clear" and any(not item.get("embed_now") for item in cleanup_payloads):
+                cleanup_payloads.extend(self._retire_completed_batch(db))
+        self._release_snapshots(cleanup_payloads)
         self.wake.set()
         self.probe_wake.set()
         if job_id:
@@ -980,6 +1038,10 @@ class JobQueue:
                 severity="error" if state == "failed" else "info", error=error or "",
                 raw=db.raw, job=row, defer_fallback=True,
             )
+            cleanup = []
+            if completed and row["kind"] == "embed-album":
+                cleanup = [row["payload"]] if row["payload"].get("embed_now") else self._retire_completed_batch(db)
+        self._release_snapshots(cleanup)
         if callable(fallback):
             fallback()
         return True
@@ -1062,16 +1124,11 @@ class JobQueue:
                         result = self.services.run_scan(payload, adapter)
                     finally:
                         self.scan_preview = None
-            immediate = kind == "embed-album" and payload.get("embed_now")
-            if immediate and not (result.get("verified") is True and result.get("tracks") == payload["tracks"]):
+            if kind == "embed-album" and not (
+                result.get("verified") is True and result.get("tracks") == payload["tracks"]
+            ):
                 raise ValueError("Album embedding could not be verified for every track")
-            if self._finish_job(job["id"], "done", result=result) and immediate:
-                # Keep the terminal receipt for clients that missed the running
-                # state. The prepared files are no longer needed for Retry.
-                try:
-                    self.services.remove_staged_artwork(payload)
-                except OSError:
-                    core.runtime_log("warning", f"Staged snapshot cleanup failed for job {job['id']}")
+            self._finish_job(job["id"], "done", result=result)
         except indexer.GenerationInterrupted:
             # Preserve the running job and building generation. The
             # next worker expires the old lease and requeues this exact

@@ -134,14 +134,14 @@
           <div class="embed-actions">
             <button id="startStaged" type="button">Start All Staged Albums</button>
             <button id="resumeArtistReview" type="button" hidden>Resume Artist Album Review</button>
-            <button id="pauseAfterAlbum" type="button">Pause After Album</button>
-            <button id="pauseAllAlbums" type="button">Pause ALL Albums</button>
+            <button id="removePaused" type="button" disabled>Remove Paused</button>
+            <button id="removeErrored" type="button" disabled>Remove All Errored</button>
           </div>
         </section>
-        <h3 class="queue-heading">Staged, queued and recent albums</h3>
+        <h3 class="queue-heading">Staged albums</h3>
         <div id="embedQueue" class="embed-queue"><p class="empty-copy">No albums queued yet.</p></div>
-        <footer><p id="embedQueueFooter">No albums staged for embedding.</p>
-          <button id="removeAllStaged" class="minor-button" type="button" disabled>Remove All</button>
+        <footer>
+          <p id="embedQueueFooter" role="status">No albums staged for embedding.</p>
         </footer>
       </dialog>
       <dialog id="advancedDialog" class="studio-popup" aria-labelledby="advancedTitle">

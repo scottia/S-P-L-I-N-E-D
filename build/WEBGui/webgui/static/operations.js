@@ -41,7 +41,7 @@ const post = (path, value = {}, options = {}) => api(path, {...options, method: 
 
 const processingKinds = new Set(["scan", "comp", "embed-album"]);
 const processingIds = ["searchButton", "writeButton", "upscaleButton", "embedBatchButton", "embedAlbumButton", "embedAllAlbums",
-  "musicbrainzButton", "clearBypassButton", "startStaged", "removeAllStaged", "compReportButton"];
+  "musicbrainzButton", "clearBypassButton", "startStaged", "compReportButton"];
 const processingTracks = "#fallbackReport .fallback-track, .fallback-library-track";
 const processingControls = processingIds.map(id => "#" + id).join(", ") + ", " + processingTracks
   + ", :is(#musicbrainzReview,#compDecisionTools) button, [data-processing-control]";
@@ -2805,12 +2805,55 @@ function checkPreferredCompTrack(decision, index) {
     && item?.kind === "artist-album-cover-title" && preferred?.scope
     && preferred.scope === compPreferenceScope(decision.payload) && preferred.albumRef === item.album_ref;
 }
+function inStaging(job) {
+  return job.kind === "embed-album" && !job.progress?.exited
+    && !(job.payload?.embed_now && job.state === "done" && job.result?.verified);
+}
+
+function removableBatchJobs(jobs, action) {
+  return jobs.filter(job => inStaging(job) && !job.payload?.embed_now && (action === "remove-paused"
+    ? job.state === "paused" && job.progress?.manual_pause
+    : job.state === "failed"));
+}
+
+let batchClose = null;
+function cancelBatchClose() {
+  clearTimeout(batchClose?.timer);
+  batchClose = null;
+}
+$("embedView").addEventListener("close", cancelBatchClose);
+
+function observeBatchCompletion(jobs, priorJobs) {
+  // Only close the open manual dialog on a fresh transition. History from
+  // an earlier batch must not start a timer when Staging is reopened.
+  if (!$("embedView").open || !$("albumEmbedding").hidden || jobs.some(inStaging)) {
+    cancelBatchClose();
+    return;
+  }
+  const released = jobs.filter(job => job.progress?.exited && !job.payload?.embed_now
+    && priorJobs.has(job.id) && inStaging(priorJobs.get(job.id)));
+  if (!released.length || batchClose) return;
+  // The server keeps a bounded recent history. A larger batch can release
+  // additional verified rows that disappear from the same poll.
+  const ids = new Set(jobs.map(job => job.id));
+  const count = released.filter(job => job.state === "done" && job.result?.verified).length
+    + [...priorJobs.values()].filter(job => !ids.has(job.id) && inStaging(job)
+      && job.state === "done" && job.result?.verified).length;
+  batchClose = {
+    message: count ? count + (count === 1 ? " album verified" : " albums verified") + " and removed from Staging."
+      : "No albums left in Staging.",
+    timer: setTimeout(() => {
+      if ($("embedView").open && $("albumEmbedding").hidden && !state.jobs.some(inStaging)) $("embedView").close();
+      cancelBatchClose();
+    }, 5000),
+  };
+}
+
 function renderQueue() {
   const host = $("embedQueue");
-  // This workspace is the album EMBED Batch queue. COMP candidate work stays
-  // in its Artist report and Selected Artwork flow.
-  const jobs = (state.jobs || []).filter(job => job.kind === "embed-album"
-    && !(job.payload?.embed_now && (job.progress?.exited || job.state === "done" && job.result?.verified)));
+  const jobs = (state.jobs || []).filter(inStaging);
+  if (jobs.length || !$("albumEmbedding").hidden) cancelBatchClose();
+  $("embedView").classList.toggle("batch-finished", !!batchClose);
   const queuePaused = state.queueControls.pause_after_album || state.queueControls.pause_all_albums;
   // Do not detach controls or reload cover images on unchanged heartbeats.
   const cardsKey = JSON.stringify([!!queuePaused, jobs.map(job => [
@@ -2837,7 +2880,7 @@ function renderQueueCards(host, jobs, queuePaused) {
     const completed = job.state === "done" ? total : Number(job.progress?.completed || 0);
     const side = Number(job.result?.side || job.payload?.embedded_side || 0);
     const detail = [stateLabel, total ? `${completed}/${total} tracks` : "", side ? `embedded ${side} × ${side}` : ""].filter(Boolean).join(" · ");
-    const preferred = job.state === "done" && job.result?.verified || !!job.payload?.preferred_size;
+    const preferred = job.state !== "done" && job.state !== "failed" && !!job.payload?.preferred_size;
     const card = node("div", "queue-card state-" + job.state + (preferred ? " preferred-size" : "")), copy = node("div", "row-copy");
     if (job.payload?.cover) card.append(image(job.payload.cover, "queue-cover", (job.payload?.name || "Album") + " staged cover"));
     copy.append(node("strong", "", title), node("small", "", detail));
@@ -2846,12 +2889,16 @@ function renderQueueCards(host, jobs, queuePaused) {
     if (preferred) copy.append(node("small", "queue-preferred", "Preferred embedded size detected · explicit embed will still replace it"));
     if (job.state === "done") copy.append(node("p", "operation-success", `Completed write · ${total} tracks verified`));
     if (job.error) copy.append(node("p", "operation-error", job.error)); card.append(copy);
-    actionButton("Review", () => reviewStagedAlbum(job.id), card);
-    if (["failed", "paused"].includes(job.state)) actionButton(job.state === "failed" ? "Retry" : "Resume",
-      () => runProcessingCommand("Resuming Album embedding · " + title, () => queueAction("retry", job.id)), card).dataset.processingControl = "";
-    if (["running", "waiting", "queued"].includes(job.state)) actionButton("Pause", () => queueAction("pause", job.id), card);
-    else actionButton("Remove", () => runProcessingCommand("Removing Album from the queue · " + title,
-      () => queueAction("remove", job.id)), card).dataset.processingControl = "";
+    if (job.state === "failed") {
+      actionButton("Retry", () => queueAction("retry", job.id), card).classList.add("retry-album");
+      actionButton("Error / Exit", () => queueAction("exit-album", job.id), card).classList.add("exit-album");
+    } else if (job.state !== "done") {
+      actionButton("Review", () => reviewStagedAlbum(job.id), card);
+      if (job.state === "paused") actionButton("Resume", () => queueAction("retry", job.id), card);
+      if (["running", "waiting", "queued"].includes(job.state)) actionButton("Pause", () => queueAction("pause", job.id), card);
+      else actionButton("Remove", () => runProcessingCommand("Removing Album from the queue · " + title,
+        () => queueAction("remove", job.id)), card).dataset.processingControl = "";
+    }
     host.append(card);
   }
 }
@@ -2860,7 +2907,6 @@ function renderQueueSummary(jobs, queuePaused) {
   const pending = jobs.filter(job => !["done", "failed", "cancelled"].includes(job.state));
   state.embedQueue = pending.map(job => ({...job.payload, id: job.payload.album_id, jobState: job.state}));
   $("embedTab").classList.toggle("has-queued-albums", !!pending.length);
-  const processing = jobs.some(job => ["running", "waiting"].includes(job.state));
   const active = jobs.find(job => job.state === "running");
   const activeTotal = Number(active?.progress?.total || active?.payload?.tracks || 0);
   const activeCompleted = Number(active?.progress?.completed || 0);
@@ -2882,18 +2928,15 @@ function renderQueueSummary(jobs, queuePaused) {
       : "Album embedding queued · waiting for the worker";
   }
   $("startStaged").disabled = !staged;
-  $("pauseAfterAlbum").textContent = state.queueControls.pause_after_album ? "Resume Queue" : "Pause After Album";
-  $("pauseAfterAlbum").disabled = !jobs.some(job => ["queued", "running", "waiting"].includes(job.state)) && !state.queueControls.pause_after_album;
-  $("pauseAllAlbums").textContent = state.queueControls.pause_all_albums ? "Resume All Albums" : "Pause ALL Albums";
-  $("pauseAllAlbums").disabled = !jobs.some(job => ["queued", "running", "waiting", "paused"].includes(job.state)) && !state.queueControls.pause_all_albums;
-  $("removeAllStaged").disabled = !jobs.length || processing;
+  $("removePaused").disabled = !removableBatchJobs(jobs, "remove-paused").length;
+  $("removeErrored").disabled = !removableBatchJobs(jobs, "exit-errors").length;
   const queueCounts = jobs.length
     ? `${active ? 1 : 0} running · ${queuePaused ? 0 : queued} queued · ${staged} staged · ${paused} paused · ${failed} failed.`
     : "No albums staged for embedding.";
   const activity = activeProgress || waitingStatus;
-  const summary = activity || queueCounts;
+  const summary = batchClose?.message || activity || queueCounts;
   if ($("embedQueueStatus").textContent !== summary) $("embedQueueStatus").textContent = summary;
-  const footer = activity ? queueCounts : jobs.length
+  const footer = batchClose ? "Closing in 5 seconds." : activity ? queueCounts : jobs.length
     ? jobs.filter(job => job.state === "done").length + " of " + jobs.length + " albums complete" : "";
   if ($("embedQueueFooter").textContent !== footer) $("embedQueueFooter").textContent = footer;
   if (stagedAlbumReview) renderStagedAlbumReview(stagedAlbumReview);
@@ -2903,7 +2946,7 @@ let stagedAlbumReview = null;
 function currentStagedReviewJob(review) {
   if (stagedAlbumReview !== review || !$("workspaceDialog").open
       || !$("dialogBody").contains(review.diagnostics)) return null;
-  return (state.jobs || []).find(job => job.id === review.id && job.kind === "embed-album");
+  return (state.jobs || []).find(job => job.id === review.id && inStaging(job));
 }
 function renderStagedAlbumReview(review) {
   const job = currentStagedReviewJob(review);
@@ -3406,6 +3449,7 @@ async function performJobsPoll(background = false) {
         || (priorJobs.has(job.id) && !indexTerminalState(priorJobs.get(job.id)))));
     state.jobs = jobs; state.queueControls = queueControls;
     observeAlbumEmbedding(jobs);
+    observeBatchCompletion(jobs, priorJobs);
     const errorsChanged = updateAlbumEmbedErrors(jobs);
     let matchesChanged = false, albumsChanged = errorsChanged;
     for (const job of jobs) {
@@ -5378,10 +5422,12 @@ $("resumeArtistReview").addEventListener("click", () => runAction(async () => {
   const job = state.jobs.find(item => item.kind === "scan" && item.state === "waiting" && item.progress?.prompt?.nonce);
   if (job) await reviewJob(job.id);
 }));
-$("pauseAfterAlbum").addEventListener("click", () => runAction(() => queueAction(
-  state.queueControls.pause_after_album ? "resume-queue" : "pause-after", null, null, null, "embed-album")));
-$("pauseAllAlbums").addEventListener("click", () => runAction(() => queueAction(
-  state.queueControls.pause_all_albums ? "resume-all" : "pause-all", null, null, null, "embed-album")));
+for (const [id, action] of [["removePaused", "remove-paused"], ["removeErrored", "exit-errors"]]) {
+  $(id).addEventListener("click", () => runAction(async () => {
+    const ids = removableBatchJobs(state.jobs, action).map(job => job.id);
+    if (ids.length) await queueAction(action, null, ids, null, "embed-album");
+  }));
+}
 document.addEventListener("click", event => {
   const button = event.target.closest?.("button");
   if (!button || !document.body.classList.contains("authenticated")) return;
