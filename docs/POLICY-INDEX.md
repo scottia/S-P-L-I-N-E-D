@@ -2,34 +2,55 @@
 
 [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Validation ledger](SCHEMA-VALIDATION.md)
 
-## V4 requirements and implementation map
+## 4.0.6 source map
 
-The governing direction for `dev-v4` is recorded in [#511](https://github.com/scottia/S-P-L-I-N-E-D/pull/511).
-The [separate policy review](https://github.com/scottia/S-P-L-I-N-E-D/pull/512)
-addresses Lifecycle and Settings UI. The [rendering test](../.github/scripts/test_media_state_rendering.py)
-binds the v3 presentation inventory. See the [pending field changes](SCHEMA-VALIDATION.md#media-classification-settings).
-The linked
-code below locates existing dependencies. It does not demonstrate v4 compliance.
+Start with [the release revisions](release-management-v4.md#recorded-406-lineage).
+The paths below are relative to this revision. Review [the evidence and open
+questions](SCHEMA-VALIDATION.md#owner-review) before inferring what a green
+check or a completed artwork row means. Use the register for requirements.
 
-| Identifiers | Windows and WebGUI implementation references | Required evidence |
+## Catalog and discovery paths
+
+Trace a missing song through the selected library, imported associations,
+live results and artwork evidence in that order. A matching title, a cover
+suggestion and a verified recording can produce different counts.
+
+| Operation and IDs | Windows | WebGUI | What to check |
+| --- | --- | --- | --- |
+| Open the installation · `LIFE-008`, `WEB-LIFE-008` | [Media database](../build/Windows/src/media_database.rs), [catalog DDL](../build/Windows/defaults/catalog.sql), [workspace DDL](../build/Windows/defaults/workspace.sql) | [Owner checks](../build/WEBGui/webgui/database.py), [library DDL](../build/WEBGui/webgui/library.sql), [workspace access](../build/WEBGui/webgui/workspace_database.py) | Match the installation owner before use. Windows owns SQLite and WebGUI owns PostgreSQL. Never share, import or reconcile the other client's records. |
+| Index, resume and publish · `ART-001..004`, `SAFE-001`, `UI-001`, `LIFE-001..003`, `WEB-LIFE-001..003` | [Library](../build/Windows/src/library.rs), [generation coordinator](../build/Windows/src/catalog_index_coordinator.rs), [batch policy](../build/Windows/src/index_batch_policy.rs) | [Library](../build/WEBGui/webgui/library.py), [generation coordinator](../build/WEBGui/webgui/index_coordinator.py), [services](../build/WEBGui/webgui/services.py) | Distinguish local indexing from connected import. Check owner, checkpoints, membership changes and publication. A partial generation cannot replace verified evidence. |
+| Connected inventory · `ART-004`, `SAFE-001`, `LIFE-008` | [Navidrome directory and snapshot](../build/Windows/src/navidrome_library.rs), [presentation](../build/Windows/src/application.rs) | [API](../build/WEBGui/webgui/navidrome_api.py), [paging](../build/WEBGui/webgui/navidrome_inventory.py), [Imports and saved directory](../build/WEBGui/webgui/navidrome_library.py), [catalog](../build/WEBGui/webgui/catalog.py) | Compare scoped song IDs, mapped paths, recording IDs and complete ordered credits. Preserve multiple associations behind one visible Artist. Import does not certify embedded art. |
+| Song and artwork discovery · `LIFE-007`, `WEB-LIFE-007`, `ART-004` | [Navidrome source](../build/Windows/src/source/navidrome.rs), [MusicBrainz](../build/Windows/src/scan_musicbrainz.rs) | [Local matches](../build/WEBGui/webgui/comp_matches.py), [song choices](../build/WEBGui/webgui/comp_songs.py), [album assistance](../build/WEBGui/webgui/backend/splined.py), [COMP orchestration](../build/WEBGui/webgui/backend/splined_scan.py), [request control](../build/WEBGui/webgui/provider_requests.py) | In connected WebGUI, `comp_directory` calls `Navidrome.comp_songs`. Compare count-only, review and explicit [Find Artwork](comp-report-policy.md#webgui-discovery). Separate source misses, provider failure and cancellation. |
+| Queue and artwork write · `LIFE-004..005`, `WEB-LIFE-004..005`, `AUDIO-INTEGRITY-001..006` | [Queue](../build/Windows/src/embed_queue.rs), [writer checks](../build/Windows/src/artwork_integrity.rs) | [Jobs](../build/WEBGui/webgui/jobs.py), [decisions](../build/WEBGui/webgui/static/operations.js), [COMP authority](../build/WEBGui/webgui/backend/splined_compilation_authority_policy.py), [writer checks](../build/WEBGui/webgui/backend/splined_audio_integrity.py) | Verify target, pinned choice, staged bytes, preferred dimensions and readback. Keep operator acceptance separate from independent identity and reuse eligibility. |
+
+## Packaged policy and validation
+
+| Scope | 4.0.6 source | Evidence and limits |
 | --- | --- | --- |
-| `ART-001..004` and `SAFE-001` | [Windows catalog](../build/Windows/src/catalog_index_coordinator.rs), [WebGUI catalog](../build/WEBGui/webgui/catalog.py), [Navidrome](../build/Windows/src/source/navidrome.rs), [shared inputs](../.github/test-data/artist-identity-conformance.json) | Preserve durable owner, appearance and ordered credit distinctions. Compare keys and full edges across standalone and connected fixtures. Verify aliases, same titles, absent release IDs and existing art. |
-| `UI-001`, `LIFE-001..005`, `WEB-LIFE-001..005` | [Windows controller](../build/Windows/src/scan_controller.rs), [queue](../build/Windows/src/embed_queue.rs), [WebGUI jobs](../build/WEBGui/webgui/jobs.py), [services](../build/WEBGui/webgui/services.py) | Interleave refresh, cancellation and stale responses. Prove local progress, idempotent decisions, restart and accurate terminal states. |
-| `ART-COLOR-001..006`, `ALB-COLOR-001..006`, `VISUAL-001..004`, `STATE-POLICY-001..004`, `LIFE-006`, `WEB-LIFE-006` | [Functional rules](../schema/media-state-classification.json), [presentation](../schema/media-classification-settings.json), [Rust settings](../build/Windows/src/media_classification_settings.rs), [Python settings](../build/WEBGui/webgui/media_classification_settings.py) | Verify saved local rank, typed counts, independently applicable dots, classification stability, complete local COMP, separate WebP and absence of opposing UI. |
-| `LIFE-007`, `WEB-LIFE-007`, `AUDIO-INTEGRITY-001..006` | [COMP](../schema/comp-report-policy.json), [Windows writer checks](../build/Windows/src/artwork_integrity.rs), [WebGUI writer checks](../build/WEBGui/webgui/backend/splined_audio_integrity.py) | Exercise local-first discovery, pinning, staged integrity, readback and per-track outcomes. Keep all non-artwork fields and audio unchanged. |
-| `LIFE-008` and `WEB-LIFE-008` | [Database removal map](catalog-authority.md#stage-4-removal-inventory), [storage disposition](storage-architecture-v4.md#registry-disposition), [Settings UI](../schema/settings-ui.json) | No prior or peer records, SNAP, outboxes, common policy source or opposing markers. Verify independent fresh initialization and no shared writer mechanism. |
-| `LIFE-009` and `WEB-LIFE-009` | [Common requirements](../schema/lifecycle-policy.json), [Rust](https://github.com/scottia/S-P-L-I-N-E-D/blob/d4b0192c77f0b8b3d275fe5660e874986d8cea9b/build/Windows/src/lifecycle_policy.rs), [Python](https://github.com/scottia/S-P-L-I-N-E-D/blob/d4b0192c77f0b8b3d275fe5660e874986d8cea9b/build/WEBGui/webgui/lifecycle_policy.py) | Validate all nine ordered IDs and refinements. Demonstrate equivalent outcomes with client-specific evidence at [Stage 8](splined-v4-design.md#stage-8--client-builds-and-testing). |
-| `GUARD-001..004` and `AUDIO-INTEGRITY-006` | [Deferred executable requirements](SCHEMA-VALIDATION.md#required-protected-contract-changes), [release and CI map](release-management-v4.md#implementation-map-for-later-authorization) | Enforce protected review, branch scope, separate validator work, exact-head evidence and immutable release history. |
+| COMP · `LIFE-007`, `WEB-LIFE-007`, `GUARD-001` | [Windows defaults](../build/Windows/defaults/comp-report-policy.json) and [reader](../build/Windows/src/comp_report_policy.rs), [WebGUI seed](../build/WEBGui/webgui/comp_rules.py) and [reader](../build/WEBGui/webgui/comp_report_policy.py) | Compare the [protected reference](../schema/comp-report-policy.json) with both defaults. Check revision pinning and [identity versus completion](SCHEMA-VALIDATION.md#comp). |
+| Functional evidence · `LIFE-006`, `WEB-LIFE-006`, `STATE-POLICY-001..004` | [Windows defaults](../build/Windows/defaults/media-state-classification.json) and [reader](../build/Windows/src/media_state_policy.rs), [WebGUI seed](../build/WEBGui/webgui/media_rules.py) and [reader](../build/WEBGui/webgui/media_state_policy.py) | [Media State reference](../schema/media-state-classification.json). Compare evidence and the local backend monitor independently of presentation. |
+| Presentation · `ART-COLOR-001..006`, `ALB-COLOR-001..006`, `VISUAL-001..004` | [Windows defaults](../build/Windows/defaults/media-classification-settings.json) and [settings](../build/Windows/src/media_classification_settings.rs), [WebGUI defaults](../build/WEBGui/webgui/classification.py) and [settings](../build/WEBGui/webgui/media_classification_settings.py) | Compare the [retained inventory](../schema/media-classification-settings.json) and [Config v5 controls](../schema/settings-ui.json) with [current settings](media-classification-settings.md). Check ranks, dots, banners, hydration and local preferences. |
+| Shared acceptance · `LIFE-001..009`, `WEB-LIFE-001..009` | [Lifecycle JSON](../schema/lifecycle-policy.json), [CI validator](../.github/scripts/canonical_lifecycle_policy.py), [installation and contract tests](../.github/scripts/test_shared_lifecycle_policy_contract.py) | See the [startup gap](SCHEMA-VALIDATION.md#lifecycle). Compare actual operation ownership, stale work, STOP, recovery and verified outcomes separately in each client. |
+| Review and release · `GUARD-001..004`, `AUDIO-INTEGRITY-006` | [Trusted diff check](../.github/scripts/check_protected_policies.py), [contract validation](../.github/scripts/validate_release_policy_contracts.py), [PR workflow](../.github/workflows/validate.yml), [official build](../.github/workflows/01-build-all-release.yml) | Distinguish automated validation, GitHub ruleset enforcement, promotion provenance and owner authorization. |
 
-The remaining legacy references below exist to locate the v3 features and
-tests to preserve or retire. For example, `LIFE-008` now tests isolation in
-v4. A passing v3 ownership test cannot substitute for that test.
+### Focused regression references
+
+- [Windows publication tests](../build/Windows/src/catalog_publication_tests.rs)
+  and [shared Artist inputs](../.github/test-data/artist-identity-conformance.json)
+  help compare membership, keys, roles and credits.
+- [WebGUI client tests](../build/WEBGui/tests/test_clients.py) cover Navidrome
+  import and refresh, manual acceptance, identity retention after edits and
+  exclusions from local reuse. [Provider tests](../build/WEBGui/tests/test_provider_requests.py)
+  cover linked albums, empty song results, credit checks and retries.
+- [Browser scenarios](../build/WEBGui/tests/browser_responsiveness.py) cover
+  interaction and stale responses. [Presentation tests](../.github/scripts/test_media_state_rendering.py)
+  compare defaults. These are test locations, not claims of installed parity.
 
 ---
 
 ## V3 source and regression history
 
-The remainder records the v3 baseline, approvals and source evidence. Superseded obligations apply only to v3. Use the v4 sections above for `dev-v4`.
+The remainder records the v3 baseline, approvals and source evidence. Superseded obligations apply only to v3. Use the 4.0.6 map above for active development. All headings below, including references to “current” behavior, describe historical revisions.
 
 This index maps approved requirements to the Windows and WebGUI sources and
 tests. [POLICY-REGISTER.md](POLICY-REGISTER.md) defines the requirements,

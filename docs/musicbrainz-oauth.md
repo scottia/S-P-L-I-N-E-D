@@ -4,12 +4,12 @@
 >
 > **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [source policies](source-policies-range-types.md), [COMP](../schema/comp-report-policy.json), `LIFE-007`, and `AUDIO-INTEGRITY-001..006`. Provider lookup or authorization never authorizes audio metadata mutation.
 
-All supported Config v5 runtimes use `musicbrainz.json` beneath the configured
-`credential_dir`. MusicBrainz supplies release and recording authority while
-Cover Art Archive supplies image bytes. The `musicbrainz` Artwork Source
-Priority entry therefore uses the normal Minimum Range Type, adjacent fallback,
-dimension, and primary-image policy controls. The separate request timing and
-retry options remain in the credential JSON.
+Keep `musicbrainz.json` in the [installation's private credential directory](storage-architecture-v4.md).
+MusicBrainz supplies release and recording evidence. Cover Art Archive
+supplies image bytes. [Artwork source policy](source-policies-range-types.md)
+governs image selection. For the 4.0.6 WebGUI, see the
+[request options](#runtime-options) and [COMP discovery order](comp-report-policy.md#webgui-discovery).
+Successful authentication alone cannot verify a track's identity.
 
 Anonymous metadata requests remain available while OAuth is disabled. Never
 put OAuth tokens, client secrets, or authorization codes in `config.toml`,
@@ -110,16 +110,19 @@ Credential files receive the filesystem protection described in
 | `min_delay` | `1.05` | Minimum seconds between MusicBrainz requests |
 | `recording_timeout` | `7` | Per-attempt Recording-query timeout; the native Windows runtime also uses it to bound MusicBrainz/CAA authority-art discovery |
 
-When `[source_policies.musicbrainz].source_override` is `false`, the standard
-defaults are active while saved custom options remain retained. When it is
-`true`, the saved `options` values become active. `enabled = false` disables
-MusicBrainz participation without deleting credentials.
+For 4.0.6 WebGUI, [MusicBrainzOptions.from_credentials](../build/WEBGui/webgui/provider_requests.py)
+requires all three keys in `musicbrainz.json` for enabled lookups. The
+values above are examples of defaults. Saved options apply even when
+the artwork source override is off. `min_delay` spaces outbound request
+starts across queries and retries. Respect any longer server-directed
+pause. `recording_timeout` bounds each eligible request, including renewal.
 
-The compilation track-art branch is stricter: it reads these three exact keys
-from `musicbrainz.json` and does not use aliases or hard-coded fallbacks. It
-loads them only after the local SQL lookup misses. `retry_max = 4` means four
-total attempts, not one initial request plus four retries. A zero value disables
-the remote attempt.
+`retry_max = 4` allows at most four actual attempts for each distinct
+metadata query. Zero disables applicable remote attempts. A successful
+Recording lookup can supply evidence to a subsequent Artist Album search
+without consuming its attempts. Distinguish cancellation, OAuth activity
+and redirects from the logical metadata attempt count. Verify each
+client's implementation separately.
 
 On Windows, MusicBrainz release-group artwork and exact-release Cover Art
 Archive discovery follow the same configured timeout. CAA can redirect through

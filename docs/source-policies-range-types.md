@@ -317,6 +317,27 @@ This optimization must not change normal SPLINED ranking semantics among candida
 
 ## Album authority and curated compilations
 
+### 4.0.6 WebGUI
+
+Use [catalog authority](catalog-authority.md) for artist credits, album
+membership and file paths. For standard album discovery the [provider
+scheduler](../build/WEBGui/webgui/backend/splined.py) orders the enabled
+assists as live Navidrome → iTunes → Last.fm. Independent providers can
+run alongside them. SPLINED merges references in configured source order.
+Where MusicBrainz fallback is needed, existing references remain available.
+The MusicBrainz menu also permits explicit lookup.
+
+[COMP discovery](comp-report-policy.md#webgui-discovery) can stop at an
+eligible local choice or a usable iTunes song result. Find Artwork can
+request alternatives even with a prior local match. Artwork ranking,
+identity evidence and permission to write remain separate under `ART-004`,
+`WEB-LIFE-007` and `AUDIO-INTEGRITY-005`.
+
+### Historical v3 selection and resume flow
+
+The following description through the end of this subsection records
+the previous selection, storage and completion model.
+
 Album identity and artwork lookup use tagged Album Artist/Album values
 and MusicBrainz Album/Release IDs. Track-level featured performers do not create
 extra Artist Picker copies; picker ownership remains the physical top-level
@@ -441,6 +462,8 @@ cached source results. Escape from artwork results returns to the cached release
 list without rerunning providers.
 The automatic acceptable-candidate fast path remains unchanged when no operator
 decision is required.
+
+## Provider roles and source policy
 
 `musicbrainz` is an artwork-policy entry even though MusicBrainz does not host
 the bytes: MusicBrainz supplies release authority and Cover Art Archive supplies

@@ -1,19 +1,39 @@
 # SPLINED WebGUI
 
-## V4 requirements under review on `dev-v4`
-
 [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
 
-Use the [independent WebGUI catalog](catalog-authority.md) and private
-[Config v5](config-v5-reference.md). Remove SQLite comparison, Apply Safe,
-coordination status, SWAP and peer presentation. Preserve Desktop, Apple
-profiles, local progress and [per-track COMP evidence](comp-report-policy.md).
-Use indexed relationships before remote recovery. Verify real artwork
-writes before refreshing the local view or notifying Navidrome.
+## SPLINED 4.0.6
+
+### Find artwork in 4.0.6
+
+In Artist Overview, open Artist Albums to work on folder covers or Comp
+Report for individual tracks. Fallback opens a compilation report directly.
+Use [live Navidrome, iTunes and Last.fm assistance](comp-report-policy.md#webgui-discovery)
+with MusicBrainz recovery where needed. The MusicBrainz menu separates MB
+INFO, MB Search and MB Advanced. An explicit lookup can target an edition
+even when other sources succeeded.
+
+Select a track in All Tracks to inspect or adjust the existing image. Use
+Find Artwork for other choices. Changing tracks stops the old individual
+search and discards unsaved edits. Use EMBED Comp to save a chosen track
+before moving on. The Artist report shares the track editor and footer.
+Use Needs Art for unfinished work and Cover Match to inspect embedded
+compilation covers. A saved picture and [verified identity](comp-report-policy.md#artwork-completion-and-identity)
+answer different questions.
+
+### Catalog and progress
+
+`ART-004`, `UI-001`, `WEB-LIFE-001..009` and `AUDIO-INTEGRITY-001..006`
+apply. WebGUI uses its [own PostgreSQL installation](catalog-authority.md).
+A connected import builds the directory for browsing. Local Matches
+checks live Navidrome songs and local artwork evidence. A connection
+failure can interrupt that check. A completed query with zero eligible
+pictures can be a valid result. Check the [indexer map](POLICY-INDEX.md#catalog-and-discovery-paths)
+before interpreting counts. No Windows database is required.
 
 ## V3 reference
 
-The instructions and evidence below apply to v3 only.
+> **Historical record.** All remaining sections on this page apply to v3 only.
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >

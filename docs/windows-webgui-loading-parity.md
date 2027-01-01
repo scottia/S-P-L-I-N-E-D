@@ -1,17 +1,18 @@
 # Windows and WebGUI library-loading parity review
 
-## V4 requirements under review on `dev-v4`
-
 [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
 
-Use [lifecycle requirements](lifecycle-policy.md) to test independent
-cold and warm starts, selection, stale responses, bounded work and offline
-recovery. Collect new evidence for the same revision in both clients.
-Exclude peer ownership, synchronization and mirror probes from v4.
+## SPLINED 4.0.6
+
+Use `LIFE-001..009` and `WEB-LIFE-001..009` to compare cold and warm
+startup, selection, bounded work, cancellation and recovery. Record the
+exact client revision and installation for each measurement. Follow
+[the lifecycle guide](lifecycle-policy.md) and [current indexers](POLICY-INDEX.md#catalog-and-discovery-paths).
+V3 sharing measurements cannot establish v4 acceptance.
 
 ## V3 reference
 
-The instructions and evidence below apply to v3 only.
+> **Historical record.** All remaining sections on this page apply to v3 only.
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >

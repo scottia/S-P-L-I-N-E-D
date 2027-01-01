@@ -1,20 +1,20 @@
 # Credentials and Provider Setup
 
-## V4 requirements under review on `dev-v4`
-
 [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
 
-Use each client's own [v4 credential directory](storage-architecture-v4.md).
-Remove PostgreSQL coordination secrets from Windows. Keep secrets out of
-profiles, logs and exports. Test optional Navidrome credentials and accessible
-library scope with the [API](splined-v4-design.md#api-integration). Separately
-offer [plugin installation](splined-v4-design.md#optional-splined-plugin-for-navidrome)
-to the administrator. Declining or losing service preserves standalone
-functionality. Never request provider credentials for local indexing.
+## SPLINED 4.0.6
+
+Use each installation's private [credential directory](storage-architecture-v4.md).
+Keep secrets out of reports, logs and portable preferences. Under `ART-004`,
+`SAFE-001` and `LIFE-007..008`, distinguish [connected import](catalog-authority.md)
+from artwork provider access and [MusicBrainz authentication](musicbrainz-oauth.md).
+Preserve enabled sources, configured credentials and request options.
+An artwork suggestion supplies no write or identity authority. Standalone
+indexing requires no remote provider credentials.
 
 ## V3 reference
 
-The instructions and evidence below apply to v3 only.
+> **Historical record.** All remaining sections on this page apply to v3 only.
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >

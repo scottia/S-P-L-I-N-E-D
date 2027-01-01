@@ -1,47 +1,83 @@
 # Artist COMP report policy
 
-> **SPLINED v4 · Stage 1 · Pending owner review on `dev-v4`.** This is a development requirement. The shipped clients still implement v3.
+> **SPLINED 4.0.6** · [Source and release history](release-management-v4.md#recorded-406-lineage)
 > [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
 
 ## Local discovery and selection
 
 Apply `ART-004`, `SAFE-001`, `VISUAL-003`, `LIFE-004..009`,
-`WEB-LIFE-004..009` and `AUDIO-INTEGRITY-001..006`. Follow the
-[COMP sequence](splined-v4-design.md#comp-matching-and-artwork-reuse)
-and [independent catalog](catalog-authority.md). Use the selected Artist,
-indexed credits, recording and Album relationships from the current
-installation. Use imported Navidrome relationships where available.
-Show existing artwork and reuse verified local or approved finished images
-before remote discovery. Preserve the chosen release and artwork throughout
-review and embedding. The selected Artist stays in focus for a multi-Artist
-track. Each COMP target is an individual EMBED Comp operation.
+`WEB-LIFE-004..009` and `AUDIO-INTEGRITY-001..006`. Start with the
+[selected Artist and scoped catalog](catalog-authority.md). Keep distinct
+recordings, artist credits, physical files and album relationships. A
+selected release supplies artwork only. Never rewrite recording, release,
+artist or other tags. Each COMP target receives its own verification.
+
+## WebGUI discovery
+
+In 4.0.6 the Artist Overview and Fallback reports share the following
+discovery controls. Follow the [implementation map](POLICY-INDEX.md#catalog-and-discovery-paths)
+for differences between Windows and WebGUI.
+
+1. **Open the report.** All Tracks includes every track. Cover Match compares
+   the embedded front with the compilation's physical `cover.*`. Size alone
+   cannot prove a match. Reset Matches returns selected matches to Needs Art
+   without rewriting the file. The initial local count does not authorize a
+   save or an online song search.
+2. **Check local sources.** With Navidrome connected, the imported directory
+   supplies scope, identities and paths. The live request retrieves relevant
+   songs. SPLINED checks the mapped files and local evidence. Local Matches
+   can offer eligible Artist Album covers and previously verified individual
+   artwork. A title variant offered for review does not merge Recording IDs.
+   A failed live request is distinct from a completed scan with zero matches.
+3. **Choose the search.** Launch Review works through applicable Needs Art
+   tracks and can pause at a local match. Explicit Find Artwork on a track
+   can also show song editions beside a local match. If song discovery yields
+   no useful choice, a linked album can still supply candidate artwork.
+4. **Check enabled sources.** After the live check, search iTunes by artist
+   and song. Check returned credits and title against the original. Where
+   applicable a second US query can seek an Artist release. A usable iTunes
+   offer ends that song lookup. With no offer, Last.fm can suggest an album
+   from matching song metadata. Use MusicBrainz for remaining discovery,
+   required identifiers or explicit searches. A provider hint cannot establish
+   authoritative identity.
+5. **Review editions.** The [song chooser](../build/WEBGui/webgui/comp_songs.py)
+   keeps up to 50 editions across the US and optional manual NL search.
+   Artist Releases appear first, followed by Soundtracks, Various Artists
+   and Live / Compilations. Review version and duration labels. Page through
+   up to ten distinct picture URLs at a time. The number of usable pictures
+   can be smaller than the number of editions. Find album artwork searches
+   applicable sources for the selected album.
+6. **Recover or edit.** An exhausted MusicBrainz 503 can leave usable
+   candidates and a Retry control together. Retain available results and
+   distinguish retrying candidate sources from requesting MusicBrainz.
+   Editing an existing picture or embedding an approved choice does not
+   itself request a new identity search. Preferred Album on the selected
+   image preserves fitment, adjustments, upscale and the prepared thumbnail.
+   STOP cancels further work. An already dispatched request can finish
+   without gaining authority over a new selection.
 
 ## Local policy and batch pinning
 
-Keep the reviewed seed, validation of local settings and intentional edits.
-Windows uses its validated local policy or compiled default. WebGUI uses
-its own validated PostgreSQL revision or seeds its fresh installation from
-the packaged contract. Credentials stay outside the policy. A new revision
-must validate before activation. Pin one immutable policy revision across all
-Album requests of a LAUNCH COMP operation through its last track. Pin a
-direct action for its duration. A later operation can use a newly validated
-revision.
+[Windows](../build/Windows/src/comp_report_policy.rs) loads its validated
+local policy or compiled default. [WebGUI](../build/WEBGui/webgui/comp_report_policy.py)
+uses its own validated PostgreSQL revision and packaged seed. Validate
+thresholds, ordering and outcomes. Pin a revision through the final track
+of a batch and for the duration of a direct action. Apply a newer validated
+revision to a subsequent operation. Keep credentials outside the policy.
 
-Remove mirror startup and refresh, peer revision checks, opposing states,
-publication, SWAP COMP and transfer via SAVE COMP. Preserve verified local
-repair and saving. The [executable COMP contract](../schema/comp-report-policy.json)
-remains the v3 input. [Field and validator changes](SCHEMA-VALIDATION.md#comp)
-require a later protected review before activation. The Windows
-[reader](../build/Windows/src/comp_report_policy.rs) and WebGUI
-[reader](../build/WEBGui/webgui/comp_report_policy.py) must continue rejecting
-invalid thresholds, incomplete ordering, missing outcomes and disabled pinning.
+The [protected reference](../schema/comp-report-policy.json) retains v3
+coordination fields. The [ledger](SCHEMA-VALIDATION.md#comp) describes
+the packaged differences. Save COMP is local. No mirror, SWAP, transfer
+or peer publication supplies completion.
 
 ## Track and Album presentation
 
 Use `classification.track_rows` for functional evidence. Preserve verified
-evidence during loading. Windows `compilation_report_track_status` and
-`comp_report_policy::resolve_track_state` and WebGUI `Catalog.comp_track_status`
-and `displayedCompTrackStatus` must project the result through that client's
+evidence during loading. On Windows follow [`compilation_report_track_status`](../build/Windows/src/main.rs)
+and [`track_state_for_condition`](../build/Windows/src/comp_report_policy.rs).
+On WebGUI follow [`Catalog.comp_track_status`](../build/WEBGui/webgui/catalog.py)
+and [`displayedCompTrackStatus`](../build/WEBGui/webgui/static/app.js).
+Both must project the result through the client's
 [Media Classification settings](media-classification-settings.md). Keep
 pending, mismatch, error and completion distinct. Preserve separate Album
 name, frame, banner, dot and Track controls. Remove peer conditions from each.
@@ -77,23 +113,25 @@ An exact tagged Recording remains authoritative. Same-Artist title and related
 Work results remain visibly lower-ranked alternatives and do not silently
 replace the tagged Recording identity.
 
-## Existing artwork, completion and local verification
+## Artwork completion and identity
 
-Existing embedded artwork is displayed before remote candidates and remains a
-valid reuse choice while identity is pending. Reusing its pixels does not mark
-the track authoritative until required Artist and Recording identity is valid.
+Track two questions independently. Was the approved front picture verified
+on the intended track? Is there authoritative evidence for the Recording
+and credited Artists?
 
-Each requested track ends as exactly one batch classification:
+| Evidence | WebGUI result | Authority for another track |
+| --- | --- | --- |
+| Matching artwork digest, configured dimensions and independently verified identity | Artwork can be complete. A verified artwork-only edit can retain valid credits and update the digest. | Recheck source, current file, recording and full credits before reuse. |
+| Operator accepts a picture and verification succeeds without independent identity | The artwork task can be complete or green. The record can carry `operator-accepted-existing-artwork` with blank identity fields. | Acceptance alone cannot verify identity or qualify the picture as a verified individual source. |
+| Candidate, title variant, unresolved identity or a preview without an accepted write | Available for review. No automatic credit changes. | Suggestions alone confer no authority. |
+| Failed write, failed verification or stale decision | Do not claim a new successful embed. Keep the failure available for review. | No new verified evidence. |
 
-- `completed` — verified artwork and authoritative completion evidence;
-- `unresolved` — usable verified artwork may exist, but authoritative identity
-  is still incomplete; or
-- `failed` — the requested write or verification did not complete.
+A Navidrome relationship can support local matching without certifying an MBID.
+Check local corroboration independently. Do not infer it from a green row,
+a preferred size or the fact that two covers differ. Distinguish an unresolved
+identity from a failed picture write when reading batch totals.
 
-After every track, refresh from the client's durable evidence. Verify target,
-preferred size, image readback and exact audio and non-picture preservation
-before publishing local success. A successful image write with unresolved
-identity stays unresolved. Reject stale or duplicate decisions. Keep failed
-and unresolved results available for review. Verified completion requires
-authoritative Artist and Recording identity. No tag repair or cross-client
-event may establish completion.
+The [authoritative-ID requirement](SCHEMA-VALIDATION.md#comp) remains an open
+contract question. Preserve per-track staging, audio and non-picture checks,
+the configured preferred square size and actual picture readback. Refresh
+the local status from saved evidence. Do not infer completion from staging.

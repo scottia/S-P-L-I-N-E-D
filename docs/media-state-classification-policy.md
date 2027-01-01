@@ -1,13 +1,14 @@
 # Media State functional policy
 
-> **SPLINED v4 · Stage 1 · Pending owner review on `dev-v4`.** This is a development requirement. The shipped clients still implement v3.
+> **SPLINED 4.0.6** · [Source and release history](release-management-v4.md#recorded-406-lineage)
 > [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
 
 Apply `STATE-POLICY-001..004`, `ART-COLOR-001..006`, `ALB-COLOR-001..006`,
-`VISUAL-001..004` and both lifecycle families. The [functional contract](../schema/media-state-classification.json)
-is retained as executable v3 pending [strict reader alignment](SCHEMA-VALIDATION.md#media-state).
-The v4 rules below govern development. Activation requires separate protected
-review. The v3 field inventory cannot establish v4 runtime parity.
+`VISUAL-001..004` and both lifecycle families. Compare the
+[protected reference](../schema/media-state-classification.json)
+with the [Windows defaults](../build/Windows/defaults/media-state-classification.json)
+and [WebGUI defaults](../build/WEBGui/webgui/media_rules.py). The [ledger](SCHEMA-VALIDATION.md#media-state)
+identifies retained peer conditions and local monitor differences.
 
 ## Functional authority retained
 
@@ -17,11 +18,10 @@ and verified local completion evidence. Validators require complete,
 unique, known condition definitions and valid fallback palette references.
 They do not constrain the order or color of configurable presentations.
 
-The retained JSON is a v3 executable input. Its array order and named colors are not the Settings authority.
-The Config v5 contract in
-[`media-classification-settings.json`](../schema/media-classification-settings.json)
-owns the presentation baseline, ranking, enable/disable state, WebP options, mixed
-colors, blinking-dot presentation, banners, and Album Status Key.
+The [Config v5 presentation defaults](POLICY-INDEX.md#packaged-policy-and-validation)
+and saved settings govern ranks, enabled conditions, WebP options, mixed
+colors, blinking dots, banners and the Album Status Key. Never infer these
+values from the protected reference's array order.
 
 The [presentation guide](media-classification-settings.md) describes the
 independent settings. Preserve the distinct missing Album art indicator

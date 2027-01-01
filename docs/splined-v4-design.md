@@ -1,13 +1,11 @@
-# SPLINED v4.0.0 design for Windows and WebGUI
+# SPLINED v4 — original design and delivery stages
 
-**Stage 1 · Draft #511 against `dev-v4` · Owner review pending**
-
-The owner selected the v4 direction and the sequence below. This PR proposes
-its governing text. [Contract draft #512](https://github.com/scottia/S-P-L-I-N-E-D/pull/512)
-is reviewed separately. Neither draft activates the new rules on the base.
-[Three v3 inventories](SCHEMA-VALIDATION.md#required-protected-contract-changes)
-remain unchanged pending validator and rendering test alignment.
-Only Stage 1 is authorized. Keep v3 maintenance on `dev` and production on `main`.
+**Design history.** [#511](https://github.com/scottia/S-P-L-I-N-E-D/pull/511)
+and [#512](https://github.com/scottia/S-P-L-I-N-E-D/pull/512) merged. The
+following stages, proposals and acceptance criteria record the original plan.
+They confer no current implementation or release authority. See the
+[4.0.6 release procedure](release-management-v4.md) for current branches and
+the [source map](POLICY-INDEX.md) for delivered features.
 
 [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
 
@@ -41,21 +39,16 @@ to change modes.
 
 ## Delivery stages
 
-The accepted functional reference is [3.0.56](https://github.com/scottia/S-P-L-I-N-E-D/releases/tag/3.0.56).
-The owner created `dev-v4` from `main`. It is the sole v4 development base.
-Every stage below needs its own owner authorization before work starts.
-Paths identify current implementation seams, including code to retire.
-The [source and test map](POLICY-INDEX.md) identifies the consumers on each platform.
+The original plan compared against [3.0.56](https://github.com/scottia/S-P-L-I-N-E-D/releases/tag/3.0.56)
+on the former `dev-v4` line. [#531](https://github.com/scottia/S-P-L-I-N-E-D/pull/531)
+integrated the clients. Use `dev` for current development.
 
 ### Stage 1 — Documentation, policy and release management
 
-Retarget #511, preserve the initial design history and establish v4
-[branch governance](../AGENTS.md), the [policy register](POLICY-REGISTER.md)
-and [release procedure](release-management-v4.md). Inspect source and workflow
-dependencies without changing them. Validate references and canonical contracts
-against the unchanged validators. Record conflicts and exact revisions in the
-[ledger](SCHEMA-VALIDATION.md) and linked drafts. Acceptance requires owner
-review of policy differences and test gaps. Stop here before implementation.
+The plan established [branch governance](../AGENTS.md), the [policy register](POLICY-REGISTER.md)
+and [release procedure](release-management-v4.md). The [validation ledger](SCHEMA-VALIDATION.md#owner-review)
+records remaining contract differences. Stages 2–6 describe the original work
+packages. Consult the [source and test map](POLICY-INDEX.md) before using a path.
 
 ### Stage 2 — Storage Architecture v4
 
@@ -106,20 +99,16 @@ makes zero automatic MusicBrainz requests.
 
 ### Stage 7 — Workflow 21 creation
 
-Copy [Workflow 20](../.github/workflows/20-quick-portable-windows.yml) for
-`dev-v4`. Preserve the original. Adapt the resolver, evaluation stamp, build,
-candidate, validation and artifact paths in the [workflow map](release-management-v4.md#workflow-21).
-Obtain separate authorization for registration. Prove manual selection of an
-exact branch or PR revision, Windows portable and WebGUI targets, reproducible
-source identification and rejection of v3, wrong-base and stale candidates.
-Verify absence of production tag, publication or promotion permissions in use.
+[#522](https://github.com/scottia/S-P-L-I-N-E-D/pull/522) delivered
+[Workflow 21](release-management-v4.md#workflow-21). Its source is `v4` or
+an eligible PR against `v4`. That source can differ from `dev`.
 
 ### Stage 8 — Client builds and testing
 
-Use Workflow 21 for both targets at one exact `dev-v4` revision. Evaluate an
-implementation PR when applicable. Repeat acceptance on the committed,
-versioned candidate before promotion. Keep a per-client report with test inputs,
-expected and observed results, timings, request counts, artifacts and provenance.
+The original test matrix follows. For current development, the owner
+selects `dev` or an eligible PR head using [Workflow 20](release-management-v4.md#workflow-20).
+Record the exact source, candidate version, clients exercised, test inputs,
+expected and observed results, timings, request counts and artifacts.
 
 | Test set | Required evidence |
 | --- | --- |
@@ -137,11 +126,11 @@ parity from a schema check or Windows advisory.
 
 ## Import once, query locally
 
-The [Windows adapter](../build/Windows/src/source/navidrome.rs) and
-[WebGUI catalog](../build/WEBGui/webgui/catalog.py) already perform bounded,
-artist-specific lookups. A scheduled import needs complete enumeration, including
-performers who only appear on compilations. Repeating the existing per-artist
-search for every artist would carry the current request volume into v4.
+The import proposal below concerns durable library relationships.
+[4.0.6 catalog authority](catalog-authority.md) distinguishes imported
+records from [live WebGUI song lookups](comp-report-policy.md#webgui-discovery).
+An indexed library can support browsing while an explicit search contacts
+Navidrome or an enabled provider.
 
 ### Import sources and identity
 
@@ -190,6 +179,11 @@ configured COMP paths. Keep artist grouping distinct from COMP matching.
 
 ## COMP matching and artwork reuse
 
+The table records the proposal. For 4.0.6 see [discovery](comp-report-policy.md#webgui-discovery)
+and [artwork completion and identity](comp-report-policy.md#artwork-completion-and-identity).
+In particular, the WebGUI uses individual Recording lookups. The batching
+idea below was deferred.
+
 | Order | Evidence | Decision |
 | --- | --- | --- |
 | 1. Existing artist album family | Search indexed recordings and credited artists across the library, including appearances outside the current compilation. | Prefer a verified recording and artist association. Keep studio, live, remix and alternate release choices distinct. |
@@ -204,10 +198,9 @@ reuse the finished album cover. The first recording’s verification belongs to 
 first track. When several editions remain plausible, show the alternatives and
 retain the operator’s pinned choice through preparation and verification.
 
-Preserve the existing COMP ranking bands, policy revision and single-track write
-semantics. Existing artwork can be useful while identity is pending. Completion
-still requires the governing identity evidence and a verified write at the
-configured preferred size. A scan, thumbnail or cache hit cannot establish it.
+Preserve ranking bands, policy revision and single-track write semantics.
+A verified image write and independently verified identity are separate
+evidence. A scan, thumbnail or cache hit cannot certify either.
 
 ## API integration
 
@@ -310,8 +303,9 @@ presentation under `ART-COLOR-001..006`, `ALB-COLOR-001..006`, `VISUAL-001..004`
 and `STATE-POLICY-001..004`. [COMP](../schema/comp-report-policy.json),
 [lifecycle](../schema/lifecycle-policy.json) and [settings](../schema/settings-ui.json)
 remain subject to `AUDIO-INTEGRITY-001..006` and `GUARD-001..004` where applicable.
-Links show the contracts at the reader's revision. Compare the separate policy
-draft before assuming v4 semantics. Keep [provider ranges and source controls](source-policies-range-types.md)
+See [open contract decisions](SCHEMA-VALIDATION.md#owner-review) for the
+differences between protected references and delivered defaults. Keep
+[provider ranges and source controls](source-policies-range-types.md)
 and [Config v5](config-v5-reference.md) subject to their v4 scope. Use
 [Storage Architecture v2](storage-architecture-v2.md) only to trace the
 origin of preserved naming and resource purposes. No build, dispatch, version change or
