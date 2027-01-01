@@ -1,19 +1,17 @@
 # Windows and WebGUI lifecycle policy
 
-> **SPLINED v4 · Stage 1 · Pending owner review on `dev-v4`.** This is a development requirement. The shipped clients still implement v3.
+> **SPLINED 4.0.6** · [Source and release history](release-management-v4.md#recorded-406-lineage)
 > [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
 
-`LIFE-001..009` and `WEB-LIFE-001..009` keep their stable mappings in
-the [proposed lifecycle revision](https://github.com/scottia/S-P-L-I-N-E-D/pull/512).
-Apply `GUARD-004`. Run native validation independently before relying on
-either consumer. Preserve all verification and fail-closed outcomes.
-
-The checked-in [`schema/lifecycle-policy.json`](../schema/lifecycle-policy.json)
-defines the **common lifecycle acceptance contract** for equivalent operations
-in the supported Windows Rust/Slint application and Python/browser WebGUI.
-[POLICY-REGISTER.md](POLICY-REGISTER.md) is the owner-authoritative rulebook;
-this page explains policy scope and the source/test boundaries. It does not
-create a competing approval authority.
+[PR #512](https://github.com/scottia/S-P-L-I-N-E-D/pull/512) retained
+`LIFE-001..009` and their `WEB-LIFE-001..009` refinements in the
+[canonical lifecycle document](../schema/lifecycle-policy.json). Apply
+`GUARD-004`. The [validator](../.github/scripts/canonical_lifecycle_policy.py)
+checks that document in CI. The 4.0.6 clients check their installation
+ownership at startup. The native JSON loaders referenced in the historical
+record are absent from this revision. Treat the startup requirement as
+[open for owner review](SCHEMA-VALIDATION.md#lifecycle). Do not infer
+native enforcement or installed parity from a passing contract check.
 
 ## What is shared, and what is not
 
@@ -29,8 +27,8 @@ storage engine. Windows uses Rust/Slint and SQLite; WebGUI uses browser
 JavaScript, Python and PostgreSQL. The clients may implement equivalent
 rules with different native primitives.
 
-Each client uses only its own new catalog. Eliminate previous SPLINED data,
-peer access, coordination work, transfers, sharing controls, mirroring and
+Each client uses only its own new catalog. Leave previous SPLINED data untouched.
+Exclude peer access, coordination work, transfers, sharing controls, mirroring and
 opposing indicators. Preserve local completion evidence, current-operation
 ownership, pinned COMP decisions, readback verification and audio integrity.
 Follow [v4 catalog authority](catalog-authority.md).
@@ -53,16 +51,21 @@ new controls or copying UI code.
 | `LIFE-005` | Status is generation-owned; staging is not verified completion | `build/Windows/src/application.rs`, `scan_controller.rs`, Slint UI | `build/WEBGui/webgui/jobs.py`, `static/operations.js` |
 | `LIFE-006` | Selection preserves verified evidence. Local settings govern typed indicators, frames, independent dots and COMP report presentation. | `build/Windows/src/media_state_policy.rs`, `application.rs`, `ui/app.slint` | `build/WEBGui/webgui/media_state_policy.py`, `catalog.py`, `static/app.js` |
 | `LIFE-007` | Typed Artist/Album search, shared `ART-004` catalog identity/credit resolution, pinned COMP selection, configured embedded dimensions and artwork-only writes | `build/Windows/src/media_database.rs`, `application.rs`, `comp_report_policy.rs`, `scan_runtime.rs` | `build/WEBGui/webgui/backend/splined_media_tags.py`, `catalog.py`, `comp_report_policy.py`, `services.py`, `static/operations.js` |
-| `LIFE-008` | Revalidation and background work preserve each client’s own verified records and operational evidence | `build/Windows/src/media_database.rs`, `catalog_index_coordinator.rs` | `build/WEBGui/webgui/catalog_authority.py`, `services.py`, `index_coordinator.py` |
+| `LIFE-008` | Revalidation and background work preserve each client’s own verified records and operational evidence | `build/Windows/src/media_database.rs`, `catalog_index_coordinator.rs` | `build/WEBGui/webgui/database.py`, `navidrome_library.py`, `services.py`, `index_coordinator.py` |
 | `LIFE-009` | Focused regression acceptance of lifecycle transitions, independent classification settings, selected-Artist counts and filtering through native implementations | Applicable Windows Rust/Slint and installed-client tests | Applicable WebGUI Python/browser/PostgreSQL and installed-client tests |
 
 The paths above locate the native code to review for each outcome.
 Acceptance requires source tracing, targeted tests, and installed-client
 evidence for the affected behavior.
 
+The [COMP evidence table](comp-report-policy.md#artwork-completion-and-identity)
+distinguishes artwork readback from identity verification for `LIFE-005`
+and `LIFE-007`. Use the [indexer map](POLICY-INDEX.md#catalog-and-discovery-paths)
+for current paths.
+
 ## V3 evidence and review history
 
-The following records cover v3 implementations and their original scope.
+All remaining sections, including loader activation and planned work, describe v3 only.
 Synchronization tests, coordinated loading, peer authority and v3 branch
 instructions are historical only. Use the [v4 validation plan](splined-v4-design.md#stage-8--client-builds-and-testing)
 for new installed evidence.
@@ -106,9 +109,9 @@ A completed operation requires the applicable verified evidence. Hydration
 and stale decisions cannot manufacture completion. Configurable colors
 present the evidence without defining the operation's outcome.
 
-## Source activation versus behavioral parity
+## Historical v3 source activation versus behavioral parity
 
-The shared contract now has native, bounded, local fail-closed consumers:
+At that v3 revision the shared contract had native, bounded, local fail-closed consumers.
 
 - Windows compiles `schema/lifecycle-policy.json` into the executable and
   validates it at [startup](../build/Windows/src/main.rs) using the
@@ -129,7 +132,7 @@ the contract at startup. Selection, queues, status colors and ownership rules
 are enforced through the native code paths above. Neither runtime evaluates
 the JSON acceptance prose on each operation.
 
-## Current acceptance and historical checkpoints
+## V3 acceptance and historical checkpoints
 
 [#318](https://github.com/scottia/S-P-L-I-N-E-D/pull/318) introduced the
 contract and [#320](https://github.com/scottia/S-P-L-I-N-E-D/pull/320)

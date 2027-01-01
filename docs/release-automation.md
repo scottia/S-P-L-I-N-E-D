@@ -1,19 +1,24 @@
 # Official release automation
 
-## V4 requirements under review on `dev-v4`
-
 [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
 
-Use the [v4 production procedure](release-management-v4.md).
-Keep Workflow 20 on `dev`. Future Workflow 21 evaluates `dev-v4` without
-publication. Promote the approved version directly from `dev-v4` to
-`main`. Official workflows must stop on version conflicts and tag the
-verified production commit. Historical runner increments and detached
-preparation commits are excluded from v4.
+## SPLINED 4.0.6
+
+Under `GUARD-001..004` and `AUDIO-INTEGRITY-006`, follow the
+[production procedure](release-management-v4.md#production-procedure).
+Validate topic PRs against `dev`. Workflow 20 is exclusively owner-run.
+[Workflow 21](release-management-v4.md#workflow-21) targets the separate
+`v4` source line. Neither supplies production artifacts.
+
+Promote the reviewed `dev` tree to `main` by PR. After separate publication
+approval, official Workflows 01–03 resolve the forward version, prepare
+the selected build source, verify packages and tag the built SHA. Record
+the [source and version lineage](release-management-v4.md#recorded-406-lineage).
+Keep release notes tied to the [release configuration](../release/cliff.toml).
 
 ## V3 reference
 
-The instructions and evidence below apply to v3 only.
+> **Historical record.** All remaining sections on this page apply to v3 only.
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >

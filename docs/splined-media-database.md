@@ -1,19 +1,23 @@
 # Windows SQLite media database
 
-## V4 requirements under review on `dev-v4`
-
 [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
 
-Initialize only a [fresh private Windows catalog](catalog-authority.md).
-Remove shared SQLite, snapshots, legacy detection, reconciliation, outbox,
-mirror and PostgreSQL paths. Keep native generation, search, revalidation
-and evidence safeguards. Index physical media or use the selected
-[Navidrome import](splined-v4-design.md#import-sources-and-identity).
-Test isolation from every previous SPLINED database.
+## SPLINED 4.0.6
+
+For `ART-001..004`, `SAFE-001` and `LIFE-008`, Windows owns a
+[private SQLite installation](catalog-authority.md). The [media database](../build/Windows/src/media_database.rs)
+uses [catalog DDL](../build/Windows/defaults/catalog.sql) and [workspace DDL](../build/Windows/defaults/workspace.sql).
+Trace scans through the [library](../build/Windows/src/library.rs),
+[generation coordinator](../build/Windows/src/catalog_index_coordinator.rs)
+and [batch policy](../build/Windows/src/index_batch_policy.rs).
+Use the [Navidrome directory](../build/Windows/src/navidrome_library.rs)
+for connected evidence. Preserve owner, appearance and ordered credit
+edges. A previous SPLINED database, PostgreSQL mirror or peer snapshot
+cannot supply this installation's state.
 
 ## V3 reference
 
-The instructions and evidence below apply to v3 only.
+> **Historical record.** All remaining sections on this page apply to v3 only.
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >

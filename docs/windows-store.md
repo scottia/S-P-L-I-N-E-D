@@ -1,17 +1,17 @@
 # Microsoft Store Windows channel
 
-## V4 requirements under review on `dev-v4`
-
 [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
 
-Keep Store and portable channels distinct. Apply the
-[production version and provenance requirements](release-management-v4.md)
-to packaging and update metadata. Record the platform-formatted version
-and corresponding verified `main` commit for every distribution.
+## SPLINED 4.0.6
+
+Under `GUARD-003` and `AUDIO-INTEGRITY-006`, keep Store and portable
+channels distinct. Verify [package identity](release-management-v4.md#version-inventory),
+the approved production SHA and the tagged build revision. An offline
+review bundle does not authorize Store submission.
 
 ## V3 reference
 
-The instructions and evidence below apply to v3 only.
+> **Historical record.** All remaining sections on this page apply to v3 only.
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >

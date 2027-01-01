@@ -1,19 +1,18 @@
 # S:P:L:I:N:E:D — owner-approved policy register
 
-**SPLINED v4 · Owner direction for `dev-v4`.** This revision establishes
-the governing text for the approved design when adopted. Drafts #511 and
-#512 remain subject to review. Follow [AGENTS.md](../AGENTS.md), the
-[policy index](POLICY-INDEX.md) and the [validation ledger](SCHEMA-VALIDATION.md).
-The [design](splined-v4-design.md) identifies the eight stages. Stage 1
-changes documentation and compatible contracts only. Shipped v3 behavior,
-historical approvals and the `dev` line are independent.
+**Reference edition · [SPLINED 4.0.6](https://github.com/scottia/S-P-L-I-N-E-D/tree/4.0.6).**
+[AGENTS.md](../AGENTS.md) governs repository work. The [index](POLICY-INDEX.md)
+maps these requirements to source and tests. The [ledger](SCHEMA-VALIDATION.md)
+records the evidence and unresolved differences. [Design PR #511](https://github.com/scottia/S-P-L-I-N-E-D/pull/511)
+and [contract PR #512](https://github.com/scottia/S-P-L-I-N-E-D/pull/512)
+merged during the original design stages.
 
-**Authority order.** The owner approves behavior. Native readers, database
-contents, code, tests and shipped colors are evidence. Current COMP, Media State and Media Classification JSON retain v3 fields
-under mandatory validators and rendering tests.
-Their obsolete fields confer no v4 authority. Preserve those files unchanged
-until the dependencies in the ledger are met. Every unaffected safeguard
-remains in force. No implementation or gate exception follows from this text.
+**Authority order.** Owner decisions govern behavior. Code, tests, releases
+and saved settings establish what happened in a particular revision. Preserve
+all applicable safeguards. Retained v3 sharing fields have no v4 authority.
+The distinctions below record the accepted WebGUI workflow separately from
+shared identity requirements. Changes to protected contracts require
+[separate review](SCHEMA-VALIDATION.md#owner-review).
 
 ## Approved Artist identity presentation and saved Artist Art
 
@@ -55,11 +54,12 @@ enabled presentation conditions, Types, user colors, and ranks. Rank 1 is highes
 DOTs and banners use fixed order. Remove all opposing-app rows. Rendered
 colors do not establish functional state.
 
-The [presentation inventory and defaults](../schema/media-classification-settings.json)
-define the exact labels, enabled conditions, saved ranks, colors, positions
-and supported treatments for current consumers. Retain that inventory in
-Stage 1. The [operator guide](media-classification-settings.md)
-records the applicable local presentation. Missing Artist Art uses Cyan.
+The [repository inventory](../schema/media-classification-settings.json)
+retains historical rows for validation. Compare the
+[packaged defaults](POLICY-INDEX.md#packaged-policy-and-validation)
+and the [operator guide](media-classification-settings.md) for current
+identifiers, ranks, labels and positions.
+Missing Artist Art uses Cyan.
 Missing ONLY COMP Track Art uses Magenta in the key indicator and the COMP
 report editor. Enable, Disable Color, and Baseline Reset control presentation.
 
@@ -123,14 +123,15 @@ For descriptive delivery, compare the
 [Media State](media-state-classification-policy.md),
 [COMP](comp-report-policy.md), and [Lifecycle](lifecycle-policy.md) guides
 with their canonical files. The [validation ledger](SCHEMA-VALIDATION.md)
-records prior PostgreSQL policy-delivery evidence. V4 retains the separation
+records [differences in the packaged defaults](SCHEMA-VALIDATION.md#media-classification-settings)
+and prior PostgreSQL policy-delivery evidence. V4 retains the separation
 between presentation settings and functional evidence.
 
 ## V4 installation, source and data authority
 
 | Policy | V4 requirement |
 | --- | --- |
-| `ART-001..004`, `SAFE-001` | Index physical media afresh. In connected mode use indexed Navidrome credits and relationships first. Preserve identities across refreshes of this installation. Never infer identity from an artwork URL, shared title or display label. |
+| `ART-001..004`, `SAFE-001` | Index physical media afresh. In connected mode use indexed Navidrome credits and relationships first. WebGUI also queries live Navidrome for COMP song matches. Preserve identities across refreshes of this installation. Never infer identity from an artwork URL, shared title or display label. |
 | `LIFE-002..003`, `UI-001` | Render local indexed evidence first. Keep current full-quality art and verified fallback resources through provider outages. Bound background work, reuse stable Overview cards and invalidate affected references only. |
 | `LIFE-008`, `WEB-LIFE-008` | [Independent databases](catalog-authority.md) are mandatory. Windows owns its new SQLite installation. WebGUI owns its new PostgreSQL installation. No previous SPLINED database access, restore, import or migration. No cross-client coordination or simultaneous-writer mechanism. |
 | `STATE-POLICY-001..004`, `LIFE-007..009` | Use [v4 storage](storage-architecture-v4.md) with independent settings and credentials. Preserve [Config v5](config-v5-reference.md) controls except retired sharing and legacy paths. Local profile and appearance choices remain private. Never export credentials in portable settings. |
@@ -144,6 +145,18 @@ A preset reset only changes its applicable values. Neither settings recovery
 nor provider discovery grants permission to write artwork, change audio tags
 or restore any prior database. Preserve exact path and identity checks,
 manual categorization and ambiguous records within each installation.
+
+### WebGUI discovery and evidence
+
+Under `ART-004`, `SAFE-001` and `WEB-LIFE-007`, keep catalog membership,
+artwork suggestions and authoritative recording credits separate. For
+eligible automatic discovery use live Navidrome, iTunes, then Last.fm
+assistance as needed, with MusicBrainz recovery. Only enabled, applicable
+sources participate. An explicit MusicBrainz lookup can target a specific
+edition. Preserve the configured credentials, request limits, cancellation,
+source filtering and ranking. See [COMP discovery](comp-report-policy.md#webgui-discovery)
+for local review, Find Artwork and fallback. These WebGUI details do not
+prescribe Windows implementation or change the shared matching rules.
 
 ## Artwork-only audio integrity — permanent owner-approved contract
 
@@ -168,13 +181,17 @@ publication. This file-artwork rule is independent of the ID3/audio integrity ga
 | `AUDIO-INTEGRITY-003` | Write only to a staged copy and compare its full non-artwork metadata and audio stream against the original **before** replacement. Any mismatch, unreadable tag, or unsupported verification must fail closed without replacing the original. |
 | `AUDIO-INTEGRITY-004` | Enforce the same restriction in Windows Rust/Lofty and WebGUI Python/Mutagen across Album thumbnail queues, COMP/Fallback, and all supported audio containers; a selected COMP track's artwork may change, never its metadata. |
 | `AUDIO-INTEGRITY-005` | Explicitly prohibit **all** MusicBrainz Recording/Artist/Release and extended-tag writes in COMP. Alternate covers, fuzzy matches, Artist/Recording lookup and manual ID edits are search/session/database information only. Preserve the separate COMP policy's percentage bands, completion authority, pinned revisions, reporting and individual verification. |
-| `AUDIO-INTEGRITY-006` | Production writers remain fail-closed and focused negative mutation fixtures remain available for targeted maintenance, but the dedicated Windows and WebGUI real-writer CI routines are retired by narrow owner authorization. They are not PR or official-release gates. Official Workflows 01–03 trust the exact validated development-to-main promotion (`dev-v4` for v4, `dev` for v3) without rerunning source tests, then record selected asset compilation, package identity and smoke results in their Build Reports. Workflow 20 remains v3 evaluation only. Future Workflow 21 is v4 evaluation only. A failed or unprovable production artwork write must still preserve the original file. |
+| `AUDIO-INTEGRITY-006` | Production writers remain fail-closed and focused negative mutation fixtures remain available for targeted maintenance, but the dedicated Windows and WebGUI real-writer CI routines are retired by narrow owner authorization. They are not PR or official-release gates. Official Workflows 01–03 trust the exact validated development-to-main promotion (`dev` → `main`) without rerunning source tests, then record selected asset compilation, package identity and smoke results in their Build Reports. Workflow 20 evaluates `dev` and its PRs under owner control. Workflow 21 evaluates the separate `v4` line. Both produce evaluation evidence only. A failed or unprovable production artwork write must still preserve the original file. |
 
 **No tag editing.** A verified picture may exist with unresolved identity.
-It must remain unresolved until authoritative Artist and Recording evidence
-and the required individual readback support completion. A failed staged write
-cannot produce verified completion. Retain the protected matching thresholds,
-source evidence, revision pinning, per-track refresh and verified outcomes.
+WebGUI can mark operator-accepted artwork complete after the required
+individual checks. This closes the artwork task only. An acceptance record
+cannot certify a Recording, Artist or release, or qualify on its own as
+independently verified artwork for another track. Identity remains unresolved
+until authoritative evidence supports it. A failed staged write cannot
+produce verified completion. Keep thresholds, revision pinning, per-track
+refresh and all verification requirements. See the [COMP distinction](SCHEMA-VALIDATION.md#comp)
+before interpreting a green row or a `completed` count.
 
 ## Shared Windows/WebGUI lifecycle contract — owner-directed review (November 23, 2026)
 
@@ -192,7 +209,7 @@ native differences, acceptance and deployment limitations.
 | `LIFE-002` | **Usable catalog before secondary work.** Publish already indexed/published Artist and Album presentation promptly; defer unrelated thumbnail decoding, remote metadata/provider results and full candidate inspection. | The initial usable list and selected overview do not await unrelated secondary work. Equivalent direct and related-Artist navigation converge on the correct current identity. Startup and selection responsiveness are compared against accepted measured baselines, without inventing fixed latency requirements. |
 | `LIFE-003` | **Bounded background work.** Bound parallel discovery, thumbnail, polling, probe, search and indexing work; coalesce identical requests and supersede or cancel obsolete work using each client's mechanisms. | No overlapping duplicate requests or unbounded polling loops. Background activity becomes idle or backs off and cannot starve interactive work. Retries do not manufacture new processing or ownership events. |
 | `LIFE-004` | **Durable queue and decision integrity.** Represent eligible discovery, selection, staged, running, review, verification and terminal states according to each client's authoritative queue. Never treat a stale or invalid decision as valid. | Queued or staged work has a visible next state, explicit decision, or terminal outcome; it is not indefinitely stranded behind a hidden gate. Cancelling or changing context reconciles pending UI against authoritative durable work. A stale or duplicate action cannot skip extra Albums, bypass nonce/token validation where required, or publish an unverified result. |
-| `LIFE-005` | **Phase-accurate progress and completion.** Progress belongs to its active operation and reflects observed work; staging/ready, embedding, verification, successful completion, cancellation and failure remain distinct. | A late provider, index or job message cannot overwrite newer operation status. Only verified media/artwork outcomes appear completed or GREEN; staging alone never claims embedded completion. Where available, report current item, processed/total counts and final outcome without blocking the client. |
+| `LIFE-005` | **Phase-accurate progress and completion.** Progress belongs to its active operation and reflects observed work; staging/ready, embedding, verification, successful completion, cancellation and failure remain distinct. | A late provider, index or job message cannot overwrite newer operation status. Only verified media/artwork outcomes appear completed or GREEN. Artwork status does not certify identity and staging alone never claims embedded completion. Where available, report current item, processed/total counts and final outcome without blocking the client. |
 | `LIFE-006` | **Evidence-preserving visual classification.** Preserve independent Artist NAME, Album NAME, frame, Album CARD dot, and COMP-track functional evidence while switching views or incrementally hydrating details. | Selection, focus, and transient hydration preserve verified evidence. Configured colors and ranks affect presentation only. Both clients project enabled DOTs, FRAMEs, banners and COMP rows from verified evidence. The first Key column and Media Filter use the same typed indicators and selected-Artist counts. |
 | `LIFE-007` | **Deterministic search, COMP and thumbnail authority.** Keep Artist search typed to Artists, Album search typed to Albums, and selected COMP/Album decisions pinned through discovery, artwork preparation and verified write, respecting the canonical COMP policy and configured preferred embedded dimensions. | No stale lookup reopens a completed discovery phase or replaces an accepted selected result. Applicable COMP or Album writes derive their embedded square image at the current configured preferred side (1200 px is the default, not a fixed policy). No non-artwork media metadata mutation; preserve immutable source WebP and the artwork-only verification gate. |
 | `LIFE-008` | **Independent database ownership.** Keep local identities, validation, jobs, policy, audit and queues in the current client. Use physical file checks and authorized Navidrome evidence. | Start each client without the other. Reject previous SPLINED data sources. No peer import, polling, outbox, transfers or inferred completion. |
@@ -237,7 +254,7 @@ mechanism or blanket authorization to revise policy.
 | `GUARD-001` | Protect **both** `schema/media-state-classification.json` and `schema/comp-report-policy.json` in the automated canonical-policy PR gate. Existing ordinary-file modifications are eligible for the current canonical validators; additions, deletions, renames and file-type or mode changes fail closed. |
 | `GUARD-002` | A failed check directs Codex to `AGENTS.md`, this register and [POLICY-INDEX.md](POLICY-INDEX.md). It **does not automatically revert** files, permit an invalid contract, or allow a skipped/failing validator to stand in for a pass. |
 | `GUARD-003` | Canonical revision validation is automated and auditable through the required `Canonical policy JSON — review gate`, which executes the trusted-base diff verifier and current contract/schema validators. No exact-head owner comment, approval/revocation command, identity lookup, token, workflow input, privileged event or replacement manual approval mechanism is accepted or required. Repository rulesets and general merge authorization remain independent of technical validation. |
-| `GUARD-004` | Protect `schema/lifecycle-policy.json` through the same automated gate after its accepted seed. Add, delete, rename, file-type or mode changes fail closed, while native Rust and Python readers validate the exact checked-in identity, runtime scope, stable `LIFE-001..009` order and WebGUI refinement mapping without creating database synchronization. |
+| `GUARD-004` | Protect `schema/lifecycle-policy.json` through the same automated gate after its accepted seed. Add, delete, rename, file-type or mode changes fail closed. The contract requires native Rust and Python readers to validate the exact checked-in identity, runtime scope, stable `LIFE-001..009` order and WebGUI refinement mapping without creating database synchronization. [4.0.6 evidence](SCHEMA-VALIDATION.md#lifecycle) shows an open startup validation gap. |
 
 ### Permanent canonical policy revision validation
 
@@ -285,16 +302,14 @@ It is **not** a blanket exception for any PR or the protected JSON gate.
 
 ## Production and development authority
 
-`dev-v4` is the only v4 base. Use `dev` and Workflow 20 for v3. Develop
-Workflow 21 later for v4 evaluation. Follow [release management](release-management-v4.md).
-Commit one numeric production version, validate both targets, obtain owner
-promotion approval, promote directly from `dev-v4` to `main` and verify the
-result. Separate owner authorization precedes publication through 01–03.
-Bind tags and all packages to the exact verified commit on `main`. No
-release-only version commit, automatic increment, reused version or moved tag.
-Maintain all historical assets and tags.
+Use a topic branch and Draft PR against `dev`. Workflow 20 evaluation belongs
+exclusively to the owner. Workflow 21 selects the separate `v4` line.
+Validate the exact head and record applicable client evidence. Promote by an
+owner-approved `dev` → `main` PR, verify the resulting tree and obtain fresh
+authority for publication through the selected official workflow (01–03).
 
-The protected policy gate remains mandatory. The inherited workflow excludes
-`dev-v4` and must be extended separately before relying on automated review.
-Keep workflow, gate and validator changes separate from protected revisions.
-No contract draft authorizes a deployment. Never alter live data or `main`.
+Follow the [release procedure](release-management-v4.md#production-procedure)
+for automatic or requested forward version selection. Verify the promoted
+SHA, permitted version changes, built commit and numeric tag separately.
+Keep every historical tag and asset intact. Never substitute an RC package.
+Review protected JSON revisions separately from workflow and validator changes.

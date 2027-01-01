@@ -1,33 +1,29 @@
 # S:P:L:I:N:E:D — mandatory Codex operating contract
 
 **STOP: READ THIS FILE IN FULL BEFORE ANY REPOSITORY WORK.** These instructions
-apply to Codex on `dev-v4`, `dev`, `main`, any topic branch, and any promotion PR.
+apply to Codex on every branch and promotion PR.
 They are mandatory agent instructions; actual prevention of direct pushes or
 merges additionally requires GitHub-enforced rulesets. Never describe a
 written rule as technically enforced unless its GitHub protection is verified.
 
 ## Governing branch for SPLINED v4
 
-**Stage 1 scope.** The owner designated `dev-v4` as the exclusive v4 base,
-starting from the accepted 3.0.56 functionality. Review [the eight stages](docs/splined-v4-design.md)
-and [contract status](docs/SCHEMA-VALIDATION.md) before starting work. The
-owner's direction applies now. Text in an open draft is proposed repository
-wording until approved and merged. No stage authorizes its successor.
+Use the [published 4.0.6 source](https://github.com/scottia/S-P-L-I-N-E-D/tree/4.0.6)
+as the reference for this reconciliation. Check current branch heads before
+work. Preserve subsequent accepted changes and follow the owner's explicit
+scope. [Release management](docs/release-management-v4.md) records the exact revisions.
 
-| Line | Authority | Delivery |
+| Line | Responsibility | Delivery |
 | --- | --- | --- |
-| `dev-v4` | All v4 policy, documentation, application, validation and evaluation work | Draft PRs against `dev-v4`. Future Workflow 21 only. |
-| `dev` | Existing v3 development and maintenance | Keep Workflow 20 and v3 development instructions unchanged. |
-| `main` | Official production source and continuous release history | Workflows 01–03 only for approved publication. |
+| `dev` | Current Windows and WebGUI development, policies and documentation | Topic branch → Draft PR against `dev`. The owner runs Workflow 20 for evaluation. |
+| `main` | Production history | Owner-approved `dev` → `main` promotion PR, then separate publication approval for Workflows 01–03. |
+| `v4` | Separate Workflow 21 source | Use only when expressly requested for that line. It can differ from `dev`. |
 
-For v4 read a generic instruction to target `dev` as targeting `dev-v4`.
-Historical references and concrete v3 workflow behavior retain their literal
-meaning. Use the existing Draft PR for its scope, with a separate protected
-policy draft as required. Do not create a new branch hierarchy, recreate or
-reset `dev-v4`, or write directly to a long-lived branch. The intended v4
-promotion is a protected `dev-v4` → `main` PR, with no intermediate `dev` step.
-Follow [release management](docs/release-management-v4.md). No branch,
-workflow registration or validator coverage is inferred from policy wording.
+The [eight-stage design](docs/splined-v4-design.md) records the original
+`dev-v4` work. Do not recreate that branch or redirect current PRs there.
+Never dispatch, schedule or rerun Workflow 20 on the owner's behalf. Report
+the validated PR SHA and wait for owner evaluation where required. A build,
+test, previous approval or release does not authorize another action.
 
 ## 1. Owner authority and non-negotiable preflight
 
@@ -63,16 +59,17 @@ workflow registration or validator coverage is inferred from policy wording.
 
 ### Version references
 
-The [3.0.56 tag](https://github.com/scottia/S-P-L-I-N-E-D/releases/tag/3.0.56)
-resolves to `18e083f2576bfd3e31414d01c3405ca59b59ea35`. Compare v4 behavior
-against that reference except for explicit owner amendments. At Stage 1 the
-`dev-v4` base `bf4e5807dbdd44cda5f79a5b200d4c2684561bc1` retains 3.0.55
-version strings. Record the distinction. Never stamp them during a policy review.
+For 4.0.6 compare the release commit `6400a9c465198dfa8118b56a2052219ff641c31b`
+with its promoted source `3d0a6f5bf5c22c57b37588a3d3de27095e1c1f20`.
+Distinguish release metadata from product changes. Never stamp versions in a
+policy review. The original design compared against [3.0.56](https://github.com/scottia/S-P-L-I-N-E-D/releases/tag/3.0.56)
+at `18e083f2576bfd3e31414d01c3405ca59b59ea35`. The following older reference
+is for historical v3 comparisons only.
 
 ### Historical v3 Windows and WebGUI source reference
 
 The immutable [SPLINED 3.0.55 release](https://github.com/scottia/S-P-L-I-N-E-D/releases/tag/3.0.55)
-is the official owner-approved source reference for both clients. Use the
+was the owner-approved reference for both clients in that audit. Use the
 established numeric `X.Y.Z` release-tag convention.
 
 | Reference | Verified value |
@@ -84,20 +81,17 @@ established numeric `X.Y.Z` release-tag convention.
 | Git tree SHA-1 shared by all three commits | `7a417c8253faa92dde699c4c30047ef626201883` |
 
 These branch SHAs record the synchronized point at which the reference was
-established. Use the tagged commit as the fixed comparison point as the
-branches advance. Preserve owner-approved functionality, policies, workflows,
-and presentation from 3.0.55. Changes to that behavior require explicit owner
-authorization. Continue development through Draft PRs against `dev`.
+established. Use the tagged commit as the fixed comparison point for that historical audit. Preserve prior owner decisions within their scope.
 
-Future audits must record the examined revision and distinguish these findings:
+For every audit record the examined revision and distinguish these findings.
 
 - **Newly introduced regression.** Cite evidence of changed behavior since
-  3.0.55 and identify the introducing revision when the evidence supports it.
+  the applicable accepted reference and identify the introducing revision when the evidence supports it.
 - **Existing accepted functionality.** Carry forward the owner's accepted
   behavior and its acceptance record. Reopen it only with explicit owner
   direction or evidence of a distinct regression.
 - **Verified defect.** Record the reproduction and expected behavior. State
-  whether the defect also occurs on 3.0.55 or when it first appeared, if known.
+  whether the defect also occurs on the reference or when it first appeared, if known.
 - **Documented policy discrepancy.** Cite the applicable policy ID and the
   conflicting observed behavior. Preserve the approved policy and the owner's
   prior decisions as written.
@@ -105,7 +99,7 @@ Future audits must record the examined revision and distinguish these findings:
 ## 2. Draft PR must exist BEFORE implementation
 
 1. Create a short-lived topic branch from the explicitly approved base,
-   `dev-v4` for v4 or `dev` for v3. GitHub requires a different branch/commit to open a PR:
+   normally `dev`. GitHub requires a different branch/commit to open a PR:
    only a **minimal, nonbehavioral PR-intent/bootstrap commit** is permitted
    before opening the Draft PR. Remove the temporary intent file before
    requesting final review. Do not use bootstrap to change behavior.
@@ -114,13 +108,13 @@ Future audits must record the examined revision and distinguish these findings:
    head/base branches and exact SHA. If a relevant Draft PR already exists,
    update that PR instead of making a duplicate.
 3. All subsequent edits and test results belong to that PR's topic branch.
-   NEVER push directly to `dev-v4`, `dev`, `main` or `dev-macos`, force-update an
+   NEVER push directly to `v4`, `dev`, `main` or `dev-macos`, force-update an
    owner's branch, create undocumented commits, or bypass review.
 4. PR description must disclose owner-authorized scope, policy IDs, all
    changed files, database/schema/policy impact, actual test results and
    gaps, remaining risks, and the specific next owner decision. Record
    material approvals in the PR; keep changes restricted to the agreed scope.
-5. For v3 an owner-requested `dev` → `main` promotion may explicitly use
+5. An owner-requested `dev` → `main` promotion may explicitly use
    `dev` as the PR head (for example, Draft PR #221). This **does not**
    authorize a direct branch update, an automatic conflict resolution,
    an implicit policy revert, a PR merge or a release.
@@ -128,13 +122,13 @@ Future audits must record the examined revision and distinguish these findings:
 ## 3. Owner-approved Media Classification — both Windows and WebGUI
 
 [Media State](schema/media-state-classification.json), [COMP](schema/comp-report-policy.json)
-and [Lifecycle](schema/lifecycle-policy.json) define functional evidence.
-[Config v5 Media Classification](schema/media-classification-settings.json)
-defines the configurable presentation for both clients across all supported
-database topologies. The [Policy Register](docs/POLICY-REGISTER.md) records
-the December 2 decision that supersedes the earlier fixed palette and ranks.
-Use the [Media Classification guide](docs/media-classification-settings.md)
-for exact baseline labels, ranks, colors and visible positions.
+and [Lifecycle](schema/lifecycle-policy.json) define behavioral requirements.
+Compare the [presentation inventory](schema/media-classification-settings.json)
+with the [4.0.6 client defaults](docs/POLICY-INDEX.md#packaged-policy-and-validation).
+Older sharing fields carry no v4 authority. The [Policy Register](docs/POLICY-REGISTER.md)
+records the December 2 decision on configurable presentation. Use the
+[Media Classification guide](docs/media-classification-settings.md) for
+labels, ranks, colors and visible positions.
 
 - Evaluate indexed and verified evidence first. Preserve known evidence
   during loading and use theme text for unmatched Artist and Album names.
@@ -148,10 +142,11 @@ for exact baseline labels, ranks, colors and visible positions.
 - Use saved Enable and rank settings for rankable conditions. Dots and
   banners use fixed order. Preserve the relative order of the remaining rows.
   Retire every opposing-writer indicator, including disabled controls and counts.
-  The [rendering test](.github/scripts/test_media_state_rendering.py) still
-  binds the v3 presentation inventory. Retain `media-classification-settings.json`
-  unchanged in Stage 1. Follow the [validation dependencies](docs/SCHEMA-VALIDATION.md#media-classification-settings)
-  before activating that retirement. Keep tests separate from protected changes.
+  The [rendering test](.github/scripts/test_media_state_rendering.py)
+  checks the retained inventory separately from the packaged defaults.
+  Follow the [validation dependencies](docs/SCHEMA-VALIDATION.md#media-classification-settings)
+  before changing either. Keep validator changes separate from protected revisions.
+
 - Preserve configurable mixed/blinking treatments, the explicit WebP options and independent static-cover evidence.
   Disable Color changes the surface to its theme-aware neutral presentation.
   Baseline Reset restores its swatches. Neither action changes processing state.
@@ -203,7 +198,8 @@ field, non-front artwork and audio bytes. **Never convert an ID3 version**.
 
 The independent `schema/comp-report-policy.json` retains fuzzy Artist/Recording
 discovery, result percentage ranking, single-track COMP artwork selection,
-batch orchestration and identity requirements. The retained v3 coordination fields await separate validated retirement. It grants
+batch orchestration and identity requirements. The v3 coordination fields
+remain subject to [separate review](docs/SCHEMA-VALIDATION.md#comp). The contract grants
 **no permission to write MusicBrainz IDs to audio files**. Never turn a
 selected alternate cover or manually corrected identity into audio metadata.
 
@@ -261,9 +257,9 @@ folder-artwork tests that reject an attempted WebP replacement.
   quality evidence. Preserve optional standalone operation. Scoped Navidrome
   metadata and optional plugin configuration never grant media-write permission.
 - Review [policy dependencies](docs/SCHEMA-VALIDATION.md) before editing a
-  reader. No compatibility defaults to simulate retired requirements. Stage 1
-  authorizes documentation and compatible contracts only. Source, runtime,
-  database, storage, workflow and version changes require later authorization.
+  reader. No compatibility defaults to simulate retired requirements.
+  Changes to source, storage, contracts and automation require their own
+  authorized scope.
 
 ## 4. Protected contracts and source ownership
 
@@ -275,18 +271,17 @@ folder-artwork tests that reject an attempted WebP replacement.
   PR as a protected JSON change, forge a pass, or bypass required checks.
 - `schema/lifecycle-policy.json` is the shared behavioral lifecycle
   specification. It supplements the two existing canonical JSONs without
-  replacing their authority. Native Windows and WebGUI consumers validate the
-  checked-in file locally before catalog/database initialization. The automated
-  JSON review gate accepts ordinary-file revisions only when the canonical
-  validators pass and rejects add/delete/rename/type changes. Validation is not
-  permission to synchronize SQLite/PostgreSQL or claim unmeasured installed
-  parity.
-- `schema/media.sql` is the SQLite DDL. `schema/settings-ui.json` documents
-  Config v5 controls. Active roots are `build/Windows/` (Rust/Slint, SQLite)
-  and `build/WEBGui/` (Python/browser, PostgreSQL). Use only each client's
-  own store. [Policy index](docs/POLICY-INDEX.md) lists the current v3
-  implementation seams. Never touch real media, databases or credentials
-  during documentation or policy validation.
+  replacing their authority. `GUARD-004` requires native startup validation.
+  The [4.0.6 ledger](docs/SCHEMA-VALIDATION.md#lifecycle) records the missing
+  loaders. CI checks the JSON separately. Do not certify runtime activation,
+  infer parity or weaken this requirement to match the implementation.
+- `schema/media.sql` is the repository SQLite reference. Windows uses
+  `build/Windows/defaults/catalog.sql` and `workspace.sql`. WebGUI owns
+  PostgreSQL and its own `build/WEBGui/webgui/library.sql`. See the
+  [indexer map](docs/POLICY-INDEX.md#catalog-and-discovery-paths) and
+  [Config v5 controls](schema/settings-ui.json). Never touch real media,
+  databases or credentials during documentation or policy validation.
+
 - Keep `build/Windows/config.example.toml`, `build/WEBGui/docker/config.example.toml`
   and `release/cliff.toml` in their existing locations. Do not restore retired
   root CLI, Config, fixture or release paths.
@@ -320,10 +315,12 @@ folder-artwork tests that reject an attempted WebP replacement.
 
 **COMP is a separate read/matching/artwork-selection policy.** Preserve
 percentage bands, fuzzy recovery, authoritative identity checks, per-track
-verification and batch revision pinning. The legacy COMP and Media State
-files remain executable v3 inputs pending strict reader and gate alignment.
-Do not edit them in Stage 1. Remove the obsolete fields only in a separate
-protected revision after validation support. **Never write MusicBrainz tags.**
+verification and batch revision pinning. The retained schema inputs differ from the v4 runtime defaults.
+Document operator-accepted artwork separately from independently verified
+identity. See [COMP outcomes](docs/comp-report-policy.md#artwork-completion-and-identity)
+and the [open policy questions](docs/SCHEMA-VALIDATION.md#owner-review).
+Do not change eligibility or remove fields through documentation edits.
+**Never write MusicBrainz tags.**
 
 Dedicated Windows and WebGUI real-writer CI routines are retired by narrow
 owner authorization. Do not recreate them as required PR or official-release
@@ -335,15 +332,18 @@ Reports cover selected asset compilation, package identity and smoke results.
 A standalone schema check, advisory, or Build Report does not weaken the
 production rule that an unprovable audio write must leave the original intact.
 
-### Production source integrity from v4.0.0
+### Production source integrity
 
-Commit the approved version before promotion. Validate both clients at that
-revision. Require separate owner decisions for promotion and publication.
-Verify the resulting `main` commit, version and tree against the approved
-candidate. Tag that exact production commit with numeric `X.Y.Z` and bind
-every published artifact to it. Stop on missing, inconsistent, occupied or
-auto-incremented versions. No runner-only release preparation commit. Never
-move, replace or delete a historical tag or asset. Preserve v3 release behavior.
+Follow the [production procedure](docs/release-management-v4.md#production-procedure).
+Require an approved, validated promotion and a separate owner decision to
+publish. Record the exact approved `dev` tree, promoted `main` SHA, selected
+version, actual build commit and peeled numeric tag. The official planner
+accepts an optional forward-only version or resolves a blank selection.
+When it stamps a release child, verify its parent and every changed field
+against the approved version inventory. Otherwise verify the build uses the
+promoted SHA itself. Stop on unrelated changes, stale heads, occupied tags,
+unexpected versions or artifact mismatches. Never substitute evaluation
+packages, move tags or replace historical assets.
 
 ## 5. Required PR validation and merge stop conditions
 

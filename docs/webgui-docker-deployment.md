@@ -1,6 +1,28 @@
 # WebGUI Docker deployment
 
-## WebGUI validation from PR #520
+[AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Source index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
+
+## WebGUI 4.0.6
+
+Verify the [published revision and image](release-management-v4.md#recorded-406-lineage)
+before deployment. [Workflow 20](release-management-v4.md#workflow-20) is
+owner-controlled evaluation. The [Compose example](../build/WEBGui/compose.yaml)
+names a local candidate image. That name alone cannot identify an official
+release. The [Dockerfile](../build/WEBGui/Dockerfile) uses `build/WEBGui/`
+as its context. Copying WebGUI defaults into an image does not establish
+runtime loading of repository contracts.
+
+For a new installation, use [Setup](../build/WEBGui/webgui/setup.py) with
+a fresh [v4 root](storage-architecture-v4.md) and the intended media mapping.
+The supplied stack uses PostgreSQL 16, database `splined_v4`, a private
+database secret and separate media and persistent mounts. Preserve the
+existing configuration on upgrades. Never reinitialize a populated store.
+See [catalog authority](catalog-authority.md) for `WEB-LIFE-008`, `LIFE-008`
+and `SAFE-001`. A Windows SQLite snapshot has no role in WebGUI startup.
+
+## Historical WebGUI validation from PR #520
+
+The RC.23 instructions below record that evaluation environment only.
 
 [Workflow 21 RC.23](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/51756752413)
 uses [build/WEBGui](../build/WEBGui/) as its Docker context. The supplied

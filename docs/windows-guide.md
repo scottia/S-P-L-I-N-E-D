@@ -1,18 +1,20 @@
 # Windows application guide
 
-## V4 requirements under review on `dev-v4`
-
 [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
 
-Set up [local Windows storage](storage-architecture-v4.md) and an
-[independent SQLite catalog](catalog-authority.md). Remove shared-file
-mode, extra lock, PostgreSQL, synchronization, transfer and peer status
-controls. Preserve offline workflows, artwork review, [COMP](comp-report-policy.md),
-queue decisions, cancellation and verified individual writes.
+## SPLINED 4.0.6
+
+Use [v4 storage](storage-architecture-v4.md) and the
+[private Windows index](splined-media-database.md). Under `ART-004`,
+`LIFE-007..009` and `AUDIO-INTEGRITY-001..006`, review local artwork
+and the selected track before committing a [COMP write](comp-report-policy.md).
+Keep queue decisions tied to the current selection. WebGUI browser
+controls and provider ordering do not establish Windows UI parity.
+Windows requires no PostgreSQL connection or peer coordination.
 
 ## V3 reference
 
-The instructions and evidence below apply to v3 only.
+> **Historical record.** All remaining sections on this page apply to v3 only.
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >

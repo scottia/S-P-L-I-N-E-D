@@ -1,18 +1,19 @@
 # API/OAuth validation
 
-## V4 requirements under review on `dev-v4`
-
 [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
 
-Read configured secrets only within the appropriate
-[v4 credential boundaries](storage-architecture-v4.md). Preserve redaction,
-connection tests and provider-specific OAuth validation. Never discover or
-restore legacy installations. Validate optional [Navidrome access](splined-v4-design.md#api-integration)
-independently of catalog startup.
+## SPLINED 4.0.6
+
+Use the [credential contract](musicbrainz-oauth.md) and
+[local storage boundaries](storage-architecture-v4.md) for `LIFE-003`,
+`LIFE-007` and `WEB-LIFE-003`. Keep credentials and authorization headers
+out of diagnostics. Distinguish token renewal, metadata requests, retries
+and artwork downloads. A successful authentication check alone cannot
+establish provider availability. Test Navidrome access separately.
 
 ## V3 reference
 
-The instructions and evidence below apply to v3 only.
+> **Historical record.** All remaining sections on this page apply to v3 only.
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
