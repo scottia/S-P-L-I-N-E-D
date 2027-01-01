@@ -828,7 +828,7 @@ const displayProfiles = (() => {
         item.style.setProperty("--embed-frame", classificationColor("frame_error", "album_frame") || "transparent");
         item.style.setProperty("--embed-dot", classificationColor("dot_error", "album_dot") || "transparent");
       }
-      const signature = JSON.stringify([album.id, album.name, album.cover, selected, status, album.tracks]);
+      const signature = JSON.stringify([album.id, album.name, imageSource(albumCardSource(album)), selected, status, album.tracks]);
       if (item.disabled !== (locked || selected)) item.disabled = locked || selected;
       if (item.dataset.signature === signature) return;
       item.dataset.signature = signature;
@@ -849,7 +849,7 @@ const displayProfiles = (() => {
     }
   }
   function albumTiles(host, albums, title) {
-    const key = JSON.stringify(albums.map(a => [a.id, a.name, a.cover]));
+    const key = JSON.stringify(albums.map(a => [a.id, a.name, imageSource(albumCardSource(a))]));
     if (host.dataset.items === key) return;
     host.dataset.items = key;
     host.replaceChildren();

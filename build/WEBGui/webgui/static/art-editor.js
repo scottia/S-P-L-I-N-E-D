@@ -459,7 +459,8 @@ const artEditor = (() => {
       state.renderedPreview[kind] = null;
       if (kind === "comp" && !activeCompPrepared()) invalidateCompThumbnail();
       if (source && !activeCompPrepared() && (!state.upscalePreview || edited))
-        restoreArtistPreviewSource("#selectedFrame .selected-image", imageSource(source, kind === "comp"));
+        restoreArtistPreviewSource("#selectedFrame .selected-image",
+          imageSource(currentAlbumAnimation()?.image || source, kind === "comp"));
     }
   }
   function fitment(host, kind) {
@@ -522,7 +523,7 @@ const artEditor = (() => {
       const d = activeArtworkDecision();
       const selected = art ? state[selection[kind]] : d?.selected || (!comp && state.selectedCover);
       const saved = art ? state.artist[kind === "artist" ? "portrait_meta" : "banner_meta"] :
-        comp ? null : state.album?.cover_meta;
+        comp ? null : currentAlbumAnimation() || state.album?.cover_meta;
       const meta = comp && activeCompPrepared() || state.renderedPreview[kind] ||
         (!art && state.upscalePreview) || selected || (!d && saved);
       const img = art ? $(kind + "Pane").querySelector("img") : $("selectedFrame").querySelector("img");

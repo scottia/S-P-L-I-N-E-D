@@ -2318,7 +2318,7 @@ async function stageAlbum(run = null) {
     state.candidates = []; state.selectedCover = null; state.upscalePreview = null;
     state.renderedPreview = {}; state.compare.clear(); state.reviewCleared = true;
     const withoutOldCover = album => album?.id === albumId
-      ? {...album, cover: null, cover_meta: null, candidates: []} : album;
+      ? {...album, cover: null, animated_cover: null, cover_meta: null, candidates: []} : album;
     state.album = withoutOldCover(state.album);
     if (Array.isArray(state.artist?.albums)) state.artist.albums = state.artist.albums.map(withoutOldCover);
     if (Array.isArray(state.albumsIndex)) state.albumsIndex = state.albumsIndex.map(withoutOldCover);
@@ -5896,7 +5896,7 @@ applyPreviewEffects=function () {
     if (!payload && (target === "comp" || target === "album") && state.renderedPreview[target]
         && editableArtworkSource() && !artEditor.squareEdited(target)) {
       state.renderedPreview[target] = null;
-      showSquarePreview({image:editableArtworkSource()});
+      showSquarePreview({image:currentAlbumAnimation()?.image || editableArtworkSource()});
       return;
     }
     quickPreview();

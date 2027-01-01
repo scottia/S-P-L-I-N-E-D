@@ -807,6 +807,79 @@ class Postgres(unittest.TestCase):
             catalog.set_album_category("nd:house:1:Sampler", "")
             self.assertEqual(albums("albums"), both)
 
+    def test_animated_album_preview_survives_static_writes(self):
+        from webgui.services import core
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        folder = music / "Record"
+        (folder / "cover.png").unlink()
+        source = folder / "cover.webp"
+
+        def animation(color):
+            data = BytesIO()
+            Image.new("RGB", (600, 600), color).save(
+                data, "WEBP", save_all=True, append_images=[Image.new("RGB", (600, 600), "blue")],
+                duration=250, loop=0,
+            )
+            return data.getvalue()
+
+        original = animation("red")
+        source.write_bytes(original)
+        store = setup(root / "v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        rows = navidrome_api(self, store)
+        rows[0].update(albumArtistId="A", mbzAlbumId="dddddddd-dddd-4ddd-addd-dddddddddddd")
+        client = self.enterContext(TestClient(create_app(store, token=TOKEN, start_worker=False)))
+        enroll(client)
+        context = client.app.state.context
+        context.navidrome_imports.refresh(manual=True)
+        service = context.require()
+        service.runtime.cfg["mode"] = "write"
+        catalog = service.catalog
+        album_id = "nd:house:1:Record"
+
+        def check(still=None):
+            detail = catalog.album(album_id, part="preview")
+            card = next(a for a in catalog.artist("A", materialize=True)["albums"] if a["id"] == album_id)
+            for view in (card, detail):
+                self.assertTrue(view["animated_webp"])
+                self.assertEqual(view["static_cover_found"], still is not None)
+                self.assertEqual(view["animated_cover"], catalog.image(source))
+                self.assertEqual(view["cover"], catalog.image(still or source))
+            self.assertEqual(client.get(detail["animated_cover"]).content, original)
+            self.assertEqual(detail["static_cover"], catalog.image(still))
+            self.assertEqual(catalog.album(album_id, part="embedded")["cover"], detail["cover"])
+
+        check()
+        first = client.get(catalog.image(source), params={"still": 1})
+        self.assertEqual(first.headers["content-type"], "image/png")
+        self.assertFalse((folder / "cover.jpg").exists())
+        still = folder / "cover.jpg"
+        other = catalog.image(animation("green"))
+        for preserve in (True, False):
+            service.runtime.cfg["output"]["preserve_file"] = preserve
+            result = service.write_cover(dict(album_id=album_id, image=catalog.image(source),
+                                              upscale=True, adjustments={"Brightness": 4 if preserve else -3}))
+            self.assertEqual(result["written"], ["cover.jpg"])
+            self.assertGreater(result["width"], 600)
+            check(still)
+            saved = still.read_bytes()
+            with self.assertRaisesRegex(core.SplinedError, "immutable"):
+                service.write_cover(dict(album_id=album_id, image=other))
+            self.assertEqual(still.read_bytes(), saved)
+            self.assertEqual(source.read_bytes(), original)
+        still.unlink()
+        png = folder / "cover.png"
+        Image.new("RGB", (900, 900), "orange").save(png)
+        check(png)
+        source.rename(folder / "cover-(2).webp")
+        Image.new("RGB", (600, 600), "blue").save(source)
+        self.assertIsNone(catalog.album(album_id)["animated_cover"])
+        self.assertIsNone(next(a for a in catalog.artist("A", materialize=True)["albums"]
+                               if a["id"] == album_id)["animated_cover"])
+
     def test_artist_batch_only_searches_missing_covers_and_verifies_green_albums(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         music = root / "music"

@@ -401,6 +401,64 @@ def check_status_channels(browser):
     page.close()
 
 
+def check_animated_album_preview(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("() => typeof performJobsPoll === 'function' && !!state.server")
+    page.evaluate("""() => {
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write",animate_webp_preview:true};
+      state.editorMode="album";state.libraryMode="artists";
+      const webp={name:"cover.webp",image:"/api/image/fresh?animation",width:600,height:600,animated:true,frames:2};
+      const jpg={name:"cover.jpg",image:"/api/image/fresh?still-jpg",width:1200,height:1200};
+      state.album={id:"album",name:"Record",tracks:1,artist_id:"artist",library_group:"artist",
+        cover:webp.image,animated_cover:webp.image,cover_meta:webp,candidates:[webp]};
+      state.artist={id:"artist",name:"Artist",albums:[state.album]};
+      const check=(card,preview=card)=>{
+        renderHero();renderPanes();renderReview();displayProfiles.sync();
+        for (const [selector,expected] of [["#albumGrid .album-card-picture img",card],
+            ["#albumReviewRows img",card],["#selectedFrame img",preview],["#albumPane img",preview]]) {
+          const src=document.querySelector(selector)?.getAttribute("src");
+          if (src!==expected) throw Error(selector+" expected "+expected+", got "+src);
+        }
+      };
+      check(webp.image);
+      state.server.animate_webp_preview=false;
+      check(webp.image+"&still=1");
+      state.server.animate_webp_preview=true;
+      state.upscalePreview=jpg;
+      check(webp.image,jpg.image);
+      publishAlbumStatus({...state.album,cover:jpg.image,static_cover:jpg.image,
+        static_cover_found:true,cover_meta:jpg,candidates:[jpg,webp]});
+      showSavedCover();
+      if ($("selectedFrame").querySelector("img")?.getAttribute("src")!==webp.image)
+        throw Error("fitment refresh replaced the first saved preview");
+      delete $("selectedFrame").dataset.fit;
+      check(webp.image);
+      if (coverPayload().image!==jpg.image || $("selectedDimensions").textContent!=="600 × 600")
+        throw Error("preview must retain the saved write source and describe the animation");
+      state.server.animate_webp_preview=false;
+      check(jpg.image+"&still=1");
+      state.selectedCover=jpg;
+      state.server.animate_webp_preview=true;
+      check(webp.image,jpg.image);
+      state.selectedCover=null;
+      state.renderedPreview.album={image:"/api/image/fresh?edit"};
+      state.fx.album={Brightness:7};
+      check(webp.image,state.renderedPreview.album.image);
+      cancelArtworkPreviewRender();
+      if(albumCardSource({...state.album,library_group:"soundtracks"})!==jpg.image ||
+         albumCardSource({...state.album,fallback:true,comp_thumbnail:"comp"})!=="comp")
+        throw Error("animation escaped into a static card");
+    }""")
+    assert not errors, errors
+    page.close()
+
+
 def check_album_embedding(browser):
     page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
     page.set_default_timeout(4500)
@@ -1200,6 +1258,7 @@ def exercise(browser):
     check_artist_comp_after_save(browser)
     check_review_navigation(browser)
     check_album_assist(browser)
+    check_animated_album_preview(browser)
     check_album_embedding(browser)
     check_batch_embedding(browser)
     check_status_channels(browser)

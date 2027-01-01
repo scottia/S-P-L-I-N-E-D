@@ -1838,10 +1838,26 @@ function albumRow(album, child) {
 // COMP cards can have no static cover. Re-rendering progress must not
 // request that same missing image on every tick. Allow a later retry.
 const missingAlbumThumbnails = new Map();
+function albumCardSource(album) {
+  if (album?.fallback || ["fallback", "misc-curated"].includes(album?.library_group)) return album.comp_thumbnail;
+  if (album?.library_group === "artist" && state.server?.animate_webp_preview && album.animated_cover)
+    return album.animated_cover;
+  return album?.cover;
+}
+
+// Animation is a display preference. An explicit candidate, edit or upscale
+// owns the preview, and editableArtworkSource() retains the saved still.
+function currentAlbumAnimation() {
+  const album = state.album;
+  if (state.editorMode !== "album" || !state.server?.animate_webp_preview || !album?.animated_cover ||
+      state.selectedCover || state.reviewCleared || state.renderedPreview.album?.image ||
+      activeArtworkDecision() || artEditor.squareEdited("album")) return null;
+  return album.candidates?.find(item => item.image === album.animated_cover && item.animated);
+}
+
 function albumArtworkNode(album, className, alt, placeholderClass = className, eager = false, previous = null) {
   const placeholder = () => node("span", `${placeholderClass} album-artwork-placeholder`.trim(), "🎵");
-  const fallback = album?.fallback || ["fallback", "misc-curated"].includes(album?.library_group);
-  const source = fallback ? album.comp_thumbnail : album?.cover;
+  const source = albumCardSource(album);
   if (!source) return placeholder();
   if (previous?.getAttribute("src") === imageSource(source) && (!previous.complete || previous.naturalWidth > 0)) {
     previous.alt = alt;
@@ -1851,6 +1867,11 @@ function albumArtworkNode(album, className, alt, placeholderClass = className, e
   if (thumbnail && missingAlbumThumbnails.get(source) > Date.now()) return placeholder();
   const artwork = image(source, className, alt, eager);
   artwork.addEventListener("error", () => {
+    if (source === album.animated_cover && album.cover && album.cover !== source) {
+      artwork.src = imageSource(album.cover);
+      artwork.addEventListener("error", () => artwork.replaceWith(placeholder()), {once: true});
+      return;
+    }
     if (thumbnail && artwork.isConnected) {
       missingAlbumThumbnails.set(source, Date.now() + 30000);
       if (missingAlbumThumbnails.size > 256) {
@@ -2658,7 +2679,7 @@ function renderHeroContents() {
   $("artistArtEntry").classList.toggle("active", !!artist && state.editorMode === "artist");
   const compIds = new Set(state.compAlbums.map(group => group.id));
   const albums = albumOverview && state.album
-    ? [{...state.album, cover: state.album.static_cover || null}]
+    ? [{...state.album, cover: state.album.static_cover || null, animated_cover: null}]
     : artistOverviewAlbums(artist);
   renderAlbumCountSummary(albums, artist);
   renderAlbumStatusKey(albums, artist);
@@ -5551,7 +5572,7 @@ function renderPanes() {
       : (state.compPreviewMode ? state.compTrack?.image : "");
     const source = isComp ? activeCompPrepared()?.image || state.renderedPreview.comp?.image || state.upscalePreview?.image
       || musicBrainzArtworkSource(musicBrainzPreviewOption(decision)) || musicBrainzExistingPreview(decision)?.image || decision?.selected?.image || compTrackImage
-      : state.renderedPreview.album?.image || state.upscalePreview?.image || editableArtworkSource();
+      : state.renderedPreview.album?.image || state.upscalePreview?.image || currentAlbumAnimation()?.image || editableArtworkSource();
     paneImage($("albumPane"), isComp ? imageSource(source, true) : source, isComp || state.editorMode === "fallback" ? "Choose a COMP track to preview its embedded image" : "Choose a cover candidate");
   }
   else {
@@ -5646,8 +5667,11 @@ function selectedImage() {
     type = compCandidate ? "COMP Track Candidate" : "Queued Cover Candidate"; source = state.upscalePreview ? "Upscale preview" : candidate.source || "Queued review"; quality = state.upscalePreview ? "Upscale Preview" : "Preview";
     if (url) showSquare(imageSource(url, compCandidate), candidateCaption(candidate).description);
   } else if (state.editorMode === "album" && !state.reviewCleared) {
-    candidate = state.selectedCover; url = state.renderedPreview.album?.image || state.upscalePreview?.image || candidate?.image || state.album?.cover;
-    type = candidate ? "Front Cover" : "Current Cover"; source = state.upscalePreview ? "Upscale preview" : candidate?.source || (url ? "Local" : "—");
+    const animation = currentAlbumAnimation();
+    candidate = state.selectedCover;
+    url = state.renderedPreview.album?.image || state.upscalePreview?.image || candidate?.image || animation?.image || state.album?.cover;
+    type = candidate ? "Front Cover" : animation ? "Animated WebP preview" : "Current Cover";
+    source = state.upscalePreview ? "Upscale preview" : candidate?.source || (url ? "Local" : "—");
     quality = state.upscalePreview ? "Upscale Preview" : candidate ? "Preview" : "Current";
     if (url) showSquare(url, state.album?.name + " cover");
   } else if (state.editorMode === "fallback") {
@@ -5695,7 +5719,7 @@ function selectedImage() {
   }
   if (!frame.childElementCount && state.editorMode !== "fallback" && !(state.compReportVisible && state.compTrack))
     frame.append(image("/assets/set-your-imagination-tv.jpg", "", "Set your imagination now"));
-  const existing = state.editorMode === "album" ? state.album?.cover_meta
+  const existing = state.editorMode === "album" ? currentAlbumAnimation() || state.album?.cover_meta
     : state.editorMode === "fallback" ? (state.fallbackPreviewMode ? state.fallbackTrack : null)
     : state.editorMode === "artist" && state.compReportVisible && state.compPreviewMode && state.compTrack ? state.compTrack
     : state.radioBanner && !state.radioArtist ? state.artist?.banner_meta : state.artist?.portrait_meta;

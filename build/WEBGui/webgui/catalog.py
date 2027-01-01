@@ -482,7 +482,7 @@ def _same_comp_front(left, right):
 def animated_canonical_cover(folder: Path) -> bool:
     try:
         path = folder / "cover.webp"
-        if path.is_symlink():
+        if not S_ISREG(path.lstat().st_mode):
             return False
         with path.open("rb") as stream:
             header = stream.read(21)
@@ -1391,9 +1391,8 @@ class Catalog:
                 for candidate in files
                 if candidate.stem.casefold() == prefix
             ]
-            # cover.webp is durable primary/source artwork. When a generated
-            # still exists beside it, the still is the card presentation and
-            # the WebP remains available to the animation preview workflow.
+            # Keep the saved still authoritative for edits and embedding.
+            # Artist cards can play the separate animated source.
             static = [
                 candidate
                 for candidate in exact
@@ -4548,6 +4547,9 @@ class Catalog:
                     cover_evidence.append((album_id, {
                         "basis": self._cover_classification_basis(row), "present": static_cover,
                     }, album_id))
+            # Navidrome imports can lack the WebP flag even after a still is
+            # saved. Check just the canonical sibling on this Artist overview.
+            animated = (cover is not None or bool(row["webp_found"])) and animated_canonical_cover(folder)
             albums.append({
                 "id": row["album_key"], "name": title,
                 "tracks": row["track_count"], "status": row["status"],
@@ -4574,8 +4576,9 @@ class Catalog:
                     or "music from the motion picture" in row["album_name"].casefold()
                     or row["album_name"].casefold().endswith(" ost")
                 ),
-                "webp_found": not fallback and bool(row["webp_found"]),
-                "animated_webp": bool(row["webp_found"]) and animated_canonical_cover(folder),
+                "webp_found": not fallback and (bool(row["webp_found"]) or animated),
+                "animated_webp": animated,
+                "animated_cover": self.image(folder / "cover.webp") if animated and not fallback else None,
                 "cover_found": cover is not None,
                 # A readable cover.webp remains previewable but cannot satisfy
                 # ordinary static cover.* completeness.
@@ -4750,6 +4753,10 @@ class Catalog:
                                        "image": self.image(file), **image_metadata(file)})
                 except (OSError, ValueError):
                     pass
+        # Use the same signed handle and decoded frame evidence as the
+        # local candidate. A numbered backup is never the default preview.
+        animation = next((item["image"] for item in candidates
+                          if item["name"].casefold() == "cover.webp" and item["animated"]), None)
         hydrated_status = [] if fallback else self.album_artist_art_status([album_id])
         artist_art = hydrated_status[0] if hydrated_status else {
             "applicable_artist_art": False,
@@ -4782,8 +4789,9 @@ class Catalog:
             "cover_found": cover is not None,
             "cover_file_present": cover is not None or self.has_cover_file(entries),
             "static_cover_found": cover is not None and cover.suffix.casefold() != ".webp",
-            "webp_found": not fallback and bool(row["webp_found"]),
-            "animated_webp": bool(row["webp_found"]) and animated_canonical_cover(folder),
+            "webp_found": not fallback and bool(row["webp_found"] or animation),
+            "animated_webp": bool(animation) or (fallback and bool(row["webp_found"]) and animated_canonical_cover(folder)),
+            "animated_cover": animation,
             **artist_art,
             "cover": self.image(cover),
             "comp_thumbnail": self.album_thumbnail_url(album_id) if fallback else None,
