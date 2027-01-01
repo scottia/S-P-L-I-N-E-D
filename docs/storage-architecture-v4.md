@@ -1,13 +1,14 @@
 # Storage Architecture v4 and Setup
 
-> **SPLINED v4 · Stage 1 · Pending owner review on `dev-v4`.** This is a development requirement. The shipped clients still implement v3.
+
 > [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
 
 `ART-003..004`, `SAFE-001`, `LIFE-002..003/007..009`, `WEB-LIFE-008`,
 `STATE-POLICY-001..004` and `AUDIO-INTEGRITY-001..006` govern this plan.
-Stage 2 supplies paths and Setup. Stage 3 initializes independent stores.
-Stage 4 removes obsolete callers. Stage 5 finishes both clients. This page
-does not create directories or alter the running registry.
+For 4.0.6 use [first run](installation-first-run.md) and
+[catalog authority](catalog-authority.md) for independent stores. The
+[original stages](splined-v4-design.md#delivery-stages) record the design
+sequence. This page distinguishes installed paths from retirement history.
 
 ## Installation boundary
 
@@ -37,10 +38,21 @@ and verified afresh in place.
 
 ## Registry disposition
 
-The [existing canonical registry](../build/WEBGui/webgui/storage-paths.json)
-is the naming reference. The paths below are relative to the new root.
-Retirement rows document removals and must never be provisioned. No blanket
-reuse of the v2 directory count, mounts or legacy thumbnail registry.
+The [4.0.6 registry](../build/WEBGui/webgui/storage-paths.json) contains
+42 purposes. [Windows storage](../build/Windows/src/storage.rs) delegates
+to [review_storage](../build/Windows/src/review_storage.rs), which embeds
+the map. [WebGUI storage](../build/WEBGui/webgui/storage.py) reads its
+packaged copy. Each installation resolves only applicable paths. A common
+naming convention does not connect the stores.
+
+### Original path and retirement inventory
+
+The table compares the v3 names with the intended v4 disposition. Use the
+registry above for shipped paths. Six keys in this table have no entry in
+the 4.0.6 registry. In addition to `snapshots`, `schema_upgrades` and both
+outboxes, the old `queue_postgres` and `queue_sqlite` paths are absent.
+Check [current job and queue ownership](POLICY-INDEX.md#catalog-and-discovery-paths)
+before interpreting the original plan. Never provision the omitted paths.
 
 | Source key | Existing relative path | V4 disposition |
 | --- | --- | --- |
@@ -95,7 +107,12 @@ reuse of the v2 directory count, mounts or legacy thumbnail registry.
 
 ## Implementation and acceptance
 
-1. **Windows.** [Storage](../build/Windows/src/storage.rs) embeds the registry.
+**Historical stage checklist.** These work items record the original
+transition and its acceptance criteria. The archived Compose links preserve
+earlier examples. Use [current deployment](webgui-docker-deployment.md)
+for the 4.0.6 layout.
+
+1. **Windows.** [Storage](../build/Windows/src/storage.rs) uses the embedded registry.
    Retain `Storage::new`, purpose lookup, client-specific config resolution,
    normalized artist keys and provider-art filenames. Adapt [configuration](../build/Windows/src/config.rs),
    [Setup and Settings](../build/Windows/src/settings.rs) and the [example](../build/Windows/config.example.toml).

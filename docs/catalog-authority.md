@@ -1,20 +1,20 @@
 # Independent catalog authority
 
-> **SPLINED v4 · Stage 1 · Pending owner review on `dev-v4`.** This is a development requirement. The shipped clients still implement v3.
+> **SPLINED 4.0.6** · [Source and release history](release-management-v4.md#recorded-406-lineage)
 > [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
 
 `ART-001..004`, `SAFE-001`, `UI-001`, `LIFE-001..009`, `WEB-LIFE-001..009`,
 `STATE-POLICY-001..004` and `VISUAL-001..004` apply. Use
 [Storage Architecture v4](storage-architecture-v4.md) and the
 [Stage 6 import contract](splined-v4-design.md#import-once-query-locally).
-The underlying v3 implementation is an engineering reference only.
+See [both indexers and tests](POLICY-INDEX.md#catalog-and-discovery-paths) for the 4.0.6 implementation.
 
 ## Field ownership
 
 | Client | Exclusive installation data | Source boundaries to review |
 | --- | --- | --- |
-| Windows | Fresh local SQLite catalog, index generation, decisions, validation, audit, configuration and jobs | [SQLite DDL](../schema/media.sql), [media database](../build/Windows/src/media_database.rs), [indexer](../build/Windows/src/catalog_index_coordinator.rs), [queue](../build/Windows/src/embed_queue.rs) |
-| WebGUI | Fresh independent PostgreSQL catalog, sessions, validation, audit, jobs and settings | [Initialization](../build/WEBGui/webgui/database.py), [catalog](../build/WEBGui/webgui/catalog.py), [indexer](../build/WEBGui/webgui/index_coordinator.py), [jobs](../build/WEBGui/webgui/jobs.py) |
+| Windows | Fresh local SQLite catalog, index generation, decisions, validation, audit, configuration and jobs | [catalog DDL](../build/Windows/defaults/catalog.sql), [workspace DDL](../build/Windows/defaults/workspace.sql), [media database](../build/Windows/src/media_database.rs), [indexer](../build/Windows/src/catalog_index_coordinator.rs), [queue](../build/Windows/src/embed_queue.rs) |
+| WebGUI | Fresh independent PostgreSQL catalog, sessions, validation, audit, jobs and settings | [Initialization](../build/WEBGui/webgui/database.py), [library DDL](../build/WEBGui/webgui/library.sql), [catalog](../build/WEBGui/webgui/catalog.py), [indexer](../build/WEBGui/webgui/index_coordinator.py), [jobs](../build/WEBGui/webgui/jobs.py) |
 
 No previous SPLINED database record can be accessed, reused, imported,
 migrated or restored. Do not discover a legacy record to decide if it
@@ -33,6 +33,22 @@ the physical file before an action. Only the current installation's verified
 operation or fresh local verification supplies its status. Keep history
 of client decisions separate from observations of a file changed elsewhere.
 
+### Imported inventory and live song matching
+
+Windows builds or restores a scoped [directory](../build/Windows/src/navidrome_library.rs)
+through its local library and media database. For WebGUI,
+[Imports](../build/WEBGui/webgui/navidrome_library.py) manages the installed
+directory and refreshes it through the [API](../build/WEBGui/webgui/navidrome_api.py).
+An indexed row supplies context for display and later validation. It does
+not establish that a live request ran.
+
+For a connected [COMP report](comp-report-policy.md#webgui-discovery),
+`comp_directory` checks live song IDs, paths and album ownership against
+the imported scope. [Local Matches](../build/WEBGui/webgui/comp_matches.py)
+checks source artwork and saved evidence separately. Distinguish an import,
+a count-only scan, a live source error, a review choice and a verified write
+when investigating a missing match.
+
 ## Identity, category and path mapping
 
 Preserve one physical owner, distinct appearances and ordered track credits,
@@ -42,6 +58,9 @@ A display grouping, title or absent MBID alone cannot merge albums. Use physical
 evidence and the [COMP rules](comp-report-policy.md) for each destination.
 
 ## Stage 4 removal inventory
+
+This table records the original removal review. Links to older commits
+identify retired code. Use the field ownership table for active paths.
 
 Remove each dependency through its readers, writers, persistence, settings,
 workers, routes, UI, documentation and tests. Keep unrelated functions in mixed modules.

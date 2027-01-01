@@ -1,17 +1,17 @@
 # Media Classification settings
 
-> **SPLINED v4 · Stage 1 · Pending owner review on `dev-v4`.** This is a development requirement. The shipped clients still implement v3.
+> **SPLINED 4.0.6** · [Source and release history](release-management-v4.md#recorded-406-lineage)
 > [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
 
 For `ART-COLOR-001..006`, `ALB-COLOR-001..006`, `VISUAL-001..004` and
 `STATE-POLICY-001..004`, see [functional evidence](media-state-classification-policy.md)
-and [activation prerequisites](SCHEMA-VALIDATION.md#media-classification-settings).
-The checked-in v3 inventory remains intact while a required test depends
-on it. The v4 target below applies after separate test and client alignment.
-
-Windows and WebGUI use the [Media Classification Settings contract](../schema/media-classification-settings.json)
-for the section order, stable identifiers, default colors and ranks. Media
-State, COMP and Lifecycle supply the verified evidence used by each surface.
+and [packaged defaults and retained inventory](SCHEMA-VALIDATION.md#media-classification-settings).
+The [retained inventory](../schema/media-classification-settings.json)
+still includes sharing-only rows. For v4, [Windows](../build/Windows/defaults/media-classification-settings.json)
+and [WebGUI](../build/WEBGui/webgui/classification.py) supply matching defaults
+without those rows. Use the installation's saved settings for local ranks,
+colors and enablement. Media State, COMP and Lifecycle supply the functional
+evidence. A palette change cannot establish completion.
 
 ## Settings order
 

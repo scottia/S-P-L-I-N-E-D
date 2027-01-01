@@ -1,23 +1,23 @@
 # Config v5 and WebGUI Settings Reference
 
-## V4 requirements under review on `dev-v4`
-
 [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
 
-Retain Config v5 and validate each installation independently. Remove
-`scan.sqlite_shared`, `scan.postgres_coordination`, `scan.windows_client_lock`,
-peer credentials, snapshot, reconciliation and transfer actions. Keep
-`database.url` WebGUI-only. Remove `media_classification.sharing_enabled`
-and [peer presentation](media-classification-settings.md). Preserve source
-and range overrides. Portable preferences carry no path, credential or
-database. Use [v4 storage](storage-architecture-v4.md). On a paired library,
-an explicit active [plugin setting](splined-v4-design.md#proposed-handoff-for-review)
-wins over local preferences, then defaults. An omitted key inherits. Keep
-explicit false and pin the validated job revision.
+## SPLINED 4.0.6
+
+Each installation owns its settings. `STATE-POLICY-001..004` and
+`LIFE-007..009` separate functional evidence from [presentation](media-classification-settings.md).
+Compare [settings UI](../schema/settings-ui.json), [Windows defaults](../build/Windows/config.example.toml)
+and [WebGUI defaults](../build/WEBGui/webgui/config.example.toml). Keep
+credentials, machine paths and database records out of portable preferences.
+Use the [v4 storage layout](storage-architecture-v4.md) and preserve provider
+enablement, source ranges, pinned selections and preferred thumbnail size.
+The [plugin handoff](splined-v4-design.md#proposed-handoff-for-review)
+is design material. V3 database sharing, mirroring and transfer controls
+have no role in v4.
 
 ## V3 reference
 
-The instructions and evidence below apply to v3 only.
+> **Historical record.** All remaining sections on this page apply to v3 only.
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >

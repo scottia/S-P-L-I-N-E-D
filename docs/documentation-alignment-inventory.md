@@ -1,17 +1,26 @@
 # Governance and documentation reconciliation inventory
 
-## V4 requirements under review on `dev-v4`
-
 [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
 
-Use the [policy source map](POLICY-INDEX.md), [contract ledger](SCHEMA-VALIDATION.md),
-[storage disposition](storage-architecture-v4.md) and [release map](release-management-v4.md)
-for the v4 review. Revalidate both clients on the same intended revision.
-Retain older measurements as historical evidence only.
+## SPLINED 4.0.6
+
+The reference is [published 4.0.6](release-management-v4.md#recorded-406-lineage).
+The following inventory separates approved operation, shipped behavior
+and questions reserved for the owner.
+
+| Area | Current reference | Boundary |
+| --- | --- | --- |
+| Repository authority | [Operating contract](../AGENTS.md) | Draft PR against `dev`, owner-controlled Workflow 20, separate promotion and publication decisions. |
+| Stable requirements | [Register](POLICY-REGISTER.md) and [source index](POLICY-INDEX.md) | Retain all 54 IDs including `ART-004`, `SAFE-001`, `LIFE-008` and `GUARD-001..004`. |
+| Catalogs and indexers | [Client paths](POLICY-INDEX.md#catalog-and-discovery-paths) | Map independent stores, local indexing, connected import and live song discovery. |
+| Operator behavior | [WebGUI workflow](browser-workspace-guide.md) and [COMP](comp-report-policy.md) | Separate artwork approval from authoritative identity and source eligibility under `WEB-LIFE-007` and `AUDIO-INTEGRITY-005`. |
+| Validation and publication | [Ledger](SCHEMA-VALIDATION.md) and [release procedure](release-management-v4.md#production-procedure) | Keep native evidence, evaluation, promotion and the tagged build distinct. |
+| Historical material | [Documentation index](README.md) | V3 reference sections preserve past decisions. Do not use them for v4 setup, synchronization or promotion. |
+| Separate decisions | [Owner review](SCHEMA-VALIDATION.md#owner-review) | COMP, Media State and Lifecycle have unresolved contract differences. Presentation inventory is a separate validation dependency. |
 
 ## V3 reference
 
-The instructions and evidence below apply to v3 only.
+> **Historical record.** All remaining sections on this page apply to v3 only.
 
 [AGENTS.md](../AGENTS.md) governs this review. The [Policy Register](POLICY-REGISTER.md)
 records approved requirements, the [Policy Index](POLICY-INDEX.md) maps source and
@@ -25,7 +34,7 @@ documentation revision. The historical audit and benchmark measurements retain
 their original source and dates. The owner accepted existing release governance
 under P2-05. See the [release automation guide](release-automation.md).
 
-## Current reconciliation matrix
+## Historical reconciliation matrix
 
 Draft [PR #406](https://github.com/scottia/S-P-L-I-N-E-D/pull/406) was reconciled
 with the authoritative `dev` tree at
@@ -46,7 +55,7 @@ for exact native, CI, disposable fixture and owner-observed installed results.
 | [Validation ledger](SCHEMA-VALIDATION.md) | Corrected merged #443/#444; added #448/#449 exact-head CI, historical native and disposable checks, and owner-confirmed Windows startup and Artist-selection improvements. | [Exact-head and installed evidence](SCHEMA-VALIDATION.md#storage-v2-and-materialized-artist-overview) |
 | [Documentation index](README.md) | Added the current storage, source and validation routes. | [Storage Architecture v2](storage-architecture-v2.md), [policy source index](POLICY-INDEX.md) |
 | [Lifecycle guide](lifecycle-policy.md) | Replaced historical stale-gate wording with merged #443 status and traced startup, local-first cache reuse and safe reconciliation to approved LIFE rules. | [Lifecycle contract](../schema/lifecycle-policy.json), [Windows startup](../build/Windows/src/main.rs), [WebGUI Apply](https://github.com/scottia/S-P-L-I-N-E-D/blob/d4b0192c77f0b8b3d275fe5660e874986d8cea9b/build/WEBGui/webgui/library_reconciliation.py) |
-| [Reconciliation inventory](documentation-alignment-inventory.md) | Added the current matrix and distinguished the older DOC-01 and DOC-02 review and test record. | [Final validation evidence](SCHEMA-VALIDATION.md) |
+| Reconciliation inventory | Added the current matrix and distinguished the older DOC-01 and DOC-02 review and test record. | [Final validation evidence](SCHEMA-VALIDATION.md) |
 | [Storage v2](storage-architecture-v2.md) | Clarified legacy resolution, one shared Card per presentation grouping, optional read-only SQLite evidence and backup protection. Retained the 62 paths, 14 Compose mappings and existing owner-maintenance procedure. | [Native storage](../build/Windows/src/storage.rs), [WebGUI storage](../build/WEBGui/webgui/storage.py), [development Compose](https://github.com/scottia/S-P-L-I-N-E-D/blob/d4b0192c77f0b8b3d275fe5660e874986d8cea9b/build/WEBGui/docker/compose.splined-dev.yaml), [storage fixtures](https://github.com/scottia/S-P-L-I-N-E-D/blob/d4b0192c77f0b8b3d275fe5660e874986d8cea9b/build/WEBGui/webgui/tests/test_storage_paths.py) |
 | [Catalog authority](catalog-authority.md) | Documented same-key and mapped-path retirement, immediate authority/revision checks, review semantics, and independence from physical media and SQLite writes. | [Compare and Apply](https://github.com/scottia/S-P-L-I-N-E-D/blob/d4b0192c77f0b8b3d275fe5660e874986d8cea9b/build/WEBGui/webgui/reconciliation.py), [incremental reconciliation](https://github.com/scottia/S-P-L-I-N-E-D/blob/d4b0192c77f0b8b3d275fe5660e874986d8cea9b/build/WEBGui/webgui/library_reconciliation.py), [catalog field ownership](https://github.com/scottia/S-P-L-I-N-E-D/blob/d4b0192c77f0b8b3d275fe5660e874986d8cea9b/build/WEBGui/webgui/catalog_authority.py) |
 | [Config v5 reference](config-v5-reference.md) | Corrected legacy versus v2 sample and credential routing, location of Advanced Database Access, separate directory preferences, optional sharing and backup/password reset. | [Config resolver](../build/Windows/src/config.rs), [Windows Settings](../build/Windows/ui/app.slint), [WebGUI Settings](../build/WEBGui/webgui/static/operations.js) |

@@ -1,20 +1,20 @@
 # Installation and first run
 
-## V4 requirements under review on `dev-v4`
-
 [AGENTS.md](../AGENTS.md) · [Policy register](POLICY-REGISTER.md) · [Policy index](POLICY-INDEX.md) · [Validation ledger](SCHEMA-VALIDATION.md)
 
-Use the [v4 storage and Setup requirements](storage-architecture-v4.md)
-and [fresh database rules](catalog-authority.md). Set up only the selected
-client, its own storage and media mapping. Windows initializes new SQLite,
-WebGUI new PostgreSQL. Decline old catalogs, restore paths and peer
-credentials. Index existing media and artwork afresh. Offer Navidrome
-independently of the optional plugin. Verify standalone startup and restart
-without touching `v2_common`.
+## SPLINED 4.0.6
+
+Choose the [v4 storage root](storage-architecture-v4.md) and a fresh
+[installation database](catalog-authority.md). Windows uses SQLite and
+WebGUI uses PostgreSQL. Keep earlier roots and backups untouched. Restart
+only with this installation's own database. For `LIFE-008` and `SAFE-001`,
+verify media mappings and permissions before indexing. Select standalone
+indexing or an authorized Navidrome library. A previous SPLINED catalog
+is never an import source. See [WebGUI deployment](webgui-docker-deployment.md).
 
 ## V3 reference
 
-The instructions and evidence below apply to v3 only.
+> **Historical record.** All remaining sections on this page apply to v3 only.
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
