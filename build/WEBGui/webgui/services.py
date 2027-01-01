@@ -4985,6 +4985,7 @@ class Services:
                     item, song_pictures, sources, allow_mb=allow_mb, **kw),
                 verify_comp_identity=verify_comp_identity,
                 musicbrainz_results_first=True,
+                find_artwork=len(requested) == 1 and payload.get("find_artwork") is True,
                 selected_artist_name=str(payload.get("artist_name", "")),
                 selected_artist_id=str(payload.get("selected_artist_mbid", "")),
             )

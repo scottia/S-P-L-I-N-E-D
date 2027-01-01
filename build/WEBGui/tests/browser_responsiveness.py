@@ -329,6 +329,93 @@ def check_album_assist(browser):
     page.close()
 
 
+def check_all_tracks_editor(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 960}, has_touch=True)
+    page.set_default_timeout(4000)
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("()=>typeof renderCompWorkspace==='function' && !!state.server")
+    page.evaluate("""()=>{
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write",comp_report_policy:{classification:{track_rows:{green:{}}}}};
+      state.editorMode=state.libraryMode="fallback";
+      state.album={id:"jaar",name:"Jaar",tracks:2};
+      state.fallbackTracks=["Hey Jude","Riders on the Storm"].map((title,i)=>({
+        key:"k"+i,file:title+".mp3",title,status:"green",completed:true,width:1200,height:1200,
+        image:"/fresh?initial="+i,artwork_present:true}));
+      state.fallbackReportExpanded=true;
+      window.saves=[];
+      const original=window.fetch;
+      window.fetch=async (url,opts)=>{
+        if(url.startsWith("/api/fallback/track-status?"))
+          return Response.json({status:"green",completed:true,artwork_present:true});
+        if(url.startsWith("/api/fallback/track?")){
+          const track=state.fallbackTracks.find(t=>url.endsWith("key="+t.key));
+          return Response.json({...track,image:"/fresh?read="+saves.length});
+        }
+        if(url==="/api/comp/embed"){
+          saves.push(JSON.parse(opts.body));
+          return Response.json({...state.fallbackTrack,image:"/fresh?direct"});
+        }
+        if(url==="/api/jobs" && opts?.method==="POST"){
+          window.job={...JSON.parse(opts.body),id:"single",progress:{prompt:{nonce:"n"}},state:"waiting"};
+          return Response.json({id:job.id});
+        }
+        if(url==="/api/jobs/action"){
+          saves.push(JSON.parse(JSON.parse(opts.body).value));
+          job.state="done";
+          return Response.json({});
+        }
+        if(url==="/api/jobs")return Response.json([job]);
+        if(url==="/api/jobs/control-state")return Response.json({});
+        return original(url,opts);
+      };
+      postPreview=async ()=>({image:"/fresh?prepared",width:1200,height:1200,prepared_id:"p",sha256:"digest"});
+      renderHero(); renderCompWorkspace(); renderReview(); displayProfiles.sync();
+    }""")
+    wheel = page.locator("#reportWheel")
+    assert wheel.is_visible()
+    page.locator(".fallback-track").first.tap()
+    footer = page.locator("#taskCommit")
+    footer.locator("#findTrackArt").wait_for()
+    assert wheel.is_hidden()
+    assert footer.locator("#trackPosition").inner_text() == "1 / 2"
+    assert footer.locator("#previousTrack").is_disabled()
+    assert footer.locator("#revertArt").is_visible() and footer.locator("#revertArt").is_disabled()
+    assert footer.locator("#writeButton").is_visible() and footer.locator("#writeButton").is_disabled()
+    assert footer.evaluate("""el=>{const xs=["previewFiles","reportClose","previousTrack","nextTrack"]
+        .map(id=>el.querySelector("#"+id).getBoundingClientRect().x);
+        return xs.every((x,i)=>!i || x>xs[i-1]) && el.scrollWidth<=el.clientWidth}""")
+    footer.locator("#nextTrack").tap()
+    page.wait_for_function("()=>state.fallbackTrack.key==='k1'")
+    page.locator("#upscaleButton").tap()
+    page.wait_for_function("()=>!!state.compThumbnailPreview")
+    footer.locator("#writeButton").tap()
+    page.wait_for_function("()=>saves.length===1 && !state.writePending")
+    assert page.evaluate("saves[0].prepared_id==='p' && !window.job && state.fallbackTrack?.image==='/fresh?direct'")
+    assert wheel.is_hidden() and footer.locator("#trackPosition").inner_text() == "2 / 2"
+    footer.locator("#previousTrack").tap()
+    page.wait_for_function("()=>state.fallbackTrack.key==='k0'")
+    footer.locator("#findTrackArt").tap()
+    page.wait_for_function("()=>window.job && !state.launchActive")
+    assert page.evaluate("job.payload") == dict(album_id="jaar", track_keys=["k0"], find_artwork=True)
+    page.evaluate("""()=>{
+      state.jobs=[job]; state.reviewJobState="waiting";
+      state.queuedDecision={jobId:job.id,nonce:"n",jobKind:"comp",kind:"musicbrainz-results",
+        payload:job.payload,context:{album_id:"jaar",track_key:"k0"},options:[],selectedExisting:0,
+        existingArtwork:[{image:"/fresh?choice",candidateNumber:1,title:"Hey Jude"}]};
+      pollJobs=()=>performJobsPoll();
+      renderCompWorkspace();renderMusicBrainzWorkspace();renderReview();displayProfiles.sync();
+    }""")
+    footer.locator("#writeButton").tap()
+    page.wait_for_function("()=>saves.length===2 && !state.writePending && !state.pendingCompWrite")
+    assert page.evaluate("saves[1].action==='webgui-embed-candidate' && state.fallbackTrack?.image==='/fresh?read=2'")
+    assert wheel.is_hidden() and footer.locator("#trackPosition").inner_text() == "1 / 2"
+    assert footer.locator("#findTrackArt").is_visible() and footer.locator("#writeButton").is_disabled()
+    page.close()
+
+
 def check_review_navigation(browser):
     page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
     page.route("**/*", serve)
@@ -390,6 +477,7 @@ def check_review_navigation(browser):
 
 
 def exercise(browser):
+    check_all_tracks_editor(browser)
     check_review_navigation(browser)
     check_album_assist(browser)
     check_edited_artwork(browser)

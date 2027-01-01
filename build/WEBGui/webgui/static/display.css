@@ -1650,9 +1650,14 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     grid-area:work; padding:0 15px; background:var(--surface); overflow:hidden; gap:6px 22px; --result-min:320px;
     grid-template:"identity identity" auto "live choices" minmax(0,1fr) "commit commit" auto / clamp(160px,var(--track-preview,40%),100% - var(--result-min) - 22px) minmax(0,1fr);
   }
-  & #taskReport #taskEditor :is(#searchButton,#editorThumb,#writeScope,#revertArt:disabled,#previewFiles:disabled) { display:none; }
+  & #taskReport #taskEditor :is(#searchButton,#editorThumb,#writeScope,#previewFiles:disabled),
+  & #taskReport #taskEditor #taskCommit:not(.all-tracks) #revertArt:disabled { display:none; }
   & #taskReport #taskEditor #trackSteps { flex:none; color:var(--sub); font-size:12px; flex-wrap:nowrap; }
   & #taskReport #taskEditor #trackSteps button { width:42px; font-size:25px; }
+  & #taskReport #taskEditor #taskCommit.all-tracks #trackSteps {
+    font-variant-numeric:tabular-nums; white-space:nowrap;
+  }
+  & #taskReport #taskEditor #taskCommit.all-tracks #trackSteps button { padding:0; }
   & #taskReport #taskEditor #editorByline { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
   & #taskReport #taskEditor #taskIdentity { padding:10px 0; min-height:62px; border-bottom:1px solid var(--hair); }
   & #taskReport #taskEditor #taskTitle { font-size:19px; }

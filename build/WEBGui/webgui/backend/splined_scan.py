@@ -1720,6 +1720,7 @@ def run_manual_compilation_album(
     search_song_album: Any | None = None,
     verify_comp_identity: Any | None = None,
     musicbrainz_results_first: bool = False,
+    find_artwork: bool = False,
     selected_artist_name: str = "",
     selected_artist_id: str = "",
 ) -> bool:
@@ -1969,13 +1970,15 @@ def run_manual_compilation_album(
                         if suggestions:
                             candidate_results = suggestions
                             local_first = bool(suggestions["albums"])
-                # On an explicit search after local review, use the same
-                # provider order once without intercepting the requested MB search.
-                if (not local_first and not song_checked and remote_search_requested
+                # Find artwork includes song editions alongside live local
+                # covers. Ordinary review can still stop at the local match.
+                # If MB Search is later requested, keep the suggestions and
+                # don't repeat the song lookup behind the MB request.
+                if (not song_checked and ((local_first and find_artwork) or remote_search_requested)
                         and song_candidates and {"itunes", "lastfm"}.intersection(sources)
                         and not authority_edit_pending and advanced_search is None and not discovery_results):
                     song_checked = True
-                    enabled = [s for s in sources if s in ("itunes", "lastfm")]
+                    enabled = sources if local_first else [s for s in sources if s in ("itunes", "lastfm")]
                     candidate_results = song_candidates(track, enabled, "US")
                 if not local_first and advanced_search is None and not discovery_results and cache_key in discovery_cache:
                     discovery_results = list(discovery_cache[cache_key])

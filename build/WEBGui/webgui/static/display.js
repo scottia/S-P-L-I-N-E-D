@@ -743,6 +743,7 @@ const displayProfiles = (() => {
       if (!selection || compReviewLocked()) return;
       runAction(() => activateCompTrackWork({
         artistId: selection.artist_id, albumId: selection.album_id, trackKey: selection.track_key,
+        findArtwork: true,
       }));
     };
     place($("liveArtwork"), "review");
@@ -976,6 +977,22 @@ const displayProfiles = (() => {
     const summary = task !== "report" || !$("reportSummary").hidden;
     const footer = report.classList.contains("show-tracks") ? report : $("taskCommit");
     place(summary ? $("reviewNext").parentElement : footer, "reportActions");
+    const allTracks = !summary && state.compFilter === "allTracks";
+    const commit = $("taskCommit");
+    commit.classList.toggle("all-tracks", allTracks);
+    setText($("revertArt"), allTracks ? "Reset Art" : "Revert Art");
+    // Keep the same navigation controls and filtered position. On compact
+    // screens the Tracks list borrows the report actions from the editor.
+    if (allTracks && footer === commit) {
+      if ($("trackSteps").nextElementSibling !== $("writeButton"))
+        commit.insertBefore($("trackSteps"), $("writeButton"));
+      if ($("reportActions").nextElementSibling !== $("trackSteps"))
+        commit.insertBefore($("reportActions"), $("trackSteps"));
+    } else {
+      place($("taskIdentity"), "trackSteps");
+      if (!summary && footer === commit && $("reportActions").nextElementSibling)
+        commit.append($("reportActions"));
+    }
     syncReportWheel();
   }
   function syncStop() {
@@ -1353,7 +1370,7 @@ const displayProfiles = (() => {
     }
     if (taskName === "album") drafts.delete(key);
   }
-  function finishCompResults(scope = null) {
+  function finishCompResults(scope = null, keepEditor = false) {
     if (!mounted || task !== "report" || activeArtworkDecision()) return false;
     const current = currentCompSelectionScope();
     if (scope && (!current || current.artist_id !== scope.artist_id ||
@@ -1361,6 +1378,9 @@ const displayProfiles = (() => {
     const groups = compReportGroups();
     const {complete} = compReportProgress(groups);
     const selected = current && groups.find(g => g.id === current.album_id)?.tracks.find(t => t.key === current.track_key);
+    // A single All Tracks embed has already read back the saved image.
+    // Leave it selected for inspection or further edits, even at 100%.
+    if (keepEditor && scope && selected && state.compFilter === "allTracks") return complete;
     // A single-track review can finish while other albums still need work.
     // Retire its write target while keeping the report and its position.
     if (!complete && !(selected && compTrackVerified(selected))) return false;
