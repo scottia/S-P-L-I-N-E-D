@@ -743,6 +743,7 @@ const displayProfiles = (() => {
       if (!selection || compReviewLocked()) return;
       runAction(() => activateCompTrackWork({
         artistId: selection.artist_id, albumId: selection.album_id, trackKey: selection.track_key,
+        findArtwork: true,
       }));
     };
     place($("liveArtwork"), "review");
@@ -976,6 +977,22 @@ const displayProfiles = (() => {
     const summary = task !== "report" || !$("reportSummary").hidden;
     const footer = report.classList.contains("show-tracks") ? report : $("taskCommit");
     place(summary ? $("reviewNext").parentElement : footer, "reportActions");
+    const allTracks = !summary && usesAllTracksEditor();
+    const commit = $("taskCommit");
+    commit.classList.toggle("all-tracks", allTracks);
+    setText($("revertArt"), allTracks ? "Reset Art" : "Revert Art");
+    // Keep the same navigation controls and filtered position. On compact
+    // screens the Tracks list borrows the report actions from the editor.
+    if (allTracks && footer === commit) {
+      if ($("trackSteps").nextElementSibling !== $("writeButton"))
+        commit.insertBefore($("trackSteps"), $("writeButton"));
+      if ($("reportActions").nextElementSibling !== $("trackSteps"))
+        commit.insertBefore($("reportActions"), $("trackSteps"));
+    } else {
+      place($("taskIdentity"), "trackSteps");
+      if (!summary && footer === commit && $("reportActions").nextElementSibling)
+        commit.append($("reportActions"));
+    }
     syncReportWheel();
   }
   function syncStop() {
@@ -1247,15 +1264,6 @@ const displayProfiles = (() => {
     sync();
     if (!old || old.mode !== mode) requestAnimationFrame(updateBiographyToggle);
   }
-  let noticeTimer;
-  new MutationObserver(() => {
-    if (!mounted) return;
-    const el = $("status");
-    const important = /written|work complete|staged|failed|error|blocked|removed|finish the active/i.test($("statusText").textContent);
-    el.classList.toggle("notice", important);
-    clearTimeout(noticeTimer);
-    if (important) noticeTimer = setTimeout(() => el.classList.remove("notice"), 2300);
-  }).observe($("statusText"), {childList:true});
   const observer = new MutationObserver(sync);
   for (const id of ["artistList", "candidateGrid", "selectedFrame", "fallbackReport", "mediaStatusChips", "albumGrid"])
     observer.observe($(id), {childList: true});
@@ -1353,7 +1361,7 @@ const displayProfiles = (() => {
     }
     if (taskName === "album") drafts.delete(key);
   }
-  function finishCompResults(scope = null) {
+  function finishCompResults(scope = null, keepEditor = false) {
     if (!mounted || task !== "report" || activeArtworkDecision()) return false;
     const current = currentCompSelectionScope();
     if (scope && (!current || current.artist_id !== scope.artist_id ||
@@ -1361,6 +1369,14 @@ const displayProfiles = (() => {
     const groups = compReportGroups();
     const {complete} = compReportProgress(groups);
     const selected = current && groups.find(g => g.id === current.album_id)?.tracks.find(t => t.key === current.track_key);
+    // Keep the verified Artist track in view when it leaves a filtered list
+    // and there is no next prompt. Preserve the other tracks' classifications.
+    if (keepEditor && scope?.artist_id && selected && state.compFilter !== "allTracks" && compTrackVerified(selected)) {
+      state.compFilter = "allTracks";
+      renderCompWorkspace();
+      sync();
+    }
+    if (keepEditor && scope && selected && state.compFilter === "allTracks") return complete;
     // A single-track review can finish while other albums still need work.
     // Retire its write target while keeping the report and its position.
     if (!complete && !(selected && compTrackVerified(selected))) return false;

@@ -147,6 +147,18 @@ class ProviderCancellation(TestCase):
             self.assertEqual(independent.result(timeout=5), ([], []))
         self.assertEqual(self.send.call_count, 5)  # One stopped call, then three Apple and one MB.
 
+    def test_stop_during_itunes_prevents_lastfm_assistance(self):
+        def send(request, **kwargs):
+            self.stopped.set()
+            return response(results=[])
+
+        self.send.side_effect = send
+        with patch.object(core, "discover_lastfm") as lastfm, use_adapter(self.job("scan")), \
+                self.assertRaises(core.InteractionCancelled):
+            core.discover_all(core.Http(), self.root, {}, self.release, ["lastfm", "itunes"])
+        self.assertEqual(self.send.call_count, 1)
+        lastfm.assert_not_called()
+
     def test_stop_blocks_next_provider_and_followup_in_same_provider(self):
         self.enterContext(patch.object(core, "PROVIDER_DISCOVERY_WORKERS", 1))
 

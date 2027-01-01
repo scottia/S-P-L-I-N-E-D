@@ -332,6 +332,7 @@ class Postgres(unittest.TestCase):
             row = dict(artist_name="Artist", album_name="Album", musicbrainz_albumid="",
                        musicbrainz_releasegroupid="", track_count=1)
             with patch.object(core, "Http", return_value=http), \
+                 patch.object(core, "discover_itunes", return_value=[]), \
                  patch.object(providers, "musicbrainz", providers.MusicBrainzRequests()), \
                  patch.object(service, "album_row", return_value=row), \
                  patch.object(service.catalog, "is_fallback_album", return_value=False), \
@@ -2911,7 +2912,9 @@ class Postgres(unittest.TestCase):
                            artworkUrl100="https://is1-ssl.mzstatic.com/image/100x100bb.jpg")
                 hits = [dict(hit, collectionId=n, collectionName="New record " + str(n),
                              artworkUrl100=f"https://is1-ssl.mzstatic.com/image/{n}/100x100bb.jpg")
-                        for n in range(1, 5)]
+                        for n in range(1, 13)]
+                hits.append(dict(hits[0], collectionId=13, collectionName="Shared picture"))
+                hits.append(dict(hit, collectionId=14, collectionName="No picture", artworkUrl100=""))
                 return Mock(status_code=200, headers={}, json=lambda: {"results": hits})
             self.assertTrue(url.startswith("https://is1-ssl.mzstatic.com/image/"))
             calls.append("picture")
@@ -2930,23 +2933,41 @@ class Postgres(unittest.TestCase):
         self.assertFalse(calls)
         with patch.object(scan, "_manual_choose_release", return_value=("exit-album", None, {})) as prompt:
             service.run_comp(job, Mock())
-        self.assertEqual(calls, ["US"] + ["picture"] * 3)
+        self.assertEqual(calls, ["US"] + ["picture"] * 10)
         context = prompt.call_args.kwargs
         self.assertTrue(context["local_first"])
         self.assertFalse(context["verified_recording_id"])
         result = context["candidate_results"]
         self.assertTrue(result["offer_nl"])
-        self.assertEqual(len(result["albums"]), 4)
+        self.assertEqual(len(result["albums"]), 14)
+        self.assertEqual(result["preview_range"], dict(first=1, last=10, total=12, album_key="itunes:1"))
         candidate = result["candidates"][0]
         self.assertTrue(candidate["image"])
         self.assertEqual(candidate["title"], "New record 1")
         self.assertIn("+10.0s", candidate["edition"])
-        with patch.object(core, "read_input", side_effect=["__comp_nl__", "__comp_album_4__", "__manual_album_exit__"]):
+        steps = iter(["__comp_next__", "__comp_previous__", "__comp_next__", "__comp_album_11__",
+                      "__comp_back__", "__comp_nl__", "__comp_album_4__", "__manual_album_exit__"])
+        pages = []
+        def navigate(_prompt, **kw):
+            current = kw["candidate_results"]
+            pages.append([c.get("album_key") for c in current["candidates"]])
+            self.assertEqual(kw["can_return_previews"], "preview_range" not in current)
+            return next(steps)
+        with patch.object(core, "read_input", side_effect=navigate):
             scan._manual_choose_release([], candidate_results=result, more_songs=context["more_songs"],
+                                        preview_songs=context["preview_songs"],
                                         search_album=context["search_album"])
-        self.assertEqual(calls, ["US"] + ["picture"] * 3 + ["NL"] + ["picture"] * 4)
+        self.assertEqual(pages[0], [f"itunes:{n}" for n in range(1, 11)])
+        self.assertEqual(pages[1], ["itunes:11", "itunes:12"])
+        self.assertEqual(pages[2], pages[0])
+        self.assertEqual(pages[3], pages[1])
+        self.assertEqual(pages[5], pages[1])
+        self.assertEqual(pages[6], pages[0])
+        # 12 distinct previews and two deliberate edition searches. Neither
+        # paging back nor reusing identical NL artwork repeats the downloads.
+        self.assertEqual(calls, ["US"] + ["picture"] * 13 + ["NL", "picture"])
         self.assertEqual(result["album"], "New record 4")
-        self.assertEqual(len(result["albums"]), 4)
+        self.assertEqual(len(result["albums"]), 14)
         choice, = result["candidates"]
         payload = dict(action="webgui-embed-candidate", number=1, source_image=choice["image"],
                        artwork=dict(image=choice["image"], adjustments={"Exposure": 5}))
@@ -3014,7 +3035,7 @@ class Postgres(unittest.TestCase):
                 image.iter_content.return_value = [output.getvalue()]
                 return nullcontext(image)
             if url == "https://itunes.apple.com/search":
-                order.append("itunes")
+                order.append(("itunes", kwargs["params"]["term"]))
                 return Mock(status_code=200, headers={}, json=lambda: {"results": []})
             self.assertIn("audioscrobbler.com", url)
             order.append("lastfm")
@@ -3044,7 +3065,8 @@ class Postgres(unittest.TestCase):
                 prompt.side_effect = [("search-musicbrainz", None, {}), ("exit-album", None, {})]
                 service.run_comp(dict(album_id="nd:house:1:Compilations", track_keys=["Compilations1"],
                                       artist_id=scope), Mock())
-                self.assertEqual(order, ["itunes", "lastfm", ("navidrome",), ("itunes", "deezer"), "picture", "mb"])
+                self.assertEqual(order, [("itunes", "Artist Song"), ("itunes", "Song"), "lastfm",
+                                         ("navidrome",), ("itunes", "deezer"), "picture", "mb"])
                 context = prompt.call_args_list[-2].kwargs
                 self.assertTrue(context["local_first"])
                 self.assertFalse(context["verified_recording_id"])
@@ -3145,13 +3167,27 @@ class Postgres(unittest.TestCase):
                     self.assertTrue(prompt.call_args.kwargs["local_first"])
                 get.assert_not_called()
 
-            # Reopening Find Art presents live choices first. The explicit
-            # Search MusicBrainz action still gets Last.fm and 503 failover.
-            service.runtime.cfg["sources"]["cover_sources"] = ["lastfm", "musicbrainz"]
+            # A local hit still pauses ordinary review. Explicit Find artwork
+            # should show enabled song suggestions in that same first prompt.
+            service.runtime.cfg["sources"]["cover_sources"] = ["itunes", "lastfm", "musicbrainz"]
             for scope in ("", "A"):
+                suggestion = dict(albums=[dict(title="Other edition")], candidates=[dict(image="cover")], warnings=[])
+                with patch.object(service, "_song_candidates", return_value=suggestion) as songs, \
+                        patch.object(core, "compilation_resolve_interactive_identity",
+                                     side_effect=AssertionError("unexpected MusicBrainz lookup")), \
+                        patch.object(scan, "_manual_choose_release", return_value=("exit-album", None, {})) as prompt:
+                    service.run_comp(dict(job, artist_id=scope, find_artwork=True), Mock())
+                songs.assert_called_once()
+                self.assertTrue(prompt.call_args.kwargs["local_first"])
+                self.assertEqual(prompt.call_args.kwargs["candidate_results"], suggestion)
+                self.assertFalse(prompt.call_args.kwargs["verified_recording_id"])
+
+                # An explicit MB Search from ordinary local review still
+                # consults both song sources once before 503 failover.
                 order = []
 
-                def assist(track, duration, sources, market, pictures, *, retry=False, credits=()):
+                def assist(track, duration, sources, market, pictures, *, retry=False, credits=(), previous=None):
+                    self.assertIsNone(previous)
                     self.assertFalse(retry)
                     self.assertFalse(credits)
                     order.append(tuple(sources))
@@ -3178,10 +3214,24 @@ class Postgres(unittest.TestCase):
                     service.run_comp(dict(job, artist_id=scope), Mock())
                 self.assertTrue(prompt.call_args_list[0].kwargs["local_first"])
                 self.assertFalse(prompt.call_args.kwargs["local_first"])
-                self.assertEqual(order, [("lastfm",), "mb", "fallback"])
+                self.assertEqual(order, [("itunes", "lastfm"), "mb", "fallback"])
+
+                order.clear()
+                with patch.object(service, "_song_candidates", return_value=suggestion) as songs, \
+                        patch.object(service, "_failover_candidates", side_effect=fallback), \
+                        patch.object(core, "compilation_resolve_interactive_identity", side_effect=identify), \
+                        patch.object(scan, "_manual_musicbrainz_options", return_value=Mock()), \
+                        patch.object(scan, "_manual_choose_release", side_effect=[
+                            ("search-musicbrainz", None, {}), ("exit-album", None, {})]) as prompt:
+                    service.run_comp(dict(job, artist_id=scope, find_artwork=True), Mock())
+                songs.assert_called_once()
+                self.assertEqual(order, ["mb", "fallback"])
+                for call in prompt.call_args_list:
+                    self.assertEqual(call.kwargs["candidate_results"]["albums"], suggestion["albums"])
 
             # No matching local cover. A Recording 503 still permits a title
             # suggestion with the imported track credit, never the album owner.
+            service.runtime.cfg["sources"]["cover_sources"] = ["lastfm", "musicbrainz"]
             rows[0]["title"] = "Different song"
             imports.refresh(manual=True)
             service.runtime.cfg["sources"]["cover_sources"] = ["musicbrainz"]

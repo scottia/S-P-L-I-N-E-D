@@ -21,6 +21,21 @@ def serve(route):
     return route.fulfill(json={"authenticated": False})
 
 
+def check_action_tints(controls):
+    assert controls.count()
+    assert controls.evaluate_all("""buttons => buttons.every(button=>{
+      const s=getComputedStyle(button);
+      const sample=document.createElement("span");
+      sample.style.color=s.color;
+      sample.style.backgroundColor="color-mix(in srgb,currentColor 12%,transparent)";
+      document.body.append(sample);
+      const ok=s.backgroundColor===getComputedStyle(sample).backgroundColor
+        && s.borderRadius==="24px" && s.borderTopWidth==="1px";
+      sample.remove();
+      return ok;
+    })""")
+
+
 def check_comp_album_colors(browser):
     page = browser.new_page(viewport={"width": 1280, "height": 960})
     page.route("**/*", serve)
@@ -112,6 +127,7 @@ def check_edited_artwork(browser):
     }""")
     retry = page.locator(".musicbrainz-identity .mb-retry")
     assert retry.inner_text() == "MusicBrainz Retry"
+    check_action_tints(retry)
     style = retry.evaluate("""e=>{const s=getComputedStyle(e);
       return [s.color,parseFloat(s.fontSize),s.justifySelf,s.textAlign]}""")
     assert style[0] == "rgb(255, 133, 133)" and style[1] >= 17 and style[2:] == ["start", "left"], style
@@ -170,12 +186,23 @@ def check_artwork_presets(browser):
     page.wait_for_function("() => typeof renderArtworkEnhancement === 'function' && !!state.server")
     page.evaluate("""() => {
       const panel = document.createElement("div");
+      panel.className = "settings-dialog";
       document.body.append(panel);
       renderArtworkEnhancement(panel, {}, (index,preset,graphical) => {
         graphical.adjustment_presets[index] = preset;
         applyGraphicalEnhancement(graphical);
         window.savedPreset = preset;
       });
+      const root=document.documentElement, base=root.dataset.theme;
+      root.dataset.theme="light";
+      const label=panel.querySelector(".preset-choice>span"), slider=panel.querySelector(".enhancement-default-slider label");
+      const sample=document.createElement("span");
+      sample.style.color="var(--yellow)";
+      panel.append(sample);
+      if(![label,slider].every(el=>getComputedStyle(el).color===getComputedStyle(sample).color))
+        throw Error("Light settings labels bypassed the palette");
+      sample.remove();
+      root.dataset.theme=base;
       panel.querySelectorAll(".preset-choice input")[1].click();
       const name = panel.querySelector('[aria-label="Custom A preset name"]');
       if(name.maxLength !== 20) throw Error("preset name length");
@@ -303,15 +330,428 @@ def check_album_assist(browser):
       displayProfiles.sync();
     }""")
     assert page.locator("#musicbrainzReview .musicbrainz-release-row").count() == 1
-    page.locator("#musicbrainzReview .album-assist").tap(timeout=3000)
+    menu = page.locator("#musicbrainzReview .musicbrainz-menu")
+    assert menu.inner_text() == "MusicBrainz"
+    menu.tap(timeout=3000)
+    options = page.locator("#advancedDialog .mb-options")
+    assert options.locator("a,button").all_text_contents() == ["MB INFO", "MB Search", "MB Advanced"]
+    assert "query=Dido" in options.locator("a").get_attribute("href")
     assert page.evaluate("albumsRequested") == 1
+    options.get_by_text("MB Advanced", exact=True).tap(timeout=3000)
+    assert page.locator("#advancedDialog [name=album]").is_visible()
+    page.keyboard.press("Escape")
+    menu.tap(timeout=3000)
+    options.get_by_text("MB Search", exact=True).tap(timeout=3000)
+    page.wait_for_function("()=>albumsRequested===2 && !$('advancedDialog').open", timeout=3000)
+    page.locator("#musicbrainzReview .album-assist").tap(timeout=3000)
+    assert page.evaluate("albumsRequested") == 2
     filters = page.locator("#candidateResultControls .album-source-filters label")
     assert filters.count() == 5
     assert "Navidrom" in filters.nth(1).inner_text()
+    assert "iTunes" in filters.nth(2).inner_text()
+    assert "Last.fm" in filters.nth(3).inner_text()
     labels = page.locator("#candidateGrid .candidate-source-label")
     assert labels.all_text_contents() == ["Amazon", "Last.fm", "Navidrome", "iTunes"]
     assert labels.evaluate_all("items=>new Set(items.map(el=>getComputedStyle(el).color)).size") == 4
     page.close()
+
+
+def check_all_tracks_editor(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 960}, has_touch=True)
+    page.set_default_timeout(4000)
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("()=>typeof renderCompWorkspace==='function' && !!state.server")
+    page.evaluate("""()=>{
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write",comp_report_policy:{classification:{track_rows:{green:{}}}}};
+      state.editorMode=state.libraryMode="fallback";
+      state.album={id:"jaar",name:"Jaar",tracks:2};
+      state.fallbackTracks=["Hey Jude","Riders on the Storm"].map((title,i)=>({
+        key:"k"+i,file:title+".mp3",title,status:"green",completed:true,width:1200,height:1200,
+        image:"/fresh?initial="+i,artwork_present:true}));
+      state.fallbackReportExpanded=true;
+      window.saves=[];
+      window.stops=[];
+      window.checks=0;
+      const original=window.fetch;
+      window.fetch=async (url,opts)=>{
+        if(url.startsWith("/api/fallback/track-status?")){
+          checks++;
+          return Response.json({status:"green",completed:true,artwork_present:true});
+        }
+        if(url.startsWith("/api/fallback/track?")){
+          const track=state.fallbackTracks.find(t=>url.endsWith("key="+t.key));
+          return Response.json({...track,image:"/fresh?read="+saves.length});
+        }
+        if(url==="/api/comp/embed"){
+          saves.push(JSON.parse(opts.body));
+          return Response.json({...state.fallbackTrack,image:"/fresh?direct"});
+        }
+        if(url==="/api/jobs" && opts?.method==="POST"){
+          window.job={...JSON.parse(opts.body),id:"single",progress:{prompt:{nonce:"n"}},state:"waiting"};
+          if(window.runOnly){
+            job.id="search-"+job.payload.track_keys[0];job.state="running";job.progress={};
+          }
+          return Response.json({id:job.id});
+        }
+        if(url==="/api/jobs/action"){
+          const action=JSON.parse(opts.body);
+          if(action.action==="cancel"){
+            stops.push(action);
+            job.state="cancelled";
+            return Response.json({});
+          }
+          saves.push(JSON.parse(action.value));
+          job.state="done";
+          return Response.json({});
+        }
+        if(url==="/api/jobs")return Response.json([job]);
+        if(url==="/api/jobs/control-state")return Response.json({});
+        return original(url,opts);
+      };
+      postPreview=async ()=>({image:"/fresh?prepared",width:1200,height:1200,prepared_id:"p",sha256:"digest"});
+      renderHero(); renderCompWorkspace(); renderReview(); displayProfiles.sync();
+    }""")
+    wheel = page.locator("#reportWheel")
+    assert wheel.is_visible()
+    page.locator(".fallback-track").first.tap()
+    footer = page.locator("#taskCommit")
+    footer.locator("#findTrackArt").wait_for()
+    assert wheel.is_hidden()
+    # Primary actions track EMBED in each palette. Keep the secondary and
+    # destructive actions visually distinct, including with a green accent.
+    assert page.evaluate("""()=>{
+      const root=document.documentElement;
+      const appearance=id=>{
+        const s=getComputedStyle($(id));
+        return [s.backgroundColor,s.color,s.fontSize,s.fontWeight,s.borderRadius].join("|");
+      };
+      const consistent=()=>["findTrackArt","reportClose","upscaleButton","musicbrainzButton","uploadArtwork"]
+        .every(id=>appearance(id)===appearance("writeButton")) &&
+        new Set(["writeButton","revertArt","previewFiles"].map(id=>getComputedStyle($(id)).backgroundColor)).size===3;
+      const theme=root.dataset.theme;
+      const initial=consistent();
+      root.dataset.theme="light";
+      const light=consistent();
+      root.dataset.theme=theme;
+      root.style.setProperty("--cyan","#69b36c");
+      const sample=document.createElement("span");
+      sample.style.backgroundColor="color-mix(in srgb,currentColor 12%,transparent)";
+      document.body.append(sample);
+      const green=consistent() && getComputedStyle($("writeButton")).color==="rgb(105, 179, 108)"
+        && ["writeButton","revertArt","previewFiles"].every(id=>{
+          const style=getComputedStyle($(id));
+          sample.style.color=style.color;
+          return style.backgroundColor===getComputedStyle(sample).backgroundColor;
+        });
+      sample.remove();
+      root.style.removeProperty("--cyan");
+      return initial && light && green;
+    }""")
+    assert footer.locator("#trackPosition").inner_text() == "1 / 2"
+    assert footer.locator("#previousTrack").is_disabled()
+    assert footer.locator("#revertArt").is_visible() and footer.locator("#revertArt").is_disabled()
+    assert footer.locator("#writeButton").is_visible() and footer.locator("#writeButton").is_disabled()
+    assert footer.evaluate("""el=>{const xs=["previewFiles","reportClose","previousTrack","nextTrack"]
+        .map(id=>el.querySelector("#"+id).getBoundingClientRect().x);
+        return xs.every((x,i)=>!i || x>xs[i-1]) && el.scrollWidth<=el.clientWidth}""")
+    footer.locator("#nextTrack").tap()
+    page.wait_for_function("()=>state.fallbackTrack.key==='k1'")
+    page.locator("#upscaleButton").tap()
+    page.wait_for_function("()=>!!state.compThumbnailPreview")
+    footer.locator("#writeButton").tap()
+    page.wait_for_function("()=>saves.length===1 && !state.writePending")
+    assert page.evaluate("saves[0].prepared_id==='p' && !window.job && state.fallbackTrack?.image==='/fresh?direct'")
+    assert wheel.is_hidden() and footer.locator("#trackPosition").inner_text() == "2 / 2"
+    footer.locator("#previousTrack").tap()
+    page.wait_for_function("()=>state.fallbackTrack.key==='k0'")
+    footer.locator("#findTrackArt").tap()
+    page.wait_for_function("()=>window.job && !state.launchActive")
+    assert page.evaluate("job.payload") == dict(album_id="jaar", track_keys=["k0"], find_artwork=True)
+    page.route("**/api/artwork/upload", lambda route: route.fulfill(json={"image": "/fresh?fitted"}))
+    page.evaluate("""()=>{
+      state.jobs=[job]; state.reviewJobState="waiting";
+      const cover={image:"/fresh?choice",candidateNumber:1,title:"Hey Jude",artist:"The Beatles",
+        provider:"itunes",album_key:"1",width:1500,height:1500};
+      cover.album_ref=candidateAlbumRef(cover);
+      state.queuedDecision={jobId:job.id,nonce:"n",jobKind:"comp",kind:"musicbrainz-results",
+        payload:job.payload,context:{album_id:"jaar",track_key:"k0",candidate_results:{candidates:[cover]}},
+        options:[],existingArtwork:[cover]};
+      window.preparations=[];
+      postPreview=async (url,body)=>{
+        if(url==="/api/comp/thumbnail-preview") preparations.push(structuredClone(body));
+        const id="prepared-"+preparations.length;
+        return {image:"/fresh?"+id,width:1200,height:1200,prepared_id:id,sha256:"digest-"+id};
+      };
+      pollJobs=()=>performJobsPoll();
+      renderCompWorkspace();renderMusicBrainzWorkspace();renderReview();displayProfiles.sync();
+    }""")
+    # Repeat the Please Please Me edit sequence on the selected COMP cover.
+    # Changing its preference must leave the prepared thumbnail intact.
+    pair = page.locator(".candidate-preference")
+    pair.get_by_text("Use cover", exact=True).tap()
+    page.wait_for_function("()=>!!activeCompPrepared()")
+    page.evaluate("""()=>{
+      setEffect("comp","Clarity",37);
+      setEffect("comp","Exposure",-16);
+      state.fit.comp={zoom:1.2,x:-3,y:2,crop:4};
+    }""")
+    page.locator("#upscaleButton").tap()
+    page.wait_for_function("()=>!!state.upscalePreview && !!activeCompPrepared()")
+    page.evaluate("()=>{window.edited=activeCompPrepared();window.upscaled=state.upscalePreview}")
+    for label in ("Preferred Album", "Clear preference", "Preferred Album"):
+        pair.get_by_text(label, exact=True).tap()
+        assert page.evaluate("()=>!!state.compPreferredAlbum") == (label == "Preferred Album")
+        assert page.evaluate("""()=>activeCompPrepared()===edited && state.upscalePreview===upscaled
+          && preparations.length===2 && preparations[1].upscale && preparations[1].image==="/fresh?fitted"
+          && state.fx.comp.Clarity===37 && state.fx.comp.Exposure===-16""")
+        assert page.evaluate('artEditor.placement("comp")') == dict(zoom=1.2, x=-3, y=2, crop=4)
+    footer.locator("#writeButton").tap()
+    page.wait_for_function("()=>saves.length===2 && !state.writePending && !state.pendingCompWrite")
+    assert page.evaluate("saves[1].action==='webgui-embed-candidate' && state.fallbackTrack?.image==='/fresh?read=2'")
+    assert page.evaluate("""()=>{const art=saves[1].artwork;
+      return preparations.length===2 && art.upscale && art.image==="/fresh?fitted"
+        && art.prepared_id===edited.prepared_id && art.prepared_sha256===edited.sha256
+        && art.adjustments.Clarity===37 && art.adjustments.Exposure===-16;
+    }""")
+    assert wheel.is_hidden() and footer.locator("#trackPosition").inner_text() == "1 / 2"
+    assert footer.locator("#findTrackArt").is_visible() and footer.locator("#writeButton").is_disabled()
+
+    # All Tracks navigation stops only the selected one-track search.
+    # Neither the old prompt nor any edits may appear on the next track.
+    page.evaluate("""()=>{
+      window.previousChecks=checks;
+      window.startReview=()=>{
+        const key=state.fallbackTrack.key;
+        window.job={kind:"comp",id:"search-"+key,payload:{album_id:"jaar",track_keys:[key]},
+          state:"waiting",progress:{prompt:{nonce:"n"}}};
+        state.jobs=[job];state.reviewJobId=job.id;state.reviewJobState=job.state;
+        state.queuedDecision={jobId:job.id,nonce:"n",jobKind:"comp",kind:"musicbrainz-results",
+          payload:job.payload,context:{album_id:"jaar",track_key:key},options:[],
+          existingArtwork:[{image:"/fresh?old",title:"Bridge Over Troubled Water"}]};
+        state.candidates=[{image:"/fresh?old"}];
+        state.fx.comp={Exposure:22};state.fit.comp={zoom:1.2,x:0,y:0};
+        renderCompWorkspace();renderWorkspace();renderProcessingStatus();displayProfiles.sync();
+      };
+      startReview();
+    }""")
+    review = page.locator("#musicbrainzReview")
+    assert "Bridge Over Troubled Water" in review.inner_text()
+    assert page.evaluate("""()=>{
+      job.payload.comp_review_id="batch";
+      const batchLocked=!allTracksSearchId();
+      delete job.payload.comp_review_id;
+      state.writePending=true;
+      const writeLocked=!allTracksSearchId();
+      state.writePending=false;
+      return batchLocked && writeLocked;
+    }""")
+    page.locator(".fallback-track").last.tap()
+    page.wait_for_function("()=>state.fallbackTrack?.key==='k1' && !state.launchStopping")
+    assert review.is_hidden() and not review.text_content()
+    assert page.evaluate("""()=>!state.queuedDecision && !state.candidates.length && !state.fit.comp
+      && !Object.keys(state.fx.comp).length && !state.compThumbnailPreview && !state.compUpload""")
+    page.evaluate("window.runOnly=true")
+    footer.locator("#findTrackArt").tap()
+    page.wait_for_function("()=>state.reviewJobId==='search-k1' && !state.launchActive")
+    footer.locator("#previousTrack").tap()
+    page.wait_for_function("()=>state.fallbackTrack?.key==='k0' && !state.launchStopping")
+    page.evaluate("startReview()")
+    page.locator("#displayStop").tap()
+    page.wait_for_function("()=>!state.queuedDecision && !state.launchStopping")
+    assert review.is_hidden() and not review.text_content()
+    assert page.evaluate("stops") == [dict(action="cancel", id="search-"+key) for key in ("k0", "k1", "k0")]
+    assert page.evaluate("saves.length===2 && checks===previousChecks")
+    page.close()
+
+
+def check_artist_comp_after_save(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 960}, has_touch=True)
+    page.set_default_timeout(5000)
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("()=>typeof renderCompWorkspace==='function' && !!state.server")
+    page.evaluate("""()=>{
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write",comp_report_policy:{classification:{track_rows:{green:{},blue:{}}}}};
+      state.editorMode="artist"; state.libraryMode="artists";
+      state.artist={id:"dre",name:"Dr. Dre",albums:[]};
+      const track=key=>({key,title:key,file:key+".mp3",artist:"Dr. Dre",side:1200,width:1200,height:1200,
+        image:"/fresh?"+key,status:"blue",completed:false,artwork_present:true});
+      state.compReportVisible=true;
+      const earlier={...track("earlier"),status:"green",completed:true};
+      state.compGroups=[{id:"a",name:"2000",tracks:[earlier,track("first"),track("second")]},
+                        {id:"b",name:"1993",tracks:[track("third")]}];
+      const original=window.fetch;
+      window.writes=[];
+      window.cancels=[];
+      window.fetch=async(url,opts)=>{
+        const key=new URL(url,location.href).searchParams.get("key");
+        const saved={status:"green",completed:true,width:1200,height:1200,artwork_present:true};
+        if(url.startsWith("/api/fallback/track-status?")) return Response.json(saved);
+        if(url.startsWith("/api/fallback/track?")) return Response.json({...track(key),image:"/fresh?"+key+writes.length});
+        if(url==="/api/jobs" && opts?.method==="POST"){
+          window.job={...JSON.parse(opts.body),id:"find",state:"running",progress:{}};
+          return Response.json({id:job.id});
+        }
+        if(url==="/api/jobs/action"){
+          const action=JSON.parse(opts.body);
+          if(action.action==="cancel"){
+            cancels.push(action);
+            job.state="cancelled";
+            return Response.json({});
+          }
+          writes.push(JSON.parse(action.value).action);
+          job.state="running";
+          return Response.json({});
+        }
+        if(url==="/api/artist/comp-embed"){
+          writes.push(JSON.parse(opts.body).track_key);
+          return Response.json({...saved,image:"/fresh?direct"});
+        }
+        if(url==="/api/jobs") return Response.json([job]);
+        if(url==="/api/jobs/control-state") return Response.json({});
+        return original(url,opts);
+      };
+      postPreview=async()=>({image:"/fresh?prepared",width:1200,height:1200,prepared_id:"p",sha256:"digest"});
+      renderHero();renderCompWorkspace();renderReview();displayProfiles.sync();
+    }""")
+    page.locator("#needsArt").tap()
+    page.locator(".fallback-track:visible").first.tap()
+    page.wait_for_function("()=>state.compTrack?.key==='first'")
+    footer = page.locator("#taskCommit")
+
+    def check_footer(position):
+        assert footer.locator("#findTrackArt").is_visible() and footer.locator("#findTrackArt").is_enabled()
+        assert footer.locator("#revertArt").inner_text() == "Reset Art"
+        assert footer.locator("#writeButton").is_disabled()
+        assert footer.locator("#trackPosition").inner_text() == position
+        controls = ["findTrackArt", "revertArt", "previewFiles", "reportClose", "previousTrack", "nextTrack", "writeButton"]
+        assert footer.locator("button:visible").evaluate_all(
+            "(buttons,ids)=>buttons.map(b=>b.id).filter(id=>ids.includes(id))", controls) == controls
+        assert footer.evaluate("el=>el.scrollWidth<=el.clientWidth")
+
+    check_footer("1 / 3")
+    # The final prompt can belong to a multi-track Artist review even
+    # when other tracks in the report remain eligible for Save COMP.
+    page.evaluate("""()=>{
+      window.job={id:"review",kind:"comp",payload:{artist_id:"dre",album_id:"a",
+        track_keys:["earlier","first"],comp_review_id:"batch"},
+        state:"waiting",progress:{prompt:{nonce:"n"}}};
+      state.jobs=[job]; state.reviewJobId=job.id; state.reviewJobState=job.state;
+      state.compPreviewMode=false;
+      state.queuedDecision={jobId:job.id,nonce:"n",jobKind:"comp",kind:"musicbrainz-results",
+        payload:job.payload,context:{album_id:"a",track_key:"first"},options:[],selectedExisting:0,
+        existingArtwork:[{image:"/fresh?choice",candidateNumber:1,title:"Album"}]};
+      pollJobs=()=>performJobsPoll();
+      renderCompWorkspace();renderMusicBrainzWorkspace();renderReview();displayProfiles.sync();
+    }""")
+    footer.locator("#writeButton").tap()
+    page.wait_for_function("()=>writes.length===1 && !state.writePending && !!state.pendingCompWrite")
+    assert page.locator("#reportWheel").is_hidden()
+    assert page.locator("#needsArt").get_attribute("aria-pressed") == "true"
+    page.evaluate("async()=>{job.state='done';await performJobsPoll()}")
+    page.wait_for_function("()=>!state.pendingCompWrite")
+    assert page.locator("#reportWheel").is_hidden()
+    assert page.evaluate("()=>state.compPreviewMode && state.compTrack?.image==='/fresh?first1'")
+    assert page.locator("#allTracks").get_attribute("aria-pressed") == "true"
+    assert page.locator("#needsArt").inner_text().endswith("(2)")
+    check_footer("2 / 4")
+
+    # Find artwork must target the selected Artist track. Navigating away
+    # stops only that search and keeps the filtered list in sync.
+    page.locator("#needsArt").tap()
+    page.locator(".fallback-track:visible").first.tap()
+    page.wait_for_function("()=>state.compTrack?.key==='second'")
+    check_footer("1 / 2")
+    footer.locator("#findTrackArt").tap()
+    page.wait_for_function("()=>job.id==='find' && !state.launchActive")
+    assert page.evaluate("job.payload") == dict(artist_id="dre", album_id="a", track_keys=["second"], find_artwork=True)
+    footer.locator("#nextTrack").tap()
+    page.wait_for_function("()=>state.compTrack?.key==='third' && !state.launchStopping")
+    assert page.evaluate("cancels") == [dict(action="cancel", id="find")]
+    check_footer("2 / 2")
+    footer.locator("#previousTrack").tap()
+    page.wait_for_function("()=>state.compTrack?.key==='second'")
+
+    # Editing an existing thumbnail directly also returns to the saved track.
+    page.locator("#upscaleButton").tap()
+    page.wait_for_function("()=>!!state.compThumbnailPreview")
+    footer.locator("#writeButton").tap()
+    page.wait_for_function("()=>writes.length===2 && !state.writePending")
+    assert page.locator("#reportWheel").is_hidden()
+    assert page.evaluate("()=>state.compTrack?.image==='/fresh?direct'")
+    assert page.locator("#needsArt").inner_text().endswith("(1)")
+    check_footer("3 / 4")
+    footer.locator("#nextTrack").tap()
+    page.wait_for_function("()=>state.compTrack?.albumId==='b' && state.compTrack.key==='third'")
+    assert page.evaluate("writes") == ["webgui-embed-candidate", "second"]
+    page.close()
+
+
+def check_artist_theme(page):
+    # The tablet used to temporarily take the status out of the layout
+    # on a save notice, then hide it entirely on the next preview.
+    page.evaluate("""async ()=>{
+      const bar=$("status"), workspace=document.querySelector(".workspace");
+      for(const [intensity,lines] of [["Mild",2],["Full",3],["Aggressive",3],["Off",0]]){
+        applyStatusBarPreferences({intensity,position:"Middle",size:"Medium"});
+        const top=workspace.getBoundingClientRect().top;
+        for(const [msg,type] of [["Artwork written","ready"],["Upscale preview · Portrait","ready"],
+                                 ["Writing","busy"],["Error","error"]]){
+          setStatus(msg,type);
+          await Promise.resolve();
+          const rect=bar.getBoundingClientRect();
+          const rows=Array.from(bar.querySelectorAll(".workspace-status-row")).filter(x=>x.offsetHeight);
+          if(rect.width!==innerWidth || rect.bottom>top || workspace.getBoundingClientRect().top!==top
+             || rows.length!==lines || !bar.querySelector(".status-rail").offsetHeight)
+            throw Error(intensity+" status moved or lost rows on "+msg);
+        }
+      }
+    }""")
+    # Check the rendered shade on the actual composited surface, including
+    # the selected artist background. The classification data stays intact.
+    page.evaluate("""()=>{
+      state.server.media_classification={types:{artist_complete:"ARTIST",album_name_cover_present:"ALBUM"},
+        ranks:{artist_complete:1,album_name_cover_present:2},disabled:{},
+        colors:{artist_complete:["#1BD4FA"],album_name_cover_present:["#FFD65A"]}};
+      const list=$("artistList");
+      list.replaceChildren();
+      list.classList.add("expanded");
+      appendArtistRow(list,{...state.artist,albums:1,missing_artist_art:false,all_albums_complete:true});
+      list.append(albumRow({id:"1",name:"Super Hits",tracks:10,static_cover_found:true},true));
+      list.querySelector(".status-orbit").classList.add("selected");
+      $("displayQueue").style.setProperty("--stage-ready","#32DDA0");
+      applyDatabaseMonitor({text:"Postgres",color:"#32DDA0"});
+      $("quickTheme").value="light";
+      $("quickTheme").dispatchEvent(new Event("change"));
+      const ctx=document.createElement("canvas").getContext("2d",{willReadFrequently:true});
+      function luminance(){
+        const [r,g,b]=Array.from(ctx.getImageData(0,0,1,1).data,
+          x=>x<=10?x/3294.6:((x/255+.055)/1.055)**2.4);
+        return .2126*r+.7152*g+.0722*b;
+      }
+      for(const selector of [".library-row .row-copy strong",".library-row .row-copy small",
+          ".album-row .row-copy strong","#displayQueue","#selectedQuality","#artistsTab",
+          "#selectedArt .selected-artist","#selectedArt .selected-banner","#uploadArtwork"]){
+        const el=document.querySelector(selector), layers=[];
+        if(!el?.offsetWidth) throw Error("Missing label "+selector);
+        for(let a=el;a;a=a.parentElement) layers.unshift(getComputedStyle(a).backgroundColor);
+        for(const layer of ["white",...layers]){ctx.fillStyle=layer;ctx.fillRect(0,0,1,1)}
+        const bg=luminance();
+        ctx.fillStyle=getComputedStyle(el).color;ctx.fillRect(0,0,1,1);
+        const ratio=(bg+.05)/(luminance()+.05);
+        if(ratio<4.5) throw Error(selector+" Light contrast "+ratio);
+      }
+      $("quickTheme").value="default";
+      $("quickTheme").dispatchEvent(new Event("change"));
+      if(getComputedStyle(list.querySelector(".row-copy strong")).color!=="rgb(27, 212, 250)"
+        ||getComputedStyle(list.querySelector(".album-row strong")).color!=="rgb(255, 214, 90)")
+        throw Error("Theme switch changed the classification colors");
+    }""")
 
 
 def check_review_navigation(browser):
@@ -358,7 +798,7 @@ def check_review_navigation(browser):
     assert page.locator("#albumGrid .album-card").count() == 1
     assert "Soundtrack" in page.locator("#albumGrid").inner_text()
     page.evaluate("""async ()=>{
-      state.libraryMode="artists";state.artist={id:"artist",name:"Act",albums:[]};
+      state.libraryMode="artists";state.artist={id:"artist",name:"Act",navidrome_connected:true,albums:[]};
       enterArtistArt();
       const old=window.fetch;
       window.fetch=async url=>url==="/api/search/artist"
@@ -366,15 +806,35 @@ def check_review_navigation(browser):
       try {await searchArtist()} finally {window.fetch=old}
     }""")
     assert page.locator("#themedPackaging").get_attribute("aria-pressed") == "true"
+    # Resizing the source pane should put four equally padded actions into
+    # one row or two pairs without pushing the labels into the rounded ends.
+    for pane, rows in ((562, 1), (390, 2)):
+        assert page.evaluate("""([width,rows])=>{
+          $("taskEditor").style.setProperty("--tablet-review",width+"px");
+          const fits=(id,count,lines)=>{
+            const host=$(id);
+            const actions=[...host.querySelectorAll("button")].filter(b=>b.offsetHeight);
+            return actions.length===count && host.scrollWidth<=host.clientWidth &&
+              new Set(actions.map(b=>b.offsetTop)).size===lines &&
+              actions.every(b=>Math.abs(b.offsetWidth-actions[0].offsetWidth)<=1
+                && parseFloat(getComputedStyle(b).paddingInlineStart)>=8
+                && b.scrollWidth<=b.clientWidth && b.scrollHeight<=b.clientHeight);
+          };
+          return fits("candidateActions",4,rows) && fits("packageOptions",3,1) && fits("taskCommit",3,1);
+        }""", [pane, rows])
+    page.evaluate('$("taskEditor").style.removeProperty("--tablet-review")')
     page.locator("#themedPackaging").tap(timeout=3000)
     assert not page.evaluate("state.themedPackaging")
     page.locator("#partTabs [data-part=artist]").tap(timeout=3000)
     page.locator("#partTabs [data-part=package]").tap(timeout=3000)
     assert not page.evaluate("state.themedPackaging")
+    check_artist_theme(page)
     page.close()
 
 
 def exercise(browser):
+    check_all_tracks_editor(browser)
+    check_artist_comp_after_save(browser)
     check_review_navigation(browser)
     check_album_assist(browser)
     check_edited_artwork(browser)
@@ -473,6 +933,7 @@ def exercise(browser):
         assert results.count() == 3 and results.first.get_attribute("data-release-index") == "2"
         assert results.first.get_attribute("aria-pressed") == "true"
         assert results.locator("strong").first.inner_text() == "The One Who Really Loves You"
+        check_action_tints(page.locator("#musicbrainzReview .musicbrainz-release-actions button"))
         page.locator("#musicbrainzReview .musicbrainz-filter select").last.select_option(label="Album")
         assert results.count() == 1 and results.first.get_attribute("data-release-index") == "2"
 
@@ -502,7 +963,7 @@ def exercise(browser):
       && $("processingDetail").textContent.includes("MusicBrainz cover")
       && $("musicbrainzButton").getAttribute("aria-disabled")==="true" """)
     page.evaluate("""()=>{
-      $("musicbrainzReview").querySelector(".musicbrainz-advanced").click();
+      $("musicbrainzReview").querySelector(".musicbrainz-menu").click();
       if ($("advancedDialog").open) throw Error("Advanced search during preview");
       $("musicbrainzButton").click();
     }""")
@@ -510,8 +971,9 @@ def exercise(browser):
     page.evaluate("""()=>{window.fetch=beforePreview; finishPreview(Response.json({image:""}))}""")
     page.wait_for_function("()=>!processingBlocked()",timeout=3000)
 
-    page.locator("#musicbrainzReview .musicbrainz-advanced").evaluate("b=>b.click()")
+    page.locator("#musicbrainzReview .musicbrainz-menu").evaluate("b=>b.click()")
     assert page.locator("#advancedDialog").is_visible()
+    page.locator("#advancedDialog").get_by_text("MB Advanced", exact=True).click()
     page.locator("#advancedDialog [name=artist]").fill("Artist")
     assert page.locator("#advancedDialog .advanced-submit").is_enabled()
     page.locator("#closeAdvanced").click()
@@ -566,7 +1028,8 @@ def exercise(browser):
     variant = page.locator(".musicbrainz-existing-card").filter(has_text="Symbol album")
     assert "Review cover · title variant" in variant.inner_text()
     assert variant.locator("button").all_text_contents() == ["Use cover"]
-    assert page.locator("#musicbrainzReview").get_by_text("Search MusicBrainz", exact=True).count() == 1
+    assert page.locator("#musicbrainzReview").get_by_text("Search MusicBrainz", exact=True).count() == 0
+    assert page.locator("#musicbrainzReview .musicbrainz-menu").inner_text() == "MusicBrainz"
     assert buttons.all_text_contents() == ["Prefer for matches (2)", "Prefer for matches (1)"]
     # Non-library collections share the COMP editor, never local preference
     # authority. Picking album four posts its prompt index, not a title or URL.
@@ -575,7 +1038,7 @@ def exercise(browser):
       decision.context.candidate_results={offer_nl:true, candidates:[{}],
         albums:["Artist Releases","Soundtracks","Various Artists","Live / Compilations"].map((group,i)=>
           ({group,title:"Edition "+i,artist:"Act",edition:"US",album_key:String(i)}))};
-      decision.existingArtwork.push({kind:"cover",title:"Album picture",candidateNumber:1,
+      decision.existingArtwork.push({kind:"cover",title:"Album picture",candidateNumber:1,group:"Artist Releases",
         source:"iTunes",artist:"Act",album_ref:candidateAlbumRef({title:"Album picture",artist:"Act"}),
         width:1500,height:1500,image:"/fresh",edition:"US · +10.0s · review"});
       window.realSubmit=submitQueuedDecision;
@@ -583,6 +1046,11 @@ def exercise(browser):
       renderMusicBrainzWorkspace();
     }""")
     picker = page.locator("#musicbrainzReview .comp-song-albums")
+    page.locator("#musicbrainzReview .musicbrainz-menu").evaluate("b=>b.click()")
+    options = page.locator("#advancedDialog .mb-options")
+    assert options.locator("a,button").all_text_contents() == ["MB INFO", "MB Search", "MB Advanced"]
+    options.get_by_text("MB Search", exact=True).click()
+    page.wait_for_function("()=>window.songAction==='m' && !$('advancedDialog').open", timeout=3000)
     assert page.locator("#musicbrainzReview .song-search").all_text_contents() == [
         "Find album artwork", "Search iTunes NL"]
     assert page.locator("#musicbrainzReview .artwork-source[data-provider=itunes]").count() == 1
@@ -590,14 +1058,36 @@ def exercise(browser):
         "items => new Set(items.map(el => getComputedStyle(el).font)).size") == 1
     assert picker.locator("optgroup").evaluate_all("rows=>rows.map(x=>x.label)") == [
         "Artist Releases", "Soundtracks", "Various Artists", "Live / Compilations"]
+    page.evaluate("""() => {
+      state.queuedDecision.context.candidate_results.preview_range={first:1,last:10,total:12,album_key:"0"};
+      renderMusicBrainzWorkspace();
+    }""")
+    pages = page.locator("#musicbrainzReview .comp-cover-pages")
+    assert pages.locator("strong").inner_text() == "iTunes · 1–10 of 12"
+    assert pages.locator("button").first.is_disabled()
+    assert page.locator("#musicbrainzReview .comp-cover-group").inner_text() == "Artist Releases"
+    pages.locator("button").last.evaluate("b=>b.click()")
+    page.wait_for_function("()=>window.songAction==='__comp_next__'")
+    page.evaluate("""() => {
+      state.queuedDecision.context.candidate_results.preview_range={first:11,last:12,total:12,album_key:"2"};
+      renderMusicBrainzWorkspace();
+    }""")
+    assert picker.locator("select").input_value() == "3"
+    assert pages.locator("button").last.is_disabled()
+    pages.locator("button").first.evaluate("b=>b.click()")
+    page.wait_for_function("()=>window.songAction==='__comp_previous__'")
     picker.locator("select").evaluate("el=>{el.selectedIndex=3;el.onchange()}")
     picker.locator("button").evaluate("button=>button.click()")
     page.wait_for_function("()=>window.songAction==='__comp_album_4__'", timeout=3000)
     page.evaluate("""() => {
+      delete state.queuedDecision.context.candidate_results.preview_range;
+      state.queuedDecision.context.can_return_previews=true;
       Object.assign(state.queuedDecision.context.candidate_results,
         {selected_album:"3",more_album_sources:true});
       renderMusicBrainzWorkspace();
     }""")
+    assert pages.count() == 0
+    assert page.locator("#musicbrainzReview").get_by_text("← Album previews", exact=True).count() == 1
     assert picker.locator("button").inner_text() == "More via MusicBrainz"
     picker.locator("select").evaluate("el=>{el.selectedIndex=0;el.onchange()}")
     assert picker.locator("button").inner_text() == "Find album artwork"
@@ -683,6 +1173,7 @@ def exercise(browser):
     dialog.wait_for(timeout=4000)
     assert page.evaluate("requests.map(r=>r.url)") == ["/api/comp/local-matches"]
     selected = dialog.locator(".local-match-track input")
+    check_action_tints(dialog.locator(".local-match-tools button"))
 
     def checked():
         return selected.evaluate_all("rows=>rows.map(r=>r.checked)")

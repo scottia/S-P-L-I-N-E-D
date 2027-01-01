@@ -123,6 +123,7 @@ function processingBlocked(job = processingQueueJob()) {
 }
 
 function processingControlBlocked(control, blocked) {
+  if (control.matches("#previousTrack, #nextTrack, " + processingTracks) && allTracksSearchId()) return false;
   if (control.id === "searchButton" && (artistArtworkActive() || findingAlbumArt())) return false;
   if (["writeButton", "upscaleButton"].includes(control.id) && artistArtworkSelection()) return false;
   if (control.textContent === "STOP PROCESS") return false;
@@ -238,7 +239,7 @@ function renderProcessingStatus() {
   document.querySelectorAll("[data-processing-control]").forEach(update);
   if (compRowView && !$("reportSummary").hidden) syncReportWheel();
   // All track buttons share a lock. Never rescan the job history per row.
-  const tracksBlocked = blocked || !!job;
+  const tracksBlocked = (blocked || !!job) && !allTracksSearchId();
   if (tracksBlocked !== trackControlsBlocked) {
     trackControlsBlocked = tracksBlocked;
     document.querySelectorAll(processingTracks).forEach(row => setBlocked(row, tracksBlocked));
@@ -813,6 +814,7 @@ async function writeArtwork() {
   const fullComp = state.editorMode === "fallback";
   if (artistComp || fullComp) {
     const selectedScope = currentCompSelectionScope();
+    const keepEditor = usesAllTracksEditor();
     const track = artistComp ? state.compTrack : state.fallbackTrack;
     const image = uploadedCompArtwork()?.image || track?.image;
     if (!track || !image) throw new Error("Select a COMP track with artwork before embedding it");
@@ -841,7 +843,8 @@ async function writeArtwork() {
     state.compThumbnailPreview = null; state.pendingCompWrite = null;
     if (typeof renderPanes === "function") renderPanes();
     if (typeof renderReview === "function") renderReview();
-    const finished = result.completed && typeof displayProfiles !== "undefined" && displayProfiles.finishCompResults(selectedScope);
+    const finished = result.completed && typeof displayProfiles !== "undefined"
+      && displayProfiles.finishCompResults(selectedScope, keepEditor);
     setStatus(result.completed
       ? `Embedded COMP track · ${result.file} · ${result.width} × ${result.height}` + (finished ? " · COMP Report complete" : "")
       : result.musicbrainz_retry ? `Artwork embedded · ${result.musicbrainz_retry.message} · Retry verification without uploading again`
@@ -990,7 +993,8 @@ renderReview = function () {
   }
   if (compContext && (state.writePending || compWritePending)) $("upscaleButton").disabled = true;
   if (unchangedCompPreview()) $("writeButton").disabled = true;
-  $("writeButton").hidden = !!(compContext && !decision && unchangedCompPreview() && !writePending && !compWritePending);
+  $("writeButton").hidden = !!(compContext && !usesAllTracksEditor() && !decision &&
+    unchangedCompPreview() && !writePending && !compWritePending);
   $("writeNotice").hidden = true;
 };
 function configureMusicBrainzRetry(button, info, retry) {
@@ -1215,9 +1219,10 @@ async function skipQueuedAlbum() {
   if (state.queuedDecision?.jobKind !== "scan") throw new Error("No Album scan is waiting to be skipped");
   await submitQueuedDecision("k");
 }
-async function enqueueComp(albumId, keys, artistId = "", signal = null) {
+async function enqueueComp(albumId, keys, artistId = "", signal = null, findArtwork = false) {
   const payload = {album_id: albumId, track_keys: [...keys]};
   if (artistId) payload.artist_id = artistId;
+  if (findArtwork) payload.find_artwork = true;
   state.sourceDiagnostics = [];
   // Let an in-flight enqueue return its job id even after STOP. Aborting the
   // fetch can lose that id after the server accepted the job, leaving unseen
@@ -1828,7 +1833,7 @@ async function reviewLocalMatches(targets, signal, localOnly = false) {
 }
 
 
-async function launchFallback(signal = null, trackKey = "", pending = null) {
+async function launchFallback(signal = null, trackKey = "", pending = null, findArtwork = false) {
   if (!state.album) { setStatus("Select a COMP Album to review"); return; }
   if (!trackKey && !pending && state.compFilter !== "needsArt") { setStatus("Open Needs art to launch review"); return; }
   if (state.server?.mode === "read") { setStatus("COMP review requires Write mode"); return; }
@@ -1836,7 +1841,7 @@ async function launchFallback(signal = null, trackKey = "", pending = null) {
   if (!targets.length) { setStatus("No unfinished tracks are ready to review"); return; }
   if (!trackKey && await reviewLocalMatches(targets, signal)) return;
   state.fallbackPreviewMode = false;
-  await enqueueComp(state.album.id, targets.map(track => track.key), "", signal);
+  await enqueueComp(state.album.id, targets.map(track => track.key), "", signal, findArtwork);
 };
 async function launchArtistComp(signal = null, target = null, pending = null) {
   if (!state.artist || !state.compReportVisible) throw new Error("Open this Artist's COMP Report before launching work");
@@ -1854,7 +1859,8 @@ async function launchArtistComp(signal = null, target = null, pending = null) {
   const result = target
     ? await post(
       "/api/jobs",
-      {kind: "comp", payload: {artist_id: artistId, album_id: groups[0].id, track_keys: groups[0].keys}},
+      {kind: "comp", payload: {artist_id: artistId, album_id: groups[0].id, track_keys: groups[0].keys,
+        ...(target.findArtwork ? {find_artwork:true} : {})}},
     )
     : await post("/api/jobs/comp-batch", {
       artist_id: artistId,
@@ -1889,7 +1895,8 @@ async function launchCandidateWork(signal = null) {
 }
 async function stopCandidateWork(related = null) {
   if (state.launchStopping) return;
-  abortCompReads();
+  const singleId = allTracksSearchId();
+  if (!singleId) abortCompReads();
   state.stopGeneration = (state.stopGeneration || 0) + 1;
   const request = state.selectionRequest;
   const batch = typeof displayProfiles !== "undefined" && state.jobs.some(displayProfiles.ownsBatch);
@@ -1917,22 +1924,34 @@ async function stopCandidateWork(related = null) {
   const ids = new Set(jobs.map(job => job.id));
   if (state.queuedDecision?.jobId) ids.add(state.queuedDecision.jobId);
   const standalone = (direct || cover) && !ids.size && !batch;
-  const cancels = related || standalone ? [] : [
+  const cancels = singleId || related || standalone ? [] : [
     post("/api/jobs/action", {action: "cancel", kind: "scan"}),
     post("/api/jobs/action", {action: "cancel", kind: "comp"}),
   ];
   const outcomes = await Promise.allSettled([cancelDirectSearch(direct), cancelDirectSearch(cover), ...cancels,
     ...[...ids].map(id => post("/api/jobs/action", {action: "cancel", id})),
   ]);
+  if (singleId && state.queuedDecision?.jobId === singleId)
+    state.compReleaseReview?.picks.delete(compReviewTrack(state.queuedDecision));
   if (state.queuedDecision?.jobKind === "direct-musicbrainz") clearQueuedDecision();
   else if (["scan", "comp"].includes(state.queuedDecision?.jobKind)) state.queuedDecision = null;
   if (jobs.some(job => job.id === state.reviewJobId)) { state.reviewJobId = null; state.reviewJobState = ""; }
-  state.launchActive = false; state.launchStopping = false; state.launchAbort = null; state.activeCompLaunch = "";
   state.pendingMusicBrainzExisting = null;
+  if (singleId) {
+    discardCompEdits();
+    state.candidates = [];
+    state.sourceDiagnostics = [];
+    state.compare.clear();
+    if (state.compReportVisible) state.compPreviewMode = true;
+    else state.fallbackPreviewMode = true;
+    renderMusicBrainzWorkspace();
+    renderCandidates(); renderWorkspace();
+  }
   // Do not depend on the periodic poll here: it may already be in flight and
   // its re-entry guard would leave the just-cancelled jobs looking active.
   // Read the queue back immediately so the same button returns to LAUNCH.
   const latestJobs = standalone ? null : await api("/api/jobs").catch(() => null);
+  state.launchActive = false; state.launchStopping = false; state.launchAbort = null; state.activeCompLaunch = "";
   if (Array.isArray(latestJobs)) {
     state.jobs = latestJobs;
     renderQueue();
@@ -1946,7 +1965,7 @@ async function stopCandidateWork(related = null) {
   // A cancelled batch may already have committed one or more verified tracks.
   // Rebuild the open report from durable state before returning its controls
   // to LAUNCH so colors and counts cannot retain the pre-run snapshot.
-  if (!standalone) await refreshOpenCompReport();
+  if (!standalone && !singleId) await refreshOpenCompReport();
   renderCandidates(); renderHero(); renderWorkspace(); renderReview();
   setProcessingOutcome("Stopped", "Album or COMP processing stopped");
   setStatus("Processing stopped");
@@ -2017,8 +2036,8 @@ async function activateCompTrackWork(target) {
   state.launchActive = true; state.launchStopping = false; state.launchAbort = controller; state.activeCompLaunch = identity;
   renderCandidateLaunchControl(); renderHero();
   try {
-    if (target.artistId) await launchArtistComp(controller.signal, {albumId: target.albumId, trackKey: target.trackKey});
-    else await launchFallback(controller.signal, target.trackKey);
+    if (target.artistId) await launchArtistComp(controller.signal, target);
+    else await launchFallback(controller.signal, target.trackKey, null, target.findArtwork);
   } catch (error) {
     if (error?.name !== "AbortError") throw error;
   } finally {
@@ -2330,6 +2349,12 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
   if (state.queuedDecisionPending) return;
   const decision = state.queuedDecision;
   if (!decision) throw new Error("This queued decision is no longer current");
+  // Remember the originating tab before the final Needs art status
+  // refresh can automatically switch the report back to All Tracks.
+  if (embeddingComp && state.pendingCompWrite?.jobId === decision.jobId) {
+    state.pendingCompWrite.keepEditor = usesAllTracksEditor();
+    state.pendingCompWrite.trackKey = queuedCompDecisionScope(decision)?.track_key;
+  }
   const scanPromptWasReplaced = () => decision.jobKind === "scan"
     && (state.queuedDecision?.jobId !== decision.jobId || state.queuedDecision?.nonce !== decision.nonce);
   state.queuedDecisionPending = true;
@@ -2387,7 +2412,9 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
       const skipped = compReportGroups().find(group => group.id === scope.album_id)?.tracks.find(t => t.key === scope.track_key);
       if (skipped && !compTrackVerified(skipped)) skipped.skipped = true;
       setStatus("Track skipped · keeping the current artwork", "busy");
-    } else if (value === "__retry_sources__" || String(value).startsWith("__comp_album_")) {
+    } else if (["__comp_next__", "__comp_previous__", "__comp_back__"].includes(value)) {
+      setStatus("Loading album previews · " + track, "busy");
+    } else if (value === "__retry_sources__" || String(value).startsWith("__comp_album_") || value === "__comp_nl__") {
       setStatus("Searching candidate sources · " + track, "busy");
     } else if (musicBrainz) {
       const subject = track ? " · " + track : "";
@@ -2417,6 +2444,7 @@ async function selectExistingMusicBrainzArtwork(index) {
   if (checkPreferredCompTrack(decision, index)) return submitQueuedDecision("m");
   clearCompDerivedPreview();
   decision.selectedExisting = index;
+  if (existing.candidateNumber && existing.album_key) decision.songAlbum = existing.album_key;
   decision.selectedResult = null;
   if (existing.candidateNumber || (typeof displayProfiles !== "undefined" && displayProfiles.adaptive())) {
     decision.selected = null;
@@ -2910,9 +2938,12 @@ async function refreshQueuedAlbumAfterSave(job = null) {
         const {image, width, height, bytes} = saved;
         Object.assign(selected, {image, width, height, bytes});
         renderCompWorkspace();
-        if (state.pendingCompWrite?.jobId === job.id && trackKeys.length === 1) {
+        // An Artist review can end on the last saved track of a multi-track album.
+        const pending = state.pendingCompWrite;
+        if (pending?.jobId === job.id && (artistId ? pending.trackKey === selected.key : trackKeys.length === 1)) {
           if (artistId) state.compPreviewMode = true;
           else state.fallbackPreviewMode = true;
+          return pending.keepEditor && !!image;
         }
       }
       return;
@@ -3319,7 +3350,8 @@ async function performJobsPoll(background = false) {
         if (job.state === "done") {
           const submitted = job.kind === "comp" ? currentCompSelectionScope() : null;
           const selection = state.selectionRequest, report = state.compReportRequest;
-          try { await refreshQueuedAlbumAfterSave(job); }
+          let keepEditor = false;
+          try { keepEditor = await refreshQueuedAlbumAfterSave(job); }
           finally {
             finishQueuedCompWrite(job);
             if (job.kind === "comp") { renderPanes(); renderReview(); }
@@ -3352,7 +3384,7 @@ async function performJobsPoll(background = false) {
             const inScope = !submitted || (submitted.artist_id === scopeArtistId &&
               submitted.album_id === job.payload?.album_id && job.payload?.track_keys?.includes(submitted.track_key));
             // A prior skip in this job must not leave its final verified track open for another write.
-            const finished = sameReport && inScope && !nextComp && displayProfiles.finishCompResults(submitted);
+            const finished = sameReport && inScope && !nextComp && displayProfiles.finishCompResults(submitted, keepEditor);
             if (sameReport) renderCompWorkspace();
             setStatus(finished ? "COMP Report complete · all tracks verified" :
               unresolved ? `${unresolved} track(s) skipped or unresolved · check All tracks` :
