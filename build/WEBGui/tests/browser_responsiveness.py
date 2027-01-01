@@ -186,12 +186,23 @@ def check_artwork_presets(browser):
     page.wait_for_function("() => typeof renderArtworkEnhancement === 'function' && !!state.server")
     page.evaluate("""() => {
       const panel = document.createElement("div");
+      panel.className = "settings-dialog";
       document.body.append(panel);
       renderArtworkEnhancement(panel, {}, (index,preset,graphical) => {
         graphical.adjustment_presets[index] = preset;
         applyGraphicalEnhancement(graphical);
         window.savedPreset = preset;
       });
+      const root=document.documentElement, base=root.dataset.theme;
+      root.dataset.theme="light";
+      const label=panel.querySelector(".preset-choice>span"), slider=panel.querySelector(".enhancement-default-slider label");
+      const sample=document.createElement("span");
+      sample.style.color="var(--yellow)";
+      panel.append(sample);
+      if(![label,slider].every(el=>getComputedStyle(el).color===getComputedStyle(sample).color))
+        throw Error("Light settings labels bypassed the palette");
+      sample.remove();
+      root.dataset.theme=base;
       panel.querySelectorAll(".preset-choice input")[1].click();
       const name = panel.querySelector('[aria-label="Custom A preset name"]');
       if(name.maxLength !== 20) throw Error("preset name length");

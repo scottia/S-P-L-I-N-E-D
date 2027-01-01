@@ -864,7 +864,10 @@ html[data-theme=light] .top-genres,html[data-theme=light] .top-songs-copy{text-s
 .backup-reset-dialog .preset-choice,.backup-reset-dialog .settings-subcopy{margin-top:8px}
 .filter-customization-heading{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 16px}
 .settings-dialog :is(.dialog-heading h2,.settings-nav-title,.settings-content-header h3,.settings-fields h4,.settings-fields h5,.settings-fields h6,.diagnostic-heading>strong){color:var(--violet)}
-.settings-dialog :is(.setting-field>span:first-child,.settings-provider-picker>span:first-child,.status-bar-control>span,.enhancement-default-slider label,.preset-choice>span,.storage-row>strong){color:#ecc05f}
+.settings-dialog :is(.setting-field>span:first-child,.settings-provider-picker>span:first-child,.status-bar-control>span,.enhancement-default-slider label,.preset-choice>span,.storage-row>strong){color:var(--settings-label,#ecc05f)}
+html[data-theme=light] .settings-dialog{--settings-label:var(--yellow)}
+html[data-theme=light] .settings-source-mode.mode-album-only{color:color-mix(in srgb,var(--yellow) 72%,var(--danger))}
+html[data-theme=light] .audit-event-line:is(.severity-critical,.severity-error){color:var(--danger)}
 .settings-content{container-type:inline-size}
 :is(.settings-fields-library,.settings-fields-artwork-embedding)>.setting-field:not(.boolean-setting){
   width:min(100%,880px);grid-template-columns:210px minmax(0,620px);
