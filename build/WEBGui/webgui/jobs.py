@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from contextvars import Context
 from pathlib import Path
 from uuid import uuid4
 import json
@@ -178,6 +179,7 @@ class JobAdapter:
             state_to="waiting",
             request_status="waiting",
         )
+        check_embeds = self.kind == "scan"
         while not self.cancelled():
             with closing(self.queue.db.connect()) as db, db:
                 row = db.execute(
@@ -215,6 +217,22 @@ class JobAdapter:
                         request_status="accepted",
                     )
                     return value
+            # The scan owns this worker until the operator answers. Service
+            # only explicit single-album embeds while its prompt stays parked.
+            if self.kind == "scan" and (check_embeds or self.queue.wake.is_set()):
+                check_embeds = False
+                self.queue.wake.clear()
+                try:
+                    album = self.queue.claim(immediate_only=True)
+                except Exception:
+                    self.queue.wake.set()
+                else:
+                    if album:
+                        # Isolate the adapter, keeping the same worker, lease
+                        # and reentrant runtime guards. Never consume the nonce.
+                        Context().run(self.queue._execute, album)
+                        self.queue.wake.set()
+                        continue
             self.queue.stopped.wait(0.25)
         raise core.InteractionCancelled()
 
@@ -361,7 +379,7 @@ class JobQueue:
             rows = db.execute(
                 "SELECT *, xmin::text AS revision FROM web_jobs WHERE "
                 "state NOT IN ('done','failed','cancelled') "
-                "OR (kind='embed-album' AND state='failed') "
+                "OR (kind='embed-album' AND state='failed' AND progress->>'exited' IS DISTINCT FROM 'true') "
                 "OR id IN (SELECT id FROM web_jobs ORDER BY created_at DESC LIMIT 200) "
                 "ORDER BY created_at DESC"
             ).fetchall()
@@ -369,7 +387,9 @@ class JobQueue:
         for row in rows:
             if preview is not None and row["kind"] == "scan":
                 preview.attach(row)
-            if row["kind"] == "embed-album":
+            if row["kind"] == "embed-album" and not (
+                row["payload"].get("embed_now") and (row["state"] == "done" or row["progress"].get("exited"))
+            ):
                 row["payload"] = self.services.staged_album_status(row["payload"])
             row["created_at"] = row["created_at"].isoformat()
             row["updated_at"] = row["updated_at"].isoformat()
@@ -556,8 +576,8 @@ class JobQueue:
             # Staging is an immutable future embed decision, not cancellation
             # authority for an interactive Artist scan. The scan keeps its
             # current nonce and advances through the remaining selected
-            # Albums; staged embedding starts only after the explicit queue
-            # action can acquire the worker.
+            # Albums. Only an explicit single-album embed can run during
+            # the wait. Ordinary staged work still needs Start.
             self.audit_job(
                 job_id,
                 "job-transition",
@@ -706,18 +726,22 @@ class JobQueue:
             self.wake.set()
             return {"ok": True, **self.control_state()}
 
+        retry_row = None
         if action == "retry" and job_id:
             with closing(self.db.connect()) as db:
                 retry_row = db.execute(
-                    "SELECT kind,state,payload FROM web_jobs WHERE id=?", (job_id,)
+                    "SELECT kind,state,payload,progress FROM web_jobs WHERE id=?", (job_id,)
                 ).fetchone()
             if retry_row and retry_row["kind"] == "embed-album":
+                if retry_row["progress"].get("exited") or retry_row["state"] not in {"paused", "failed"}:
+                    raise ValueError("This Album job is no longer awaiting retry")
                 try:
                     self.services.validate_staged_album(retry_row["payload"])
                 except ValueError as error:
                     with closing(self.db.connect()) as db, db:
                         db.execute(
-                            "UPDATE web_jobs SET state='failed',error=?,updated_at=now() WHERE id=?",
+                            "UPDATE web_jobs SET state='failed',error=?,updated_at=now() "
+                            "WHERE id=? AND state IN ('failed','paused') AND progress->>'exited' IS DISTINCT FROM 'true'",
                             (str(error), job_id),
                         )
                     raise
@@ -790,11 +814,25 @@ class JobQueue:
                 if not result.rowcount:
                     raise ValueError("This decision is no longer current")
             elif action == "retry":
+                if retry_row and retry_row["kind"] == "embed-album" and retry_row["payload"].get("embed_now"):
+                    # Serialize with enqueue. Never replay an older snapshot
+                    # after the owner has staged a new cover for this album.
+                    album_id = retry_row["payload"]["album_id"]
+                    db.raw.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("embed-album:" + album_id,),
+                    )
+                    if db.execute(
+                        "SELECT 1 FROM web_jobs WHERE kind='embed-album' AND payload->>'album_id'=? "
+                        "AND created_at > (SELECT created_at FROM web_jobs WHERE id=?) LIMIT 1",
+                        (album_id, job_id),
+                    ).fetchone():
+                        raise ValueError("A newer Album selection exists. Exit this earlier job.")
                 db.execute(
                     "UPDATE web_jobs SET state='queued',decision=NULL,"
                     "progress=CASE WHEN state='failed' THEN progress-'prompt'-'completed'-'message' "
                     "ELSE progress-'prompt' END,"
-                    "error='',updated_at=now() WHERE id=? AND state IN ('failed','paused')",
+                    "error='',updated_at=now() WHERE id=? AND state IN ('failed','paused') "
+                    "AND progress->>'exited' IS DISTINCT FROM 'true'",
                     (job_id,),
                 )
             elif action in {"pause", "cancel"}:
@@ -815,6 +853,19 @@ class JobQueue:
                         "UPDATE web_jobs SET state=?,updated_at=now() WHERE state NOT IN ('done','failed','cancelled')",
                         (state,),
                     )
+            elif action == "exit-album":
+                # Release this snapshot, preserving the failed outcome for
+                # classification in recent history. A concurrent retry wins or
+                # loses atomically and can never lose its running artwork.
+                row = db.execute(
+                    "UPDATE web_jobs SET progress=progress || jsonb_build_object('exited',true) "
+                    "WHERE id=? AND kind='embed-album' AND payload->>'embed_now'='true' "
+                    "AND state='failed' AND progress->>'exited' IS DISTINCT FROM 'true' RETURNING payload",
+                    (job_id,),
+                ).fetchone()
+                if not row:
+                    raise ValueError("This Album is no longer awaiting error review")
+                cleanup_payloads.append(row["payload"])
             elif action == "remove":
                 if not job_id:
                     raise ValueError("Choose a job")
@@ -880,7 +931,7 @@ class JobQueue:
             )
         return {"ok": True, **self.control_state()}
 
-    def claim(self, *, probe=False):
+    def claim(self, *, probe=False, immediate_only=False):
         # A manifest check may overlap artwork work. An index refresh and a
         # probe must still take turns comparing or publishing the manifest.
         with self.control_lock:
@@ -892,11 +943,12 @@ class JobQueue:
                     "UPDATE web_jobs SET state='running',updated_at=now() WHERE id=("
                     "SELECT id FROM web_jobs WHERE state='queued' AND (kind='index-probe')=%s "
                     "AND (%s=FALSE OR kind<>'embed-album') "
+                    "AND (%s=FALSE OR (kind='embed-album' AND payload->>'embed_now'='true')) "
                     "AND (kind<>'index-probe' OR NOT EXISTS (SELECT 1 FROM web_jobs "
                     "WHERE kind='index' AND state='queued')) "
                     "AND (%s=FALSE OR kind<>'index') "
                     "ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *",
-                    (probe, block_albums, self.active_index_kind == "index-probe"),
+                    (probe, block_albums, immediate_only, self.active_index_kind == "index-probe"),
                 ).fetchone()
             if job and job["kind"] in {"index", "index-probe"}:
                 self.active_index_kind = job["kind"]
@@ -934,7 +986,6 @@ class JobQueue:
 
     def run(self, *, probe=False):
         wake = self.probe_wake if probe else self.wake
-        other_wake = self.wake if probe else self.probe_wake
         if not probe:
             probe_thread = threading.Thread(
                 target=self.run, kwargs={"probe": True}, name="splined-web-index-probe", daemon=True
@@ -951,75 +1002,7 @@ class JobQueue:
                     wake.wait(15 if probe else 1)
                     wake.clear()
                     continue
-                self.audit_job(
-                    job["id"],
-                    "job-transition",
-                    stage="worker",
-                    state_from="queued",
-                    state_to="running",
-                    request_status="running",
-                )
-                adapter = JobAdapter(self, job["id"], str(job["kind"]))
-                try:
-                    # Keep configuration stable for the full queued operation,
-                    # but let an interactive scan release the media-write lock
-                    # while it waits for a browser decision.  Each mutating
-                    # service operation still serializes on runtime.processing.
-                    runtime = self.services.runtime
-                    scope = runtime.index_probe_scope if probe else runtime.job_scope
-                    with scope, use_adapter(adapter):
-                        payload = job["payload"]
-                        kind = job["kind"]
-                        if payload.get("library_root") and payload[
-                            "library_root"
-                        ] != str(self.services.runtime.music):
-                            raise ValueError(
-                                "The queued library has changed; add this work again"
-                            )
-                        if kind == "embed-album":
-                            result = self.services.embed_album(
-                                payload, adapter.progress, adapter.cancelled
-                            )
-                        elif kind == "index":
-                            mode = str(payload.get("mode", "full"))
-                            result = self.services.refresh_index(adapter.progress, adapter.cancelled, mode)
-                        elif kind == "index-probe":
-                            result = self.services.detect_index_changes(
-                                adapter.progress, adapter.cancelled
-                            )
-                        elif kind == "comp":
-                            result = self.services.run_comp(payload, adapter)
-                        elif kind == "scan":
-                            self.scan_preview = adapter.preview
-                            try:
-                                result = self.services.run_scan(payload, adapter)
-                            finally:
-                                self.scan_preview = None
-                    self._finish_job(job["id"], "done", result=result)
-                except indexer.GenerationInterrupted:
-                    # Preserve the running job and building generation. The
-                    # next worker expires the old lease and requeues this exact
-                    # job before resuming its durable Album checkpoints.
-                    pass
-                except (core.InteractionCancelled, core.InteractionReturn):
-                    self._finish_job(job["id"], "paused")
-                except Exception as error:
-                    message = core._redact_log_message(str(error))[:2000]
-                    core.runtime_log(
-                        "error",
-                        f"webgui.job failed id={job['id']} kind={job['kind']} error={message}",
-                    )
-                    if not self._finish_job(job["id"], "failed", error=message):
-                        self.audit_job(
-                            job["id"], "job-error", stage="worker",
-                            request_status="superseded", severity="error", error=message,
-                            job=job,
-                        )
-                finally:
-                    if job["kind"] in {"index", "index-probe"}:
-                        with self.control_lock:
-                            self.active_index_kind = ""
-                        other_wake.set()
+                self._execute(job, probe=probe)
         finally:
             if not probe:
                 self.stopped.set()
@@ -1033,3 +1016,83 @@ class JobQueue:
                     self.lease.commit()
                 finally:
                     self.lease.close()
+
+    def _execute(self, job, *, probe=False):
+        self.audit_job(
+            job["id"],
+            "job-transition",
+            stage="worker",
+            state_from="queued",
+            state_to="running",
+            request_status="running",
+        )
+        adapter = JobAdapter(self, job["id"], str(job["kind"]))
+        try:
+            # Keep configuration stable for the full queued operation,
+            # but let an interactive scan release the media-write lock
+            # while it waits for a browser decision.  Each mutating
+            # service operation still serializes on runtime.processing.
+            runtime = self.services.runtime
+            scope = runtime.index_probe_scope if probe else runtime.job_scope
+            with scope, use_adapter(adapter):
+                payload = job["payload"]
+                kind = job["kind"]
+                if payload.get("library_root") and payload[
+                    "library_root"
+                ] != str(self.services.runtime.music):
+                    raise ValueError(
+                        "The queued library has changed; add this work again"
+                    )
+                if kind == "embed-album":
+                    result = self.services.embed_album(
+                        payload, adapter.progress, adapter.cancelled
+                    )
+                elif kind == "index":
+                    mode = str(payload.get("mode", "full"))
+                    result = self.services.refresh_index(adapter.progress, adapter.cancelled, mode)
+                elif kind == "index-probe":
+                    result = self.services.detect_index_changes(
+                        adapter.progress, adapter.cancelled
+                    )
+                elif kind == "comp":
+                    result = self.services.run_comp(payload, adapter)
+                elif kind == "scan":
+                    self.scan_preview = adapter.preview
+                    try:
+                        result = self.services.run_scan(payload, adapter)
+                    finally:
+                        self.scan_preview = None
+            immediate = kind == "embed-album" and payload.get("embed_now")
+            if immediate and not (result.get("verified") is True and result.get("tracks") == payload["tracks"]):
+                raise ValueError("Album embedding could not be verified for every track")
+            if self._finish_job(job["id"], "done", result=result) and immediate:
+                # Keep the terminal receipt for clients that missed the running
+                # state. The prepared files are no longer needed for Retry.
+                try:
+                    self.services.remove_staged_artwork(payload)
+                except OSError:
+                    core.runtime_log("warning", f"Staged snapshot cleanup failed for job {job['id']}")
+        except indexer.GenerationInterrupted:
+            # Preserve the running job and building generation. The
+            # next worker expires the old lease and requeues this exact
+            # job before resuming its durable Album checkpoints.
+            pass
+        except (core.InteractionCancelled, core.InteractionReturn):
+            self._finish_job(job["id"], "paused")
+        except Exception as error:
+            message = core._redact_log_message(str(error))[:2000]
+            core.runtime_log(
+                "error",
+                f"webgui.job failed id={job['id']} kind={job['kind']} error={message}",
+            )
+            if not self._finish_job(job["id"], "failed", error=message):
+                self.audit_job(
+                    job["id"], "job-error", stage="worker",
+                    request_status="superseded", severity="error", error=message,
+                    job=job,
+                )
+        finally:
+            if job["kind"] in {"index", "index-probe"}:
+                with self.control_lock:
+                    self.active_index_kind = ""
+                (self.wake if probe else self.probe_wake).set()

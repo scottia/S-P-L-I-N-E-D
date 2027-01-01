@@ -306,6 +306,95 @@ def check_artwork_presets(browser):
     page.close()
 
 
+def check_album_embedding(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
+    page.set_default_timeout(4500)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("() => typeof performJobsPoll === 'function' && !!state.server")
+    page.evaluate("""() => {
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write",media_classification:{types:{album_name_error:"ALBUM"},ranks:{},colors:{
+        album_name_error:["#ed4567"],frame_error:["#ed4567"],dot_error:["#ed4567"]}},
+        album_status_key:{columns:[],groups:[{id:"album_dot",rows:[{key:"dot_error",label:"Error"}]}]}};
+      state.editorMode="album";state.libraryMode="artists";
+      state.album={id:"a",name:"Dusty in Memphis",artist_name:"Dusty Springfield",artist_id:"d",
+        cover:"/fresh?cover",static_cover_found:true,candidates:[],tracks:14,embedded:14,embedded_validation:"verified"};
+      state.artist={id:"d",name:"Dusty Springfield",albums:[state.album]};
+      state.selectedCover={image:"/api/image/upload",uploaded:true};
+      window.other={kind:"embed-album",id:"other",state:"staged",payload:{album_id:"other",name:"Other"},progress:{}};
+      window.autoJob=null; window.actions=[];window.requests=[];
+      pollJobs=()=>performJobsPoll();
+      const orig=window.fetch;
+      window.fetch=async (url,opts)=>{
+        if(url==="/api/jobs" && opts?.method==="POST"){
+          requests.push(JSON.parse(opts.body));
+          autoJob={kind:"embed-album",id:"single",state:"queued",progress:{},
+            payload:{album_id:"a",embed_now:true,name:"Dusty in Memphis",tracks:14,embedded_side:1200}};
+          return Response.json({id:autoJob.id,state:"queued"});
+        }
+        if(url==="/api/jobs")return Response.json([autoJob,other].filter(Boolean));
+        if(url==="/api/jobs/control-state")return Response.json({pause_all_albums:false,pause_after_album:false});
+        if(url==="/api/jobs/action"){
+          const body=JSON.parse(opts.body);
+          actions.push(body);
+          if(body.action==="retry")autoJob.state="queued";
+          if(body.action==="exit-album")autoJob.progress.exited=true;
+          return Response.json({});
+        }
+        if(url.startsWith("/api/album?"))return Response.json(state.album);
+        if(url.startsWith("/api/artist/overview"))return Response.json({artist:state.artist,comp_albums:[]});
+        return orig(url,opts);
+      };
+      renderWorkspace();displayProfiles.sync();
+    }""")
+    assert page.locator("#previewFiles").is_hidden()
+    button = page.locator("#embedAlbumButton")
+    assert button.bounding_box()["y"] < page.locator("#embedBatchButton").bounding_box()["y"]
+    button.tap()
+    page.wait_for_function("()=>!!window.autoJob && !albumEmbedding.busy")
+    assert page.evaluate("requests[0].embed_now && requests[0].payload.owner_selected")
+    assert page.evaluate("requests[0].payload.image") == "/api/image/upload"
+    assert "Staged Album Embedding in Progress" in page.locator("#embedView").inner_text()
+    assert "Remove All" not in page.locator("#embedView").inner_text()
+    assert "Start All" not in page.locator("#embedView").inner_text()
+    page.evaluate("""async()=>{autoJob.state="running";autoJob.progress={completed:3,total:14};await pollJobs()}""")
+    assert page.locator("#albumEmbeddingProgress").evaluate("p=>p.value") == 3
+    fail = """async()=>{autoJob.state="failed";autoJob.error="Track 4 failed";await pollJobs()}"""
+    page.evaluate(fail)
+    assert page.locator("#albumEmbeddingError").inner_text() == "Track 4 failed"
+    assert page.locator("#exitAlbum").is_visible()
+    card = page.evaluate("albumCardState(state.album,state.artist)")
+    assert not card["fullyComplete"] and card["frame"] == card["nameColor"] == "#ed4567", card
+    assert any(dot[4] == "dot_error" for dot in card["dots"])
+    page.locator("#retryAlbum").tap()
+    page.wait_for_function("()=>actions.length===1 && !albumEmbedding.busy")
+    assert page.evaluate("actions") == [{"action":"retry","id":"single"}]
+    assert page.evaluate("requests.length") == 1
+    page.evaluate(fail)
+    page.locator("#exitAlbum").tap()
+    page.wait_for_function("()=>!albumEmbedding && !$('embedView').open")
+    assert page.evaluate("actions[1]") == {"action":"exit-album","id":"single"}
+    assert page.evaluate("albumEmbedFailed('a') && other.state==='staged'")
+    button.tap()
+    page.wait_for_function("()=>requests.length===2 && !albumEmbedding.busy")
+    page.evaluate("""async()=>{autoJob.state="running";autoJob.progress={completed:14,total:14};await pollJobs()}""")
+    assert page.evaluate("!albumEmbedding.verified")
+    page.evaluate("""async()=>{autoJob.state="done";autoJob.result={verified:true,tracks:14};await pollJobs()}""")
+    assert page.evaluate("albumEmbedding.verified && !albumEmbedFailed('a') && other.state==='staged'")
+    page.wait_for_timeout(4100)
+    assert page.locator("#embedView").is_visible()
+    page.locator("#embedView").wait_for(state="hidden", timeout=2500)
+    page.evaluate("displayProfiles.openStaging()")
+    assert "Other" in page.locator("#embedView").inner_text()
+    assert "Dusty in Memphis" not in page.locator("#embedView").inner_text()
+    assert not errors, errors
+    page.close()
+
+
 def check_album_assist(browser):
     page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
     page.route("**/*", serve)
@@ -926,6 +1015,7 @@ def exercise(browser):
     check_artist_comp_after_save(browser)
     check_review_navigation(browser)
     check_album_assist(browser)
+    check_album_embedding(browser)
     check_edited_artwork(browser)
     check_artwork_presets(browser)
     check_comp_album_colors(browser)

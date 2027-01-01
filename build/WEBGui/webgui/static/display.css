@@ -1158,7 +1158,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   &:is([data-task=album],[data-task=art],[data-task=report]) #taskEditor #taskCommit {
     padding:7px 8px; justify-content:flex-end; flex-wrap:wrap; gap:6px;
   }
-  &:is([data-task=album],[data-task=art],[data-task=report]) #taskEditor #taskCommit :is(#writeButton,#previewFiles,#revertArt,#embedBatchButton) {
+  &:is([data-task=album],[data-task=art],[data-task=report]) #taskEditor #taskCommit :is(#writeButton,#previewFiles,#revertArt,#embedBatchButton,#embedAlbumButton) {
     padding:0 12px; min-height:42px; border-radius:24px; font-size:13px; font-weight:650;
   }
   & #taskEditor #taskCommit #previewFiles { background:var(--accent); color:#071618; }
@@ -1166,8 +1166,9 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #taskEditor #taskCommit #embedBatchButton { border:1px solid var(--hair); }
   &[data-task=album] #taskEditor #taskCommit { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
   &[data-task=album] #taskEditor #taskCommit button { width:100%; }
+  &[data-task=album] #taskEditor #taskCommit :is(#previewFiles,#saveAlbum) { grid-column:1/-1; order:1; }
   &[data-phone=true] #taskEditor #taskCommit #writeScope { flex:1 1 100%; font-size:12px; }
-  &[data-phone=true] #taskEditor #taskCommit :is(#writeButton,#previewFiles,#revertArt,#embedBatchButton) { padding:0 9px; }
+  &[data-phone=true] #taskEditor #taskCommit :is(#writeButton,#previewFiles,#revertArt,#embedBatchButton,#embedAlbumButton) { padding:0 9px; }
   &[data-phone=true][data-split=false]:not([data-task=art]) #taskEditor #taskCommit :is(#writeButton,#previewFiles,#revertArt) { flex:1 0 auto; margin:0; }
   &[data-phone=true][data-split=false] #taskEditor #fileSizes { margin:0; }
   &[data-phone=true][data-split=false][data-task=album] #taskEditor #review .selected-frame-shell { max-width:min(65vw,27dvh); }
@@ -1438,6 +1439,10 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     & #albumReviewRows button.complete small { color:var(--green); }
     & #albumReviewRows button:is(:enabled:hover,[aria-current=true]) { background:var(--soft); opacity:1; }
     & #albumReviewRows button[aria-current=true] { border-color:var(--accent); color:var(--accent); }
+    & #albumReviewRows button.embed-error {
+      border-color:var(--embed-frame); color:var(--embed-name);
+      & small::before { content:"●"; margin-right:5px; color:var(--embed-dot); }
+    }
     & #albumReviewRows .album-review-cover { grid-row:1/3; width:48px; height:48px; border-radius:6px; object-fit:cover; }
   }
   @container (max-width:740px) {
@@ -1769,7 +1774,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #taskOverview #overviewContent .hero-lower { padding:0 var(--pad); }
   & #review > .panel-title { display:none !important; }
   & #albumGrid .album-card .album-type-banner { writing-mode:horizontal-tb; letter-spacing:0; }
-  &:not([data-task=album]) #taskCommit #embedBatchButton { display:none !important; }
+  &:not([data-task=album]) #taskCommit :is(#embedBatchButton,#embedAlbumButton) { display:none !important; }
   & #taskEditor #artTools [data-tool] { font-weight:500; }
   & #taskEditor #effectPanel .effect-rail button[aria-pressed=false] { color:var(--sub); }
   & #taskEditor #effectPanel .effect-rail button[aria-pressed=true] { color:var(--accent); }
@@ -2021,6 +2026,22 @@ dialog.studio-popup {
   & .stage-controls { display:grid; gap:12px; }
   & .subcopy, & #embedQueueFooter, & .queue-card small { color:var(--muted); font-size:13px; line-height:1.4; }
   & #embedQueueStatus { color:var(--green); font-weight:650; }
+  & #albumEmbedding:not([hidden]) ~ * { display:none; }
+  & #albumEmbedding {
+    gap:14px;
+    & progress { width:100%; height:12px; accent-color:var(--stage-color,var(--green)); }
+    & .row-copy { display:grid; gap:5px; }
+    & .queue-card { align-items:center; }
+    & #albumEmbeddingLabel { color:var(--stage-color,var(--green)); font-size:16px; }
+    &[data-phase=failed] .queue-card {
+      border-color:var(--danger); background:color-mix(in srgb,var(--danger) 11%,var(--window));
+    }
+    &[data-phase=failed] { --stage-color:var(--danger); }
+    &[data-phase=failed] #albumEmbeddingTitle, & #albumEmbeddingError { color:var(--danger); }
+    &[data-phase=failed] #albumEmbeddingTitle::before { content:"●"; margin-right:7px; }
+    & #albumEmbeddingError { line-height:1.45; overflow-wrap:anywhere; }
+    & #albumEmbeddingNotice:empty { display:none; }
+  }
   & :is(.queue-heading,#embedQueue) { margin:0 var(--edge) 10px; }
   & .queue-heading { font-size:15px; }
   & #embedQueue { overflow:visible; }

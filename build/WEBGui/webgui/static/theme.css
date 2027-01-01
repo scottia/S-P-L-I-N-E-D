@@ -127,7 +127,7 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
   &:not([data-controls=standard]) .workspace {
     & #libraryHead .library-tabs :is(button,#albumsTab,#fallbackTab), & #libraryHead #listSearch,
     & #taskOverview #artistActions #artistLinks button, & #taskEditor #taskChoices #candidateActions button,
-    & #taskEditor #taskCommit :is(#writeButton,#previewFiles,#revertArt,#embedBatchButton),
+    & #taskEditor #taskCommit :is(#writeButton,#previewFiles,#revertArt,#embedBatchButton,#embedAlbumButton),
     & #artistList .library-row { border-radius:var(--shape); }
   }
   &[data-glass=true] .workspace {
@@ -238,6 +238,11 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
   & #reportSave { --action-color:var(--completed-artist,var(--green)); }
   & #advancedDialog .mb-options :is(button,a)::after { color:currentColor; }
   & #embedBatchButton:not(.staged) { --action-color:var(--violet); }
+  & #embedAlbumButton { --action-color:#4cd9ee; }
+  & #retryAlbum { --action-color:#ffb066; }
+  & #exitAlbum { --action-color:var(--danger); }
+  &[data-theme=light] #embedAlbumButton { --action-color:#006880; }
+  &[data-theme=light] #retryAlbum { --action-color:#934500; }
   & #taskEditor #taskCommit > button { min-height:44px; }
   & #taskEditor #taskCommit :is(#reportClose,#saveAlbum) { padding-inline:12px; }
   & #taskChoices #musicbrainzReview .musicbrainz-release-actions { padding:0; background:none; border:0; }

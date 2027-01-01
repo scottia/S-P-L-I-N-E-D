@@ -521,6 +521,86 @@ class Postgres(unittest.TestCase):
                 download.assert_not_called()
                 self.assertFalse(client.post(cancel, json={"search_id": str(metadata)}).json()["cancelled"])
 
+    def test_embed_album_scoped_retry_exit_and_parked_scan(self):
+        from time import monotonic, sleep
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fixture(root/"music")
+        store = setup(root/"v4_common", root/"music", "Compilations", 64)
+        disposable_postgres(self, store)
+        with TestClient(create_app(store, token=TOKEN)) as client:
+            enroll(client)
+            context = client.app.state.context
+            service, queue = context.require(), context.jobs
+
+            def snapshot(payload):
+                return {"album_id": payload["album_id"], "tracks": 2, "prepared_file": "snapshot",
+                        "name": "Example", "embedded_side": 1200}
+
+            def scan(payload, adapter):
+                return {"choice": adapter.read("Review", {"kind": "candidates", "album_id": "a"})}
+
+            def wait_for(job_id, state):
+                deadline = monotonic() + 10
+                while monotonic() < deadline:
+                    job = next(row for row in queue.list() if row["id"] == job_id)
+                    if job["state"] == state:
+                        return job
+                    sleep(0.05)
+                self.fail((job["state"], job["error"]))
+
+            def submit(album, immediate):
+                response = client.post("/api/jobs", json={
+                    "kind": "embed-album", "payload": {"album_id": album}, "embed_now": immediate,
+                })
+                self.assertEqual(response.status_code, 200, response.text)
+                return response.json()
+
+            with (
+                patch.object(service, "run_scan", side_effect=scan),
+                patch.object(service, "stage_album", side_effect=snapshot) as stage,
+                patch.object(service, "validate_staged_album") as validate,
+                patch.object(service, "remove_staged_artwork") as remove,
+                patch.object(service, "embed_album", side_effect=[
+                    ValueError("Track 2 failed"), {"verified": True, "tracks": 2, "side": 1200},
+                    {"verified": True, "tracks": 1, "side": 1200},
+                ]) as embed,
+            ):
+                other = submit("other", False)
+                self.assertEqual(other["state"], "staged")
+                self.assertTrue(submit("other", True)["already_queued"])
+                review = queue.enqueue("scan", {"artist_id": "artist", "album_ids": ["a"]})["id"]
+                nonce = wait_for(review, "waiting")["progress"]["prompt"]["nonce"]
+                album = submit("a", True)
+                self.assertEqual(album["state"], "queued")
+                job_id = album["id"]
+                failed = wait_for(job_id, "failed")
+                self.assertIn("Track 2 failed", failed["error"])
+                remove.assert_not_called()
+                queue.action("retry", job_id)
+                done = wait_for(job_id, "done")
+                self.assertTrue(done["result"]["verified"])
+                validate.assert_called_once()
+                self.assertEqual(embed.call_args_list[0].args[0], embed.call_args_list[1].args[0])
+                self.assertEqual(stage.call_count, 2)
+                self.assertEqual(wait_for(review, "waiting")["progress"]["prompt"]["nonce"], nonce)
+                queue.action("decision", review, "__batch_return__", nonce)
+                self.assertEqual(wait_for(review, "done")["result"]["choice"], "__batch_return__")
+                remove.assert_called_once_with(done["payload"])
+                partial = submit("b", True)["id"]
+                self.assertIn("every track", wait_for(partial, "failed")["error"])
+                newer = submit("b", False)
+                with self.assertRaisesRegex(ValueError, "newer Album"):
+                    queue.action("retry", partial)
+                queue.action("exit-album", partial)
+                wait_for(newer["id"], "staged")
+                self.assertTrue(wait_for(partial, "failed")["progress"]["exited"])
+                with self.assertRaises(ValueError):
+                    queue.action("retry", partial)
+                self.assertEqual([call.args[0]["album_id"] for call in remove.call_args_list], ["a", "b"])
+                self.assertEqual(embed.call_count, 3)
+                wait_for(other["id"], "staged")
+
     def test_job_history_poll_uses_direct_json(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         fixture(root/"music")

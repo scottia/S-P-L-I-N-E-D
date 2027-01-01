@@ -1761,6 +1761,7 @@ function albumFileListName(album, artist = null, settings = activeMediaClassific
     const coverSource = String(album.cover_path || album.cover || "");
     const staticCover = indexedCover === true || (indexedCover == null && Boolean(coverSource)
       && album.cover_found !== false && !/\.webp(?:$|[?#])/i.test(coverSource));
+    if (albumEmbedFailed(album.id)) return classifyMediaState("album", ["incomplete_tracks"], settings);
     const card = albumCardState(album, artist, settings);
     if (!staticCover && (typeof indexedCover === "boolean" || typeof album.cover_found === "boolean"))
       conditions.push("default_no_cover");
@@ -1872,6 +1873,24 @@ function artistCompAlbumTracks(albumId) {
   return (state.compGroups || []).find(group => group.id === albumId)?.tracks
     || (state.compAlbums || []).find(group => group.id === albumId)?.tracks || [];
 }
+// Job history is newest first. A later successful embed supersedes an
+// earlier failed attempt, including one dismissed from Staging.
+let albumEmbedErrors = new Set();
+function albumEmbedFailed(id) { return albumEmbedErrors.has(id); }
+
+function updateAlbumEmbedErrors(jobs) {
+  const seen = new Set(), errors = new Set();
+  for (const job of jobs) {
+    const id = job.payload?.album_id;
+    if (!id || seen.has(id) || job.kind !== "embed-album" || !["failed", "done"].includes(job.state)) continue;
+    seen.add(id);
+    if (job.state === "failed" && job.payload.embed_now) errors.add(id);
+  }
+  const changed = errors.size !== albumEmbedErrors.size || [...errors].some(id => !albumEmbedErrors.has(id));
+  albumEmbedErrors = errors;
+  return changed;
+}
+
 function albumCardState(album, artist, settings = activeMediaClassification()) {
   const rawStatus = String(album.status || "unprocessed").toLowerCase();
   const status = rawMediaStatusKey(album);
@@ -1913,9 +1932,10 @@ function albumCardState(album, artist, settings = activeMediaClassification()) {
   const compEvidence = fallback ? fallbackAlbumNameEvidence(
     album, compTracks, state.editorMode === "fallback" ? Number(album.tracks) : compTracks.length
   ) : null;
+  const failedEmbed = !fallback && albumEmbedFailed(album.id);
   const fullyComplete = fallback ? compEvidence.complete
-    : albumArtworkIsComplete(album, staticCover, embeddedComplete);
-  const incompleteEvidence = incomplete && !fullyComplete;
+    : !failedEmbed && albumArtworkIsComplete(album, staticCover, embeddedComplete);
+  const incompleteEvidence = failedEmbed || (incomplete && !fullyComplete);
   const checkEmbedded = fallback ? compAttention : embeddedKnown && !embeddedComplete;
   const embeddedRetry = !fallback && processed && embeddedValidation === "retry";
   const embeddedPending = !fallback && processed && !embeddedKnown;
@@ -1951,7 +1971,7 @@ function albumCardState(album, artist, settings = activeMediaClassification()) {
   if (fullyComplete) conditions.push("tracks_complete");
   if ((processed || validating) && !fullyComplete) conditions.push("processed");
   const nameRule = fallback && fullyComplete ? completedCompAlbumName(settings)
-    : classifyMediaState("album", conditions, settings);
+    : classifyMediaState("album", failedEmbed ? ["incomplete_tracks"] : conditions, settings);
   // The overview has indexed completion evidence before any report thumbnail checks.
   const pendingCompCompletion = compTracks.some(track => compReportTrackPending(track)
     || (track.completed === false && normalizedCompTrackStatus(track) === "blue"));
@@ -1963,7 +1983,7 @@ function albumCardState(album, artist, settings = activeMediaClassification()) {
     incompleteEvidence && "frame_error",
     fullyComplete && "frame_complete",
   ].filter(Boolean);
-  const frameKey = rankedClassification(frameApplicable, settings);
+  const frameKey = rankedClassification(failedEmbed ? ["frame_error"] : frameApplicable, settings);
   const frameColors = frameKey && settings.disabled?.album_frame ? [classificationColor(frameKey, "album_frame", 0, settings)] : (settings.colors?.[frameKey] || []);
   const frameRule = frameKey ? {condition: frameKey, colors: frameColors} : null;
   const frame = frameColors[0] || "transparent";

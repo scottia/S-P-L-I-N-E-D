@@ -809,7 +809,7 @@ const displayProfiles = (() => {
     if (!visible) return;
     const albums = albumReviewItems();
     if (!albums.some(a => a.id === state.album.id)) { pane.hidden = true; return; }
-    const completed = albums.filter(a => albumArtworkIsComplete(a)).length;
+    const completed = albums.filter(a => !albumEmbedFailed(a.id) && albumArtworkIsComplete(a)).length;
     setText($("albumReviewArtist"), state.artist.name);
     setText($("albumReviewCount"), completed + " of " + albums.length + " albums complete");
     const meter = $("albumReviewProgress");
@@ -819,15 +819,22 @@ const displayProfiles = (() => {
     albums.forEach((album, i) => {
       const selected = album.id === state.album.id;
       const item = rows.children[i] || node("button");
-      const complete = albumArtworkIsComplete(album);
-      const status = albumEmbedIsStaged(album.id) ? "Staged" : complete ? "Complete" :
+      const failed = albumEmbedFailed(album.id);
+      const complete = !failed && albumArtworkIsComplete(album);
+      const status = failed ? "Embedding failed" : albumEmbedIsStaged(album.id) ? "Staged" : complete ? "Complete" :
         selected && state.album.embedded_meta?.save_existing_sha256 ? "Existing artwork" : "Pending";
+      if (failed) {
+        item.style.setProperty("--embed-name", classificationColor("album_name_error", "key_name") || "var(--text)");
+        item.style.setProperty("--embed-frame", classificationColor("frame_error", "album_frame") || "transparent");
+        item.style.setProperty("--embed-dot", classificationColor("dot_error", "album_dot") || "transparent");
+      }
       const signature = JSON.stringify([album.id, album.name, album.cover, selected, status, album.tracks]);
       if (item.disabled !== (locked || selected)) item.disabled = locked || selected;
       if (item.dataset.signature === signature) return;
       item.dataset.signature = signature;
       item.setAttribute("aria-current", String(selected));
       item.classList.toggle("complete", complete);
+      item.classList.toggle("embed-error", failed);
       item.title = album.name;
       item.onclick = () => chooseAlbum(album.id);
       item.replaceChildren(albumArtworkNode(album, "album-review-cover", "", "album-review-cover", false, item.querySelector("img")),
@@ -1091,10 +1098,11 @@ const displayProfiles = (() => {
   }
   function showStaged() {
     if (!mounted || home || libraryOpen) return;
-    if (state.jobs.some(item => item.kind === "embed-album" && item.state === "staged")) openStaging();
+    if (!$("embedView").open && state.jobs.some(item => item.kind === "embed-album" && item.state === "staged")) openStaging();
   }
-  function openStaging() {
+  function openStaging(automatic = false) {
     guardBack();
+    $("albumEmbedding").hidden = automatic !== true;
     renderQueue();
     if (!$("embedView").open) $("embedView").showModal();
   }
@@ -1398,5 +1406,5 @@ const displayProfiles = (() => {
     return complete;
   }
   function showLaunchArtist() { libraryOpen = false; sync(); }
-  return {settings, sync, syncStop, showLaunchArtist, ownsBatch, returnToArtist, enter, resumeEdit, written, finishBatch, finishCompResults, showStaged, sheet, adaptive: () => mounted, resizePane, savePanes: () => persist()};
+  return {settings, sync, syncStop, showLaunchArtist, ownsBatch, returnToArtist, enter, resumeEdit, written, finishBatch, finishCompResults, showStaged, openStaging, sheet, adaptive: () => mounted, resizePane, savePanes: () => persist()};
 })();

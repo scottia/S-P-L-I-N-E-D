@@ -598,7 +598,7 @@ const artEditor = (() => {
   function saveLabel(accept = canSaveAlbum()) {
     $("saveAlbum").hidden = !accept;
     $("saveAlbum").disabled = !accept || state.writePending || state.queuedDecisionPending;
-    $("previewFiles").hidden = accept;
+    $("previewFiles").hidden = accept || (state.editorMode === "album" && !$("compareCovers").checked);
     const evidence = $("albumEvidence");
     evidence.hidden = !accept;
     if (accept) {
@@ -684,7 +684,7 @@ const artEditor = (() => {
     $("artTools").hidden = !art && !album && tool === "images" && !results;
     $("partTabs").hidden = !art;
     $("individualFiles").hidden = part !== "package";
-    $("previewFiles").hidden = !canFit || accept;
+    $("previewFiles").hidden = !canFit || accept || (album && !compare);
     $("previewFiles").disabled = busy || (compare ? state.compare.size < 2 : !available);
     const label = compare ? "Compare Files" : "Preview Files";
     if ($("previewFiles").textContent !== label) $("previewFiles").textContent = label;

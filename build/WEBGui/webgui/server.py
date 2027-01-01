@@ -1737,7 +1737,12 @@ def create_app(storage=None, *, token=None, start_worker=True):
                 payload = services.stage_album(payload)
             payload["_audit"] = audit_context
             try:
-                result = context.jobs.enqueue(str(kind), payload, staged=True)
+                # Only an explicit Embed Album click queues this verified snapshot.
+                # Never promote a previously staged selection or start the batch.
+                immediate = value.get("embed_now") is True
+                if immediate:
+                    payload["embed_now"] = True
+                result = context.jobs.enqueue(str(kind), payload, staged=not immediate)
             except Exception:
                 services.remove_staged_artwork(payload)
                 raise
