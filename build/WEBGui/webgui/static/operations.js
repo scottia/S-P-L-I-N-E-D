@@ -814,7 +814,7 @@ async function writeArtwork() {
   const fullComp = state.editorMode === "fallback";
   if (artistComp || fullComp) {
     const selectedScope = currentCompSelectionScope();
-    const keepEditor = state.compFilter === "allTracks";
+    const keepEditor = usesAllTracksEditor();
     const track = artistComp ? state.compTrack : state.fallbackTrack;
     const image = uploadedCompArtwork()?.image || track?.image;
     if (!track || !image) throw new Error("Select a COMP track with artwork before embedding it");
@@ -993,7 +993,7 @@ renderReview = function () {
   }
   if (compContext && (state.writePending || compWritePending)) $("upscaleButton").disabled = true;
   if (unchangedCompPreview()) $("writeButton").disabled = true;
-  $("writeButton").hidden = !!(compContext && state.compFilter !== "allTracks" && !decision &&
+  $("writeButton").hidden = !!(compContext && !usesAllTracksEditor() && !decision &&
     unchangedCompPreview() && !writePending && !compWritePending);
   $("writeNotice").hidden = true;
 };
@@ -2351,8 +2351,10 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
   if (!decision) throw new Error("This queued decision is no longer current");
   // Remember the originating tab before the final Needs art status
   // refresh can automatically switch the report back to All Tracks.
-  if (embeddingComp && state.pendingCompWrite?.jobId === decision.jobId)
-    state.pendingCompWrite.keepEditor = state.compFilter === "allTracks";
+  if (embeddingComp && state.pendingCompWrite?.jobId === decision.jobId) {
+    state.pendingCompWrite.keepEditor = usesAllTracksEditor();
+    state.pendingCompWrite.trackKey = queuedCompDecisionScope(decision)?.track_key;
+  }
   const scanPromptWasReplaced = () => decision.jobKind === "scan"
     && (state.queuedDecision?.jobId !== decision.jobId || state.queuedDecision?.nonce !== decision.nonce);
   state.queuedDecisionPending = true;
@@ -2936,10 +2938,12 @@ async function refreshQueuedAlbumAfterSave(job = null) {
         const {image, width, height, bytes} = saved;
         Object.assign(selected, {image, width, height, bytes});
         renderCompWorkspace();
-        if (state.pendingCompWrite?.jobId === job.id && trackKeys.length === 1) {
+        // An Artist review can end on the last saved track of a multi-track album.
+        const pending = state.pendingCompWrite;
+        if (pending?.jobId === job.id && (artistId ? pending.trackKey === selected.key : trackKeys.length === 1)) {
           if (artistId) state.compPreviewMode = true;
           else state.fallbackPreviewMode = true;
-          return state.pendingCompWrite.keepEditor && !!image;
+          return pending.keepEditor && !!image;
         }
       }
       return;

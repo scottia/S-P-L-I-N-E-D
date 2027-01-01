@@ -567,6 +567,131 @@ def check_all_tracks_editor(browser):
     page.close()
 
 
+def check_artist_comp_after_save(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 960}, has_touch=True)
+    page.set_default_timeout(5000)
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("()=>typeof renderCompWorkspace==='function' && !!state.server")
+    page.evaluate("""()=>{
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write",comp_report_policy:{classification:{track_rows:{green:{},blue:{}}}}};
+      state.editorMode="artist"; state.libraryMode="artists";
+      state.artist={id:"dre",name:"Dr. Dre",albums:[]};
+      const track=key=>({key,title:key,file:key+".mp3",artist:"Dr. Dre",side:1200,width:1200,height:1200,
+        image:"/fresh?"+key,status:"blue",completed:false,artwork_present:true});
+      state.compReportVisible=true;
+      const earlier={...track("earlier"),status:"green",completed:true};
+      state.compGroups=[{id:"a",name:"2000",tracks:[earlier,track("first"),track("second")]},
+                        {id:"b",name:"1993",tracks:[track("third")]}];
+      const original=window.fetch;
+      window.writes=[];
+      window.cancels=[];
+      window.fetch=async(url,opts)=>{
+        const key=new URL(url,location.href).searchParams.get("key");
+        const saved={status:"green",completed:true,width:1200,height:1200,artwork_present:true};
+        if(url.startsWith("/api/fallback/track-status?")) return Response.json(saved);
+        if(url.startsWith("/api/fallback/track?")) return Response.json({...track(key),image:"/fresh?"+key+writes.length});
+        if(url==="/api/jobs" && opts?.method==="POST"){
+          window.job={...JSON.parse(opts.body),id:"find",state:"running",progress:{}};
+          return Response.json({id:job.id});
+        }
+        if(url==="/api/jobs/action"){
+          const action=JSON.parse(opts.body);
+          if(action.action==="cancel"){
+            cancels.push(action);
+            job.state="cancelled";
+            return Response.json({});
+          }
+          writes.push(JSON.parse(action.value).action);
+          job.state="running";
+          return Response.json({});
+        }
+        if(url==="/api/artist/comp-embed"){
+          writes.push(JSON.parse(opts.body).track_key);
+          return Response.json({...saved,image:"/fresh?direct"});
+        }
+        if(url==="/api/jobs") return Response.json([job]);
+        if(url==="/api/jobs/control-state") return Response.json({});
+        return original(url,opts);
+      };
+      postPreview=async()=>({image:"/fresh?prepared",width:1200,height:1200,prepared_id:"p",sha256:"digest"});
+      renderHero();renderCompWorkspace();renderReview();displayProfiles.sync();
+    }""")
+    page.locator("#needsArt").tap()
+    page.locator(".fallback-track:visible").first.tap()
+    page.wait_for_function("()=>state.compTrack?.key==='first'")
+    footer = page.locator("#taskCommit")
+
+    def check_footer(position):
+        assert footer.locator("#findTrackArt").is_visible() and footer.locator("#findTrackArt").is_enabled()
+        assert footer.locator("#revertArt").inner_text() == "Reset Art"
+        assert footer.locator("#writeButton").is_disabled()
+        assert footer.locator("#trackPosition").inner_text() == position
+        controls = ["findTrackArt", "revertArt", "previewFiles", "reportClose", "previousTrack", "nextTrack", "writeButton"]
+        assert footer.locator("button:visible").evaluate_all(
+            "(buttons,ids)=>buttons.map(b=>b.id).filter(id=>ids.includes(id))", controls) == controls
+        assert footer.evaluate("el=>el.scrollWidth<=el.clientWidth")
+
+    check_footer("1 / 3")
+    # The final prompt can belong to a multi-track Artist review even
+    # when other tracks in the report remain eligible for Save COMP.
+    page.evaluate("""()=>{
+      window.job={id:"review",kind:"comp",payload:{artist_id:"dre",album_id:"a",
+        track_keys:["earlier","first"],comp_review_id:"batch"},
+        state:"waiting",progress:{prompt:{nonce:"n"}}};
+      state.jobs=[job]; state.reviewJobId=job.id; state.reviewJobState=job.state;
+      state.compPreviewMode=false;
+      state.queuedDecision={jobId:job.id,nonce:"n",jobKind:"comp",kind:"musicbrainz-results",
+        payload:job.payload,context:{album_id:"a",track_key:"first"},options:[],selectedExisting:0,
+        existingArtwork:[{image:"/fresh?choice",candidateNumber:1,title:"Album"}]};
+      pollJobs=()=>performJobsPoll();
+      renderCompWorkspace();renderMusicBrainzWorkspace();renderReview();displayProfiles.sync();
+    }""")
+    footer.locator("#writeButton").tap()
+    page.wait_for_function("()=>writes.length===1 && !state.writePending && !!state.pendingCompWrite")
+    assert page.locator("#reportWheel").is_hidden()
+    assert page.locator("#needsArt").get_attribute("aria-pressed") == "true"
+    page.evaluate("async()=>{job.state='done';await performJobsPoll()}")
+    page.wait_for_function("()=>!state.pendingCompWrite")
+    assert page.locator("#reportWheel").is_hidden()
+    assert page.evaluate("()=>state.compPreviewMode && state.compTrack?.image==='/fresh?first1'")
+    assert page.locator("#allTracks").get_attribute("aria-pressed") == "true"
+    assert page.locator("#needsArt").inner_text().endswith("(2)")
+    check_footer("2 / 4")
+
+    # Find artwork must target the selected Artist track. Navigating away
+    # stops only that search and keeps the filtered list in sync.
+    page.locator("#needsArt").tap()
+    page.locator(".fallback-track:visible").first.tap()
+    page.wait_for_function("()=>state.compTrack?.key==='second'")
+    check_footer("1 / 2")
+    footer.locator("#findTrackArt").tap()
+    page.wait_for_function("()=>job.id==='find' && !state.launchActive")
+    assert page.evaluate("job.payload") == dict(artist_id="dre", album_id="a", track_keys=["second"], find_artwork=True)
+    footer.locator("#nextTrack").tap()
+    page.wait_for_function("()=>state.compTrack?.key==='third' && !state.launchStopping")
+    assert page.evaluate("cancels") == [dict(action="cancel", id="find")]
+    check_footer("2 / 2")
+    footer.locator("#previousTrack").tap()
+    page.wait_for_function("()=>state.compTrack?.key==='second'")
+
+    # Editing an existing thumbnail directly also returns to the saved track.
+    page.locator("#upscaleButton").tap()
+    page.wait_for_function("()=>!!state.compThumbnailPreview")
+    footer.locator("#writeButton").tap()
+    page.wait_for_function("()=>writes.length===2 && !state.writePending")
+    assert page.locator("#reportWheel").is_hidden()
+    assert page.evaluate("()=>state.compTrack?.image==='/fresh?direct'")
+    assert page.locator("#needsArt").inner_text().endswith("(1)")
+    check_footer("3 / 4")
+    footer.locator("#nextTrack").tap()
+    page.wait_for_function("()=>state.compTrack?.albumId==='b' && state.compTrack.key==='third'")
+    assert page.evaluate("writes") == ["webgui-embed-candidate", "second"]
+    page.close()
+
+
 def check_artist_theme(page):
     # The tablet used to temporarily take the status out of the layout
     # on a save notice, then hide it entirely on the next preview.
@@ -709,6 +834,7 @@ def check_review_navigation(browser):
 
 def exercise(browser):
     check_all_tracks_editor(browser)
+    check_artist_comp_after_save(browser)
     check_review_navigation(browser)
     check_album_assist(browser)
     check_edited_artwork(browser)

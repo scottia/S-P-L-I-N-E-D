@@ -977,7 +977,7 @@ const displayProfiles = (() => {
     const summary = task !== "report" || !$("reportSummary").hidden;
     const footer = report.classList.contains("show-tracks") ? report : $("taskCommit");
     place(summary ? $("reviewNext").parentElement : footer, "reportActions");
-    const allTracks = !summary && state.compFilter === "allTracks";
+    const allTracks = !summary && usesAllTracksEditor();
     const commit = $("taskCommit");
     commit.classList.toggle("all-tracks", allTracks);
     setText($("revertArt"), allTracks ? "Reset Art" : "Revert Art");
@@ -1369,8 +1369,13 @@ const displayProfiles = (() => {
     const groups = compReportGroups();
     const {complete} = compReportProgress(groups);
     const selected = current && groups.find(g => g.id === current.album_id)?.tracks.find(t => t.key === current.track_key);
-    // A single All Tracks embed has already read back the saved image.
-    // Leave it selected for inspection or further edits, even at 100%.
+    // Keep the verified Artist track in view when it leaves a filtered list
+    // and there is no next prompt. Preserve the other tracks' classifications.
+    if (keepEditor && scope?.artist_id && selected && state.compFilter !== "allTracks" && compTrackVerified(selected)) {
+      state.compFilter = "allTracks";
+      renderCompWorkspace();
+      sync();
+    }
     if (keepEditor && scope && selected && state.compFilter === "allTracks") return complete;
     // A single-track review can finish while other albums still need work.
     // Retire its write target while keeping the report and its position.

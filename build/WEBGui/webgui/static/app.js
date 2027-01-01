@@ -3129,10 +3129,14 @@ function compReviewLocked() {
   return state.compBusy || state.writePending || state.launchActive || state.launchStopping ||
     state.queuedDecisionPending || !!activeArtworkDecision() || activeLaunchJobs().length > 0;
 }
+// Artist Overview uses the All Tracks editor even when the list is filtered.
+function usesAllTracksEditor() {
+  return state.compFilter === "allTracks" || (state.editorMode === "artist" && state.compReportVisible);
+}
 // Only an individual search owned by this editor can be stopped by
 // navigation. Never interrupt a write, batch, or another report's review.
 function allTracksSearchId() {
-  if (state.compFilter !== "allTracks" || state.compBusy || state.writePending || state.pendingCompWrite ||
+  if (!usesAllTracksEditor() || state.compBusy || state.writePending || state.pendingCompWrite ||
       state.queuedDecisionPending || state.launchStopping) return null;
   const selected = currentCompSelectionScope();
   if (!selected) return null;
