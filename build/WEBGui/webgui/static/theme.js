@@ -58,7 +58,8 @@ const workspaceTheme = (() => {
     const linear = n => n <= 10 ? n / 3294.6 : ((n / 255 + .055) / 1.055) ** 2.4;
     for (let step = 0; step < 20; step++) {
       const y = .2126 * linear(rgb[0]) + .7152 * linear(rgb[1]) + .0722 * linear(rgb[2]);
-      if (light ? y <= .14 : y >= .32) break;
+      // Light actions also need contrast against their selected tint.
+      if (light ? y <= .095 : y >= .32) break;
       for (let i = 0; i < 3; i++) rgb[i] = Math.round(rgb[i] * .9 + (light ? 0 : 25.5));
     }
     return "#" + rgb.map(n => n.toString(16).padStart(2, "0")).join("");
