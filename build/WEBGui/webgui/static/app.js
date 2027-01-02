@@ -1812,6 +1812,13 @@ function fallbackAlbumNameEvidence(album, tracks, expected = Number(album.tracks
   };
 }
 
+// Album detail may carry a different owner's art than the current Artist.
+function albumMissingArtistArt(album, artist) {
+  return album.applicable_artist_art == null
+    ? Boolean(artist && !artist.portrait && !artist.banner)
+    : album.applicable_artist_art && album.missing_artist_art === true;
+}
+
 function albumFileListName(album, artist = null, settings = activeMediaClassification()) {
   const status = String(album.status || "").toLowerCase();
   const fallback = Boolean(album.fallback || ["fallback", "misc-curated"].includes(album.library_group));
@@ -1830,20 +1837,28 @@ function albumFileListName(album, artist = null, settings = activeMediaClassific
     if (evidence?.mismatched) conditions.push("embedding_issues");
     if (evidence?.error || ["error", "timeout"].includes(status)) conditions.push("incomplete_tracks");
   } else {
-    const indexedCover = album.static_cover_found;
-    const coverSource = String(album.cover_path || album.cover || "");
-    const staticCover = indexedCover === true || (indexedCover == null && Boolean(coverSource)
-      && album.cover_found !== false && !/\.webp(?:$|[?#])/i.test(coverSource));
+    // Both file lists need only NAME evidence. Avoid calculating every card's
+    // dots, frame and banner whenever the album editor updates.
     if (albumEmbedFailed(album.id)) return classifyMediaState("album", ["incomplete_tracks"], settings);
-    const card = albumCardState(album, artist, settings);
-    if (!staticCover && (typeof indexedCover === "boolean" || typeof album.cover_found === "boolean"))
-      conditions.push("default_no_cover");
-    if (staticCover || (settings.webp?.album_name_cover_present && album.webp_found)) conditions.push("cover_present");
-    if (card.missingArt || card.bypassed
-      || (settings.webp?.album_name_missing_art && album.webp_found === false)) conditions.push("missing_art");
-    if (card.embeddingIssues) conditions.push("embedding_issues");
-    if (card.fullyComplete) conditions.push("tracks_complete");
-    if (card.incomplete) conditions.push("incomplete_tracks");
+    const source = String(album.cover_path || album.cover || "");
+    const staticCover = album.static_cover_found ?? (Boolean(source) && album.cover_found !== false
+      && source !== album.animated_cover && !/\.webp(?:$|[?#])/i.test(source));
+    const embedded = albumHasVerifiedEmbeds(album);
+    const complete = albumArtworkIsComplete(album, staticCover, embedded);
+    const raw = rawMediaStatusKey(album);
+    const processed = complete || raw === "processed" || raw === "albumsComplete";
+    // The WebP options are independent. A WebP cannot stand in for a still,
+    // even when the processed indicator is ranked above missing art.
+    const webp = album.webp_found === true || album.animated_webp === true || Boolean(album.animated_cover);
+    const requirePair = settings.webp?.album_name_cover_present;
+    if (!staticCover || raw === "bypassed" || (!requirePair && albumMissingArtistArt(album, artist))
+        || (settings.webp?.album_name_missing_art && !webp && album.webp_found === false))
+      conditions.push("missing_art");
+    if (staticCover && (!requirePair || (webp && processed))) conditions.push("cover_present");
+    if (status === "partial" || (!embedded && String(album.embedded_validation).toLowerCase() === "verified"))
+      conditions.push("embedding_issues");
+    if (complete) conditions.push("tracks_complete");
+    if (!complete && ["incomplete", "timeout", "error"].includes(status)) conditions.push("incomplete_tracks");
   }
   return classifyMediaState("album", conditions, settings);
 }
@@ -2100,12 +2115,7 @@ function classifyAlbumCard(album, artist, settings) {
   const webp = !fallback && Boolean(album.webp_found);
   const staticCover = !fallback && albumHasStaticCover(album);
   const missingCover = !fallback && !staticCover;
-  // Album detail carries owner-art evidence even when a different Artist
-  // is still selected. Artist cards without that evidence use their context.
-  const missingArtist = album.applicable_artist_art == null
-    ? Boolean(artist && !artist.portrait && !artist.banner)
-    : album.applicable_artist_art && album.missing_artist_art === true;
-  const missingArt = missingCover || missingArtist;
+  const missingArt = missingCover || albumMissingArtistArt(album, artist);
   const bypassed = status === "bypassed" || status === "artistBypass";
   // Missing cover art is yellow evidence. An unprocessed label alone
   // cannot manufacture the independent red Incomplete/Error state.

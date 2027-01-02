@@ -826,11 +826,12 @@ const displayProfiles = (() => {
       const status = failed ? "Embedding failed" : albumEmbedIsStaged(album.id) ? "Staged" : complete ? "Complete" :
         selected && state.album.embedded_meta?.save_existing_sha256 ? "Existing artwork" : "Pending";
       if (failed) {
-        item.style.setProperty("--embed-name", classificationColor("album_name_error", "key_name") || "var(--text)");
         item.style.setProperty("--embed-frame", classificationColor("frame_error", "album_frame") || "transparent");
         item.style.setProperty("--embed-dot", classificationColor("dot_error", "album_dot") || "transparent");
       }
-      const signature = JSON.stringify([album.id, album.name, imageSource(albumTileSource(album, true)), selected, status, album.tracks]);
+      const name = albumFileListName(album, state.artist);
+      const signature = JSON.stringify([album.id, album.name, imageSource(albumTileSource(album, true)),
+        selected, status, album.tracks, name.key, name.hex]);
       if (item.disabled !== (locked || selected)) item.disabled = locked || selected;
       if (item.dataset.signature === signature) return;
       item.dataset.signature = signature;
@@ -839,8 +840,10 @@ const displayProfiles = (() => {
       item.classList.toggle("embed-error", failed);
       item.title = album.name;
       item.onclick = () => chooseAlbum(album.id);
+      const title = node("strong", "", album.name);
+      setClassificationLabel(title, name.hex);
       item.replaceChildren(albumArtworkNode(album, "album-review-cover", "", "album-review-cover", false, item.querySelector("img")),
-        node("strong", "", album.name), node("small", "", status + " · " + album.tracks + (album.tracks === 1 ? " track" : " tracks")));
+        title, node("small", "", status + " · " + album.tracks + (album.tracks === 1 ? " track" : " tracks")));
       if (!item.parentNode) rows.append(item);
     });
     while (rows.children.length > albums.length) rows.lastElementChild.remove();

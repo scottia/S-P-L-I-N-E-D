@@ -647,6 +647,92 @@ def check_animated_album_preview(browser):
     page.close()
 
 
+def check_album_review_names(browser):
+    import json
+    policy = json.loads((STATIC.parents[3] / "schema/media-classification-settings.json").read_text("utf-8"))
+    settings = policy["defaults"]
+    settings["webp"].update(album_name_missing_art=True, album_name_cover_present=True)
+    page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("() => typeof chooseAlbum==='function' && !!state.server")
+    page.evaluate("""settings=>{
+      document.body.className='authenticated';
+      state.libraryReady=false;state.libraryLoading=false;
+      state.libraryMode='artists';state.editorMode='album';
+      state.server={authenticated:true,mode:'write',animate_webp_preview:true,media_classification:settings};
+      const albums=['WebP only','Pair','Still only','Pending pair','Mismatch'].map((name,i)=>({
+        id:'a'+i,name,artist_id:'a',artist_name:'Demo',library_group:'artist',tracks:10,
+        cover:'/api/image/fresh?cover='+i,cover_found:true,static_cover_found:i!==0,
+        webp_found:i!==2,animated_cover:i===2?null:'/api/image/fresh?animation='+i,
+        candidates:[],embedded_meta:{},status:i===3?'unprocessed':'processed',
+        embedded:i===4?3:10,embedded_validation:i===3?'unknown':'verified'
+      }));
+      state.artist={id:'a',name:'Demo',portrait:'/fresh',albums};
+      state.artists=[{id:'a',name:'Demo',albums:albums.length}];
+      markSelectedArtist(state.artist);
+      state.album=albums[0];
+      renderAll();displayProfiles.sync();
+    }""", settings)
+    def colors():
+        return page.locator("#albumReviewRows button strong").evaluate_all(
+            "rows=>rows.map(el=>getComputedStyle(el).color)")
+    yellow, orange, purple = "rgb(244, 204, 77)", "rgb(239, 165, 78)", "rgb(124, 77, 255)"
+    initial = colors()
+    assert initial[:3] == [yellow, orange, yellow] and initial[3] != orange and initial[4] == purple, initial
+    assert page.locator('#albumReviewRows [aria-current="true"] strong').inner_text() == "WebP only"
+    page.evaluate("""()=>{
+      const cfg=state.server.media_classification;
+      cfg.ranks.album_name_cover_present=1;
+      displayProfiles.sync();
+    }""")
+    assert colors()[0:3] == [yellow, orange, yellow] and colors()[4] == orange
+    page.evaluate("""()=>{
+      publishAlbumStatus({...state.album,static_cover_found:true,cover:'/api/image/fresh?saved'});
+      refreshAlbumRows(state.album.id);displayProfiles.sync();
+    }""")
+    assert colors()[0] == orange
+    assert page.locator('#artistList .album-child[data-album-id="a0"] strong').evaluate(
+        "el=>getComputedStyle(el).color") == orange
+    page.evaluate("""()=>{
+      state.server.media_classification.colors.album_name_cover_present=['#47ABED'];
+      displayProfiles.sync();
+    }""")
+    assert colors()[0] == "rgb(71, 171, 237)"
+    page.evaluate("""()=>{document.documentElement.dataset.theme='light';displayProfiles.sync()}""")
+    assert colors()[0] != "rgb(71, 171, 237)" and colors()[0] != colors()[2]
+    page.evaluate("""()=>{
+      document.documentElement.dataset.theme='dark';
+      updateAlbumEmbedErrors([{kind:'embed-album',state:'failed',payload:{album_id:'a0'}}]);
+      displayProfiles.sync();
+    }""")
+    assert colors()[0] == "rgb(255, 82, 104)"
+    page.evaluate("""()=>{
+      updateAlbumEmbedErrors([]);
+      state.server.media_classification.disabled.key_name=true;
+      displayProfiles.sync();
+    }""")
+    assert len(set(colors())) == 1
+    page.evaluate("""()=>{
+      const cfg=state.server.media_classification;
+      cfg.disabled.key_name=false;
+      cfg.enabled.album_name_cover_present=false;
+      displayProfiles.sync();
+    }""")
+    assert colors()[0] == colors()[3] and colors()[2] == yellow
+    page.evaluate("""()=>{
+      const cfg=state.server.media_classification;
+      cfg.enabled.album_name_cover_present=true;
+      cfg.webp.album_name_cover_present=cfg.webp.album_name_missing_art=false;
+      displayProfiles.sync();
+    }""")
+    assert colors()[2] == "rgb(71, 171, 237)"
+    assert not errors, errors
+    page.close()
+
+
 def check_visible_album_motion(browser):
     """Original WebPs belong to visible cards and the current editor only."""
     from io import BytesIO
@@ -1614,6 +1700,7 @@ def exercise(browser):
     check_album_assist(browser)
     check_animated_album_preview(browser)
     check_visible_album_motion(browser)
+    check_album_review_names(browser)
     check_album_embedding(browser)
     check_batch_embedding(browser)
     check_status_channels(browser)

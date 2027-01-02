@@ -263,7 +263,7 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
 /* Bright classification swatches also label text on pale surfaces. Limit
    lightness locally, leaving dots, frame colors and provider badges intact. */
 :root:not([data-layout=desktop]) {
-  & .workspace :is(#artistList,#albumGrid,#taskReport #fallbackReport,#reportHeading) .classified-name {
+  & .workspace :is(#artistList,#albumReviewRows,#albumGrid,#taskReport #fallbackReport,#reportHeading) .classified-name {
     color:var(--label-color);
   }
   &[data-theme=light] {
