@@ -5860,7 +5860,7 @@ async function refreshArtistFromNavidrome() {
     if (result.biography) state.artistMetadata = {...state.artistMetadata, biography: result.biography, source: "Navidrome"};
     if (result.candidates.length) {
       state.candidates = [...result.candidates, ...state.candidates.filter(item => item.source !== "Navidrome")];
-      state.quickCandidateSource = null;
+      state.artistArtSource = "";
       resetCandidateFilters();
       updateSourceCounts("artist", state.candidates);
     }

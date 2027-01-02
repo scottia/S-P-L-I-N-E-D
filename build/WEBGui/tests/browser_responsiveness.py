@@ -94,6 +94,84 @@ def check_comp_album_colors(browser):
     page.close()
 
 
+def check_artist_art_cover_filter(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 960}, has_touch=True)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/*", serve)
+    page.add_init_script("""localStorage.setItem("splined.browser-preview.filter-locks.v1",
+        JSON.stringify({candidate:{entries:[["range:BelowMinimum","disregarded"]]}}))""")
+    # 15 online results below the album minimum and two larger local files.
+    remote = [dict(kind="artist" if i < 8 else "banner", source="FanartTV", acceptable=True,
+                   image=f"/fresh?remote-{i}", width=900 if i < 8 else 2400, height=900)
+              for i in range(15)]
+    page.route("**/api/search/artist", lambda route: route.fulfill(json={"candidates": remote, "warnings": []}))
+    page.goto("http://localhost/")
+    page.wait_for_function("() => typeof searchArtist === 'function' && !!state.server")
+    page.evaluate("""async () => {
+      document.body.className="authenticated";
+      state.libraryReady=state.libraryLoading=false;
+      state.server={authenticated:true,mode:"write",comp_report_policy:{
+        classification:{track_rows:{green:{},blue:{},purple:{}}}}};
+      state.editorMode="artist";state.libraryMode="artists";
+      state.artist={id:"artist",name:"Artist",albums:[],local_candidates:["artist","banner"].map(kind=>({
+        image:"/fresh?local-"+kind,source:"Local",kind,acceptable:true,width:1400,height:1200}))};
+      enterArtistArt();
+      await searchArtist();
+      if(!state.candidateFilterLocked || state.candidates.length!==17) throw Error("fixture failed");
+    }""")
+    grid = page.locator("#candidateGrid")
+    count = grid.locator(".candidate-card").count()
+    assert count == 17, count
+    assert grid.locator(".candidate-card.banner").count() == 8
+    assert grid.locator(".candidate-resolution.metric-below-minimum").count() == 0
+    assert "2400 × 900" in grid.text_content()
+    page.evaluate("""async () => {
+      displayProfiles.sheet("media");
+      if($("candidateColumn").offsetWidth || !$("mediaColumn").offsetWidth)
+        throw Error("Artist Art should only show Media Filter");
+      displayProfiles.sheet("");
+      const cards=()=>$("candidateGrid").querySelectorAll(".candidate-card").length;
+      const sources=()=>$("candidateResultControls").querySelectorAll("input");
+      for(const key of ["type:ArtistImage","type:Other","source:fanarttv","policy:Acceptable"])
+        state.candidateFilters.set(key,"disregarded");
+      state.activeSource="itunes";
+      $("candidateSearch").value="album only";
+      renderCandidates();
+      if(cards()!==17 || !sources()[0].checked) throw Error("inherited cover filters");
+      sources()[1].click();
+      if(cards()!==2 || !sources()[1].checked || state.activeSource!=="itunes")
+        throw Error("temporary provider choice changed cover filters");
+      await searchArtist();
+      if(cards()!==17 || !sources()[0].checked || $("candidateSearch").value!=="album only" ||
+         state.candidateFilters.get("type:ArtistImage")!=="disregarded") throw Error("search changed filters");
+      filterLocks.restoreCandidates();
+      selectCandidate(state.candidates[2],"artist");
+      if($("fileSizes").querySelector(".metric-below-minimum") || $("review").dataset.quality.includes("BelowMinimum"))
+        throw Error("portrait labelled as a below-minimum cover");
+      sources()[1].click();
+      for(const mode of ["album","artist","fallback"]) {
+        state.editorMode=mode;state.compReportVisible=mode==="artist";
+        state.workspace="find";
+        state.album={id:"album",name:"Album",tracks:1,artist_id:"artist"};
+        const small={kind:"cover",image:"/fresh?small",width:900,height:900,acceptable:true};
+        const valid={...small,width:1200,height:1200};
+        state.candidates=[small,valid];
+        renderCandidateTypeChips();
+        displayProfiles.sheet("media");
+        if(!$("candidateColumn").offsetWidth) throw Error("missing Candidate Filter in "+mode);
+        displayProfiles.sheet("");
+        const excluded=$("candidateRangeChips").querySelector(".disregarded");
+        if(!state.candidateFilterLocked || $("candidateRangeChips").hidden || !excluded?.disabled ||
+           excluded.querySelector(".filter-count").textContent!=="1" ||
+           candidateVisible(small) || !candidateVisible(valid) ||
+           !candidateVisible({...small,range_class:"Ideal"})) throw Error("cover filter changed in "+mode);
+      }
+    }""")
+    assert not errors, errors
+    page.close()
+
+
 def check_edited_artwork(browser):
     page = browser.new_page(viewport={"width": 1600, "height": 1168}, has_touch=True)
     page.route("**/*", serve)
@@ -1947,6 +2025,7 @@ def check_review_navigation(browser):
 
 
 def exercise(browser):
+    check_artist_art_cover_filter(browser)
     check_single_album_review(browser)
     check_album_navigation_and_incoming_batch(browser)
     check_all_tracks_editor(browser)

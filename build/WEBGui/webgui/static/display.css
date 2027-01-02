@@ -1926,6 +1926,8 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     & #selectedArt button img { height:clamp(48px,9dvh,112px); width:100%; object-fit:contain; }
   }
   & #filterSheet { width:min(960px,96vw); }
+  &[data-task=art] #filterSheet { width:min(550px,96vw); }
+  &[data-task=art] #filterSheet #candidateColumn { display:none; }
   & #filterSheet .filter-columns { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),1fr)); gap:16px; overflow:auto; }
   & #filterSheet section { min-width:0; }
   & #filterSheet h3 { margin:0 auto 0 0; font-size:16px; }
