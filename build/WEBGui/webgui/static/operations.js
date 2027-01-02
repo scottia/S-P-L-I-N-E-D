@@ -825,7 +825,7 @@ async function writeArtwork() {
   if (decision) {
     // An alternate release's candidates have no numeric index in the waiting
     // worker's original list. Write the chosen image once, then advance it.
-    if (decision.jobKind === "scan" && decision.alternateRelease) {
+    if (decision.jobKind === "scan" && (decision.alternateRelease || state.album?.candidates?.includes(decision.selected))) {
       if (!decision.selected?.image) throw new Error("Select artwork for this release");
       return writeReviewedCover(decision);
     }
@@ -1267,36 +1267,39 @@ async function searchAlbum(releaseId = null, signal = null, review = null, retry
   presentAlbumCandidates(id, result, review);
 };
 async function findEditionArtwork(item, decision, signal = null) {
-  if (!state.album || activeArtworkDecision() !== decision || !state.candidates.includes(item)
-      || !coverSelected(item, decision)) return;
+  if (!state.album || activeArtworkDecision() !== decision || (item && !state.candidates.includes(item))) return;
   const id = state.album.id, selection = state.selectionRequest, request = ++state.searchRequest;
-  const edition = item.itunes_album;
-  setStatus("Searching artwork sources · " + edition.title, "busy");
-  const payload = {id, itunes_album_id: edition.id};
+  const edition = item?.itunes_album;
+  const subject = edition?.title || "iTunes NL · " + state.album.name;
+  setStatus("Searching artwork sources · " + subject, "busy");
+  const payload = edition ? {id, itunes_album_id: edition.id} : {
+    id, itunes_market: "NL", known_collections: [...new Set(state.candidates.map(c => c.itunes_album?.id).filter(Boolean))].slice(0, 50),
+  };
   if (signal) payload.musicbrainz_retry = true;
   const result = await postAlbumSearch("/api/search/album", payload,
     id, request, signal, retrySignal => findEditionArtwork(item, decision, retrySignal));
   if (!result || selection !== state.selectionRequest || request !== state.searchRequest
       || state.album?.id !== id || state.editorMode !== "album" || activeArtworkDecision() !== decision
-      || !coverSelected(item, decision) || (decision && !processingPromptReady(processingQueueJob()))) return;
+      || (item && state.albumEditionTarget !== item) || (decision && !processingPromptReady(processingQueueJob()))) return;
 
-  // Keep the original ranked choices and the selected preview, including edits.
-  // Only replace the extra results of the previous edition search.
-  const originals = state.candidates.filter(candidate => !candidate.editionTitle || candidate === item);
+  // Changing the search target cannot discard the cover currently being edited.
+  const selected = decision ? decision.selected : state.selectedCover;
+  const originals = state.candidates.filter(candidate => !edition || !candidate.editionTitle
+    || candidate.itunes_album || candidate === selected);
   const key = candidate => candidate.itunes_album?.id || [candidate.source, candidate.image].join("|");
   const seen = new Set(originals.map(key));
   const extra = [];
   for (const candidate of result.candidates) {
     if (!candidate.image || seen.has(key(candidate))) continue;
     seen.add(key(candidate));
-    extra.push({...candidate, editionTitle: edition.title});
+    extra.push(edition ? {...candidate, editionTitle: edition.title} : candidate);
   }
   if (extra.length) {
     // Extra covers have no numeric index in the waiting Artist Albums prompt.
     if (decision) decision.alternateRelease ||= true;
     const local = new Set(state.album.candidates || []);
     const firstOnline = originals.findIndex(candidate => !local.has(candidate) && !candidate.uploaded);
-    originals.splice(firstOnline < 0 ? originals.length : firstOnline, 0, ...extra);
+    originals.splice(!edition || firstOnline < 0 ? originals.length : firstOnline, 0, ...extra);
     state.candidates = originals;
     if (state.albumSearchActive) state.albumSearchCandidates = originals;
     if (!state.candidateFilterLocked) {
@@ -1310,13 +1313,21 @@ async function findEditionArtwork(item, decision, signal = null) {
   const count = extra.length ? extra.length + (extra.length === 1 ? " additional cover" : " additional covers")
     : "No additional covers";
   const retry = result.musicbrainz_retry;
-  setProcessingOutcome("Album artwork", [count, edition.title, retry?.message, ...artworkWarningSummary(result.warnings, retry)]
+  setProcessingOutcome("Album artwork", [count, subject, retry?.message, ...artworkWarningSummary(result.warnings, retry)]
     .filter(Boolean).join(" · "), "done");
 }
 function presentAlbumCandidates(id, result, review = null) {
   state.albumSearchActive = true; state.albumSearchAlbumId = id;
   state.albumSearchCandidates = [...(state.album.candidates || []), ...result.candidates];
   state.candidates = state.albumSearchCandidates; state.sourceDiagnostics = result.warnings || []; resetCandidateFilters();
+  state.albumEditionTarget = null;
+  const preferred = preferredAlbumCover(result.candidates);
+  const owner = activeArtworkDecision();
+  if (preferred && !owner?.selected && !state.upscalePreview && !artEditor.squareEdited("album")
+      && (!state.selectedCover || state.album.candidates?.includes(state.selectedCover))) {
+    if (owner) owner.selected = preferred;
+    else state.selectedCover = preferred;
+  }
   updateSourceCounts("cover", state.candidates);
   renderSources(); renderCandidates(); renderReview();
   const filtered = review && !$("candidateGrid").querySelector(".musicbrainz-existing-card");
@@ -2841,6 +2852,7 @@ async function presentQueuedCandidates(job, prompt, options) {
     state.compare.clear(); resetCandidateFilters();
   }
   if (!samePrompt) {
+    if (job.kind === "scan") state.albumEditionTarget = null;
     if (job.kind === "scan" && !state.candidateFilterLocked) {
       state.quickCandidateSource = null;
       $("candidateSearch").value = "";
@@ -2854,7 +2866,10 @@ async function presentQueuedCandidates(job, prompt, options) {
       state.renderedPreview.album = null;
       state.upscalePreview = null;
     }
-    await focusQueuedAlbum(state.queuedDecision);
+    const owner = state.queuedDecision;
+    await focusQueuedAlbum(owner);
+    if (job.kind === "scan" && state.queuedDecision === owner && !owner.selected && state.album?.id === context.album_id)
+      owner.selected = preferredAlbumCover(candidates);
   }
   if (!state.queuedDecision || state.queuedDecision.jobId !== job.id) return;
   if (existingCandidate) state.pendingMusicBrainzExisting = null;

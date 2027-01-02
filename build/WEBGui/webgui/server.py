@@ -1556,12 +1556,20 @@ def create_app(storage=None, *, token=None, start_worker=True):
         collection = payload.get("itunes_album_id")
         if collection is not None and (release_id or not isinstance(collection, str) or not collection.isdecimal()):
             raise ValueError("Select one iTunes album edition")
-        single = payload.get("single_album") is True and not release_id and collection is None
+        market = payload.get("itunes_market")
+        known = payload.get("known_collections", [])
+        if market is not None and (market != "NL" or collection is not None or release_id
+                or not isinstance(known, list) or len(known) > 50
+                or not all(isinstance(key, str) and key.isdecimal() for key in known)):
+            raise ValueError("Invalid iTunes market search")
+        single = payload.get("single_album") is True and not release_id and collection is None and market is None
         preview = ScanPreview(None, services) if single else None
         if preview:
             preview.begin(album_id, 0)
         with observe_album_search(request, payload, preview) as lookup:
-            if collection is not None:
+            if market == "NL":
+                result = services.search_itunes_nl(album_id, set(known))
+            elif collection is not None:
                 result = services.search_itunes_edition(album_id, collection)
             else:
                 result = services.search_album(

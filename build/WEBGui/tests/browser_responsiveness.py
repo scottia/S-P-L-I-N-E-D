@@ -472,7 +472,7 @@ def check_single_album_review(browser):
     page.evaluate("async()=>{finishAlbumSearch();await openFirst}")
     assert page.evaluate("""()=>!state.incomingAlbum && state.fx.album.Brightness===7 &&
         state.selectedCover?.acceptable && state.selectedCover===state.candidates[0]""")
-    page.locator("#candidateGrid .musicbrainz-existing-select").tap()
+    page.locator("#candidateGrid").get_by_role("button", name="Selected", exact=True).tap()
     page.locator("#writeButton").tap()
     page.wait_for_function("()=>!state.writePending && state.album?.cover==='/fresh?written'")
     assert page.evaluate("state.editorMode==='album' && state.album.id==='first' && !state.albumSearchActive")
@@ -492,7 +492,7 @@ def check_single_album_review(browser):
     page.locator("#searchButton").tap()
     page.wait_for_function("()=>searches.length===3")
     page.evaluate("()=>finishAlbumSearch()")
-    page.locator("#candidateGrid .musicbrainz-existing-select").tap()
+    page.locator("#candidateGrid").get_by_role("button", name="Use cover", exact=True).tap()
     assert "Review waiting" in page.locator("#searchStatus").inner_text()
     page.locator("#musicbrainzButton").tap()
     assert page.locator("#advancedDialog .mb-options :is(a,button)").all_text_contents() == [
@@ -1097,16 +1097,27 @@ def check_album_assist(browser):
     labels = page.locator("#candidateGrid .candidate-source-label")
     assert labels.all_text_contents() == ["Amazon", "Last.fm", "Navidrome", "iTunes"]
     assert labels.evaluate_all("items=>new Set(items.map(el=>getComputedStyle(el).color)).size") == 4
-    picker = page.get_by_role("combobox", name="iTunes album editions")
+    picker = page.get_by_role("combobox", name="Matching albums")
     find = page.get_by_role("button", name="Find album artwork")
-    assert picker.is_visible() and find.is_disabled()
-    assert "2019 · 15 tracks · Still on My Mind (Deluxe) · Dido" in picker.inner_text()
+    assert picker.is_visible() and find.is_enabled()
+    assert "Still on My Mind (Deluxe) · Dido · US · 2019 · 15 tracks" in picker.inner_text()
+    assert page.locator("#candidateActions button:visible").all_text_contents() == [
+        "Upload Art", "Candidate Art", "MusicBrainz"]
+    assert page.locator("#candidateGrid h3, #candidateGrid h4").all_text_contents() == [
+        "Matching albums · 1", "Candidate artwork · 4", "Artist Releases"]
     picker.select_option("123")
+    assert page.evaluate("!state.selectedCover && albumsRequested===2")
+    pair = page.locator("#candidateGrid .candidate-preference").last
+    assert pair.locator("button").all_text_contents() == ["Use cover", "Preferred Album"]
+    pair.locator("button").first.tap(timeout=3000)
     assert page.evaluate("state.selectedCover.image==='/fresh?3' && albumsRequested===2")
-    assert find.is_enabled()
+    page.evaluate("state.fx.album={Brightness:8}")
+    pair.locator("button").last.tap(timeout=3000)
+    assert pair.locator("button").last.inner_text() == "Clear preference"
+    assert page.evaluate("state.fx.album.Brightness===8 && !appliedAlbumChoice()")
     filters.nth(1).tap(timeout=3000)
-    assert not picker.count()
-    assert page.locator(".itunes-summary").inner_text() == "iTunes covers hidden by filters"
+    assert picker.input_value() == "123" and find.is_enabled()
+    assert page.locator("#candidateGrid .candidate-source-label").all_text_contents() == ["Navidrome"]
     filters.first.tap(timeout=3000)
     # The popup and the default list use the same review in Artists and V/A OST.
     page.set_default_timeout(4000)
@@ -1156,6 +1167,11 @@ def check_album_assist(browser):
     page.evaluate("scanPoll()")
     picker.select_option("123")
     assert page.evaluate("activeArtworkDecision().selected.queueValue===13")
+    assert page.evaluate("""()=>{
+      const id=state.album.id;state.album.id="unrelated";
+      const preferred=preferredAlbumCover(state.candidates);state.album.id=id;
+      return preferred===null;
+    }""")
     trigger.tap()
     tiles.nth(2).tap()
     page.evaluate("scanPoll()")
@@ -1180,13 +1196,31 @@ def check_album_assist(browser):
     page.wait_for_function("()=>state.candidates.length===5")
     page.evaluate("scanPoll()")
     assert page.evaluate("""()=>activeArtworkDecision().nonce==='first' && state.candidates.length===5 &&
-      activeArtworkDecision().selected.queueValue===13 && state.fx.album.Brightness===7 &&
+      activeArtworkDecision().selected.queueValue===12 && state.fx.album.Brightness===7 &&
       state.candidates[0].image==='/fresh?more' && !appliedAlbumChoice()""")
     assert page.evaluate("lookups") == [["/api/search/album", {"id": "a", "itunes_album_id": "123"}]]
+    page.evaluate("""()=>{
+      state.album.candidates=[{source:"Album folder",kind:"cover",image:"/fresh?local"}];
+      postAlbumSearch=async(path,payload)=>{
+        lookups.push([path,payload]);
+        return {candidates:[{source:"iTunes",image:"/fresh?NL",kind:"cover",group:"Soundtracks",
+          itunes_album:{id:"456",market:"NL",title:"Another edition",artist:"Dido"}}]};
+      };
+    }""")
+    page.get_by_role("button", name="Search iTunes NL").tap()
+    page.wait_for_function("()=>state.candidates.length===6")
+    assert page.evaluate("lookups[1]") == ["/api/search/album",
+        {"id":"a", "itunes_market":"NL", "known_collections":["123"]}]
+    assert page.locator("#candidateGrid h3, #candidateGrid h4").all_text_contents() == [
+        "Local artwork", "Matching albums · 2", "Candidate artwork · 6", "Artist Releases", "Soundtracks"]
+    assert page.locator("#candidateGrid .musicbrainz-existing-card").first.locator("button").all_text_contents() == ["Use cover"]
+    picker.select_option("456")
+    assert "Another edition · Dido · NL" in page.locator("#candidateGrid .album-search-field").inner_text()
+    assert page.evaluate("activeArtworkDecision().selected.queueValue===12 && state.fx.album.Brightness===7")
     assert page.evaluate("""async()=>{
       postAlbumSearch=async()=>{++state.selectionRequest;return {candidates:[{image:"/stale"}]}};
       const owner=activeArtworkDecision();
-      await findEditionArtwork(owner.selected,owner);
+      await findEditionArtwork(state.albumEditionTarget,owner);
       return !state.candidates.some(c=>c.image==="/stale");
     }""")
     page.close()

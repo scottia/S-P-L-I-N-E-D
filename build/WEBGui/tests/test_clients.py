@@ -546,9 +546,14 @@ class Postgres(unittest.TestCase):
         self.assertEqual(more.json()["album"], "Record (Deluxe)")
         self.assertEqual(more.json()["candidates"], [])
         self.assertEqual(calls, ["navidrome", "itunes", "lastfm"])
-        for invalid in (dict(edition, release_id=release), dict(edition, itunes_album_id="999")):
+        for invalid in (dict(edition, release_id=release), dict(edition, itunes_album_id="999"),
+                        dict(edition, itunes_market="NL"), dict(payload, itunes_market="other")):
             self.assertEqual(client.post("/api/search/album", json=invalid).status_code, 400)
         self.assertEqual(calls, ["navidrome", "itunes", "lastfm"])
+        nl = client.post("/api/search/album", json={"id": payload["id"], "itunes_market": "NL"})
+        self.assertEqual(nl.status_code, 200, nl.text)
+        self.assertEqual(nl.json()["candidates"][0]["itunes_album"]["market"], "NL")
+        self.assertEqual(calls, ["navidrome", "itunes", "lastfm", "itunes"])
 
     def test_stop_album_request_cancels_retries_providers_and_downloads(self):
         from concurrent.futures import ThreadPoolExecutor

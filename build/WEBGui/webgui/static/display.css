@@ -718,18 +718,6 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     width:100%;
     & summary { padding:9px 0; cursor:pointer; color:var(--accent); font-weight:600; }
   }
-  & #taskChoices #candidateResultControls .itunes-editions {
-    display:flex; flex-wrap:wrap; align-items:center; width:100%; min-width:0; gap:6px 10px;
-    container-type:inline-size;
-    & button { margin-left:auto; min-height:42px; padding:8px 14px; }
-  }
-  @container (max-width:590px) {
-    & #taskChoices #candidateResultControls .itunes-editions select { order:1; flex-basis:100%; }
-  }
-  & #taskChoices .itunes-editions select {
-    flex:1 1 190px; min-width:0; max-width:100%; min-height:40px; padding:5px 8px;
-    border:1px solid var(--hair); border-radius:9px; background:var(--studio); color:inherit; font:inherit;
-  }
   & #taskChoices .itunes-summary { color:var(--sub); }
   & #taskChoices #candidateResultControls .album-source-filters {
     display:grid; width:100%; grid-template-columns:repeat(auto-fit,minmax(min(128px,100%),1fr)); gap:6px;
@@ -1604,7 +1592,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #summaryDetail { line-height:1.55; color:var(--sub); font-size:15px; }
   & #taskReport #reviewNext { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   & #taskReport #reportSummary :is(#summaryMark,#reviewNext,#reportActions) { display:none; }
-  & #taskChoices #musicbrainzReview button.song-search,
+  & #taskChoices :is(#musicbrainzReview,#candidateGrid) button.song-search,
   & #musicbrainzReview .album-assist,
   & #compDecisionTools .musicbrainz-menu {
     display:inline-flex; justify-content:center; align-items:center; padding:8px 15px;
@@ -1616,9 +1604,19 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #compDecisionTools .musicbrainz-menu:is(:hover,:focus-visible) {
     background:var(--accent); color:var(--studio);
   }
-  & #musicbrainzReview .comp-song-albums {
+  & #taskChoices :is(#musicbrainzReview,#candidateGrid) .comp-song-albums {
     display:flex; align-items:center; flex-wrap:wrap; gap:8px;
-    & select { flex:1 1 200px; min-width:0; max-width:100%; min-height:42px; }
+    & .album-search-field {
+      position:relative; flex:1 1 155px; min-width:0; min-height:42px; display:flex;
+      align-items:center; border:1px solid var(--hair); border-radius:12px; background:var(--studio);
+      color:var(--ink); padding:6px 28px 6px 10px; font-size:14px; line-height:1.28; overflow-wrap:anywhere;
+      &:focus-within { outline:2px solid var(--accent); outline-offset:2px; }
+      &::after { content:"⌄"; position:absolute; right:9px; font-size:18px; pointer-events:none; }
+      & select { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; font-size:16px; }
+    }
+    @container (max-width:389px) {
+      & button.song-search { padding-inline:8px; }
+    }
   }
   & #reportWheel {
     position:relative; width:min(100%,clamp(280px,47dvh,408px)); margin:12px auto 0;
@@ -2114,15 +2112,47 @@ dialog.studio-popup {
   }
 }
 
-:root[data-task=album] .workspace #taskEditor #taskChoices #candidateActions {
-  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px;
-  & button { order:0; }
-  & #uploadArtwork { order:0; }
-  & #embedAllAlbums { grid-column:1/-1; }
-  @container (min-width:470px) { grid-template-columns:repeat(4,minmax(0,1fr)); }
+:root[data-task=album] .workspace #taskEditor #taskChoices {
+  & #artTools { justify-content:flex-start; gap:22px; }
+  & #candidateActions {
+    display:flex; align-items:center; gap:6px 9px; margin:4px 0; flex-wrap:wrap;
+    & #choicesHeading { flex:1 1 auto; font-size:17px; min-width:0; }
+    & button, & #uploadArtwork, & button.candidate-art-open {
+      flex:none; width:auto; min-width:max-content; order:0; padding:6px 12px; min-height:42px; white-space:nowrap;
+    }
+    & #embedAllAlbums { flex-basis:100%; }
+    @container (max-width:500px) {
+      & button, & #uploadArtwork, & button.candidate-art-open { padding-inline:7px; }
+      & #choicesHeading { font-size:16px; }
+    }
+    @container (max-width:445px) {
+      & #choicesHeading { flex-basis:100%; }
+      & button, & #uploadArtwork, & button.candidate-art-open { flex:1 1 auto; padding:6px 8px; }
+    }
+  }
+  & #choicesTitle {
+    flex-wrap:wrap; gap:4px 10px; font-size:14px; justify-content:flex-start;
+    & #searchButton { min-height:40px; padding:6px 12px; width:auto; position:static; transform:none; }
+    & #candidateResultControls { margin:0 auto 0 0; padding:0; overflow:visible; flex:1 1 auto; }
+    & #candidateResultControls:has(details[open]) { order:1; flex-basis:100%; }
+  }
+  @container (max-width:389px) {
+    & #choicesTitle {
+      font-size:13px; gap:5px;
+      & #searchButton { padding:5px 8px; }
+      & #compareMode { gap:3px; font-size:13px; }
+    }
+  }
+  & #candidateGrid .album-result-identity {
+    display:grid; gap:4px; font-size:13px; line-height:1.35; color:var(--sub);
+    & strong { color:var(--accent); }
+  }
+  & #candidateGrid .comp-song-albums { margin:0; }
+  & #candidateGrid .comp-cover-group { margin:6px 0 0; color:var(--green); font-size:16px; }
+  & #candidateGrid > .song-search { justify-self:start; }
 }
 
-/* Candidate Art shares the current review. Only the contact sheet scrolls. */
+/* Candidate Art shares/* Candidate Art shares the current review. Only the contact sheet scrolls. */
 #candidateArtDialog[open] {
   display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) auto; overflow:hidden;
   width:min(1240px,96vw); height:min(850px,90dvh); color:var(--ink);

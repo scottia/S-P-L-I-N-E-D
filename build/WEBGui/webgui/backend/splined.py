@@ -2770,7 +2770,7 @@ def discover_itunes(
     config_file: Path,
     cfg: dict[str, Any],
     rel: Release,
-    *, allow_siblings: bool = True, searched_title: str = "",
+    *, allow_siblings: bool = True, searched_title: str = "", market: str = "US",
 ) -> list[Ref]:
     # First use any Apple relationship already attached to the exact MB release.
     exact_ids: list[str] = []
@@ -2802,9 +2802,10 @@ def discover_itunes(
         ]
 
         for search in searches:
+            _check_request_cancelled()
             params = {
                 **search,
-                "country": "US",
+                "country": market,
                 "media": "music",
                 "entity": "album",
                 "limit": 50,

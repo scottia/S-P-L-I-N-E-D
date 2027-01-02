@@ -74,6 +74,7 @@ const state = {
   fallbackPreviewMode: false, fallbackReportExpanded: true, fallbackHelpExpanded: false,
   compAlbums: [], compGroups: [], compReportVisible: false, compReportLoading: false, compPreviewMode: false, compCollapsed: new Set(),
   compPreferredAlbum: null, compReleaseReview: null,
+  albumEditionTarget: null, albumArtworkPreference: null,
   compTrack: null, compTrackRequest: 0, compStatusRequest: 0, compReportRequest: 0, compRunIndex: -1,
   verifiedCompTracks: new Map(),
   fallbackAlbumNameEvidence: new Map(),
@@ -4649,6 +4650,57 @@ function preferCompAlbum(decision, index, preferred) {
   cancel.focus();
 }
 
+// A menu choice only sets the next provider query. It never selects pixels,
+// replaces a prepared preview or changes a MusicBrainz identity.
+function albumArtworkPicker(host, label, choices, current, change, search, actionLabel) {
+  const picker = node("div", "comp-song-albums");
+  const choose = node("select");
+  choose.setAttribute("aria-label", label);
+  let group;
+  for (const entry of choices) {
+    if (!group || group.label !== entry.group) {
+      group = node("optgroup");
+      group.label = entry.group;
+      choose.append(group);
+    }
+    const option = node("option", "", entry.label);
+    option.value = entry.value;
+    option.selected = entry.key === current;
+    group.append(option);
+  }
+  const find = node("button", "song-search");
+  find.type = "button";
+  find.dataset.processingControl = "";
+  find.title = "Search enabled artwork sources for the selected edition";
+  const field = node("div", "album-search-field");
+  const currentLabel = node("span");
+  currentLabel.setAttribute("aria-hidden", "true");
+  field.append(currentLabel, choose);
+  const update = () => {
+    const entry = choices[choose.selectedIndex];
+    currentLabel.textContent = entry.label;
+    choose.title = entry.label;
+    find.textContent = actionLabel?.(entry.key) || "Find album artwork";
+  };
+  choose.onchange = () => {
+    if (!choose.isConnected) return;
+    change(choices[choose.selectedIndex].key);
+    update();
+  };
+  find.onclick = () => runAction(() => {
+    if (find.isConnected) return search(choices[choose.selectedIndex]);
+  });
+  update();
+  picker.append(field, find);
+  host.append(node("h3", "", label + " · " + choices.length), picker);
+}
+
+function addCoverPreference(card, button) {
+  const pair = node("div", "candidate-preference");
+  pair.append(card.querySelector("button"), button);
+  card.append(pair);
+}
+
 function renderMusicBrainzWorkspace() {
   const host = $("musicbrainzReview"), decision = activeArtworkDecision();
   const pane = $("taskChoices");
@@ -4787,7 +4839,6 @@ function renderMusicBrainzWorkspace() {
       const card = artworkResultRow(item, selected, item.title || "Existing Album", details, detail, comp,
         comp ? () => runAction(() => selectExistingMusicBrainzArtwork(index)) : null);
       if (comp) {
-        const select = card.querySelector("button");
         const scope = compPreferenceScope(queuedCompDecisionScope(decision));
         if (scope && scope === visibleCompPreferenceScope() && compPreferenceSource(item)) {
           const preferred = state.compPreferredAlbum?.scope === scope
@@ -4800,10 +4851,8 @@ function renderMusicBrainzWorkspace() {
           if (count) useAlbum.textContent = (preferred ? "Preferred" : "Prefer for matches") + " (" + count + ")";
           useAlbum.addEventListener("click", () => runAction(() => preferCompAlbum(decision, index, preferred)));
           if (item.candidateNumber) {
-            const pair = node("div", "candidate-preference");
             useAlbum.title = "Prefer this album when offered again in this report";
-            pair.append(select, useAlbum);
-            card.append(pair);
+            addCoverPreference(card, useAlbum);
           } else if (count || item.comp_match !== "navidrome") card.append(useAlbum);
         }
       } else {
@@ -4849,42 +4898,17 @@ function renderMusicBrainzWorkspace() {
         return bar;
       };
       if (suggestions.albums?.length) {
-        const picker = node("div", "comp-song-albums");
-        const choose = node("select", "");
-        choose.setAttribute("aria-label", "Albums containing this song");
-        let group;
-        suggestions.albums.forEach((album, i) => {
-          if (!group || group.label !== album.group) {
-            group = node("optgroup", "");
-            group.label = album.group;
-            choose.append(group);
-          }
-          const option = node("option", "", [album.title, album.artist, album.edition].filter(Boolean).join(" · "));
-          option.value = String(i + 1);
-          option.selected = album.album_key === (decision.songAlbum || suggestions.selected_album || range?.album_key);
-          group.append(option);
-        });
-        const search = node("button", "song-search");
-        search.title = "Search enabled artwork sources for the selected edition";
-        const labelSearch = () => {
-          const selected = suggestions.albums[choose.selectedIndex]?.album_key;
-          search.textContent = decision.context?.musicbrainz_retry ? "Retry candidate sources" :
-            suggestions.more_album_sources && selected === suggestions.selected_album
-              ? "More via MusicBrainz" : "Find album artwork";
-        };
-        choose.onchange = () => {
-          decision.songAlbum = suggestions.albums[choose.selectedIndex].album_key;
-          labelSearch();
-        };
-        labelSearch();
-        search.type = "button";
-        search.dataset.processingControl = "";
-        search.onclick = () => runAction(() => {
-          if (activeArtworkDecision() === decision && !state.queuedDecisionPending)
-            return submitQueuedDecision("__comp_album_" + choose.value + "__");
-        });
-        picker.append(choose, search);
-        section.append(node("h3", "", "Albums containing this song · " + suggestions.albums.length), picker);
+        albumArtworkPicker(section, "Albums containing this song", suggestions.albums.map((album, i) => ({
+          group: album.group, key: album.album_key, value: String(i + 1),
+          label: [album.title, album.artist, album.edition].filter(Boolean).join(" · "),
+        })), decision.songAlbum || suggestions.selected_album || range?.album_key,
+          key => { decision.songAlbum = key; },
+          ({value}) => {
+            if (activeArtworkDecision() === decision && !state.queuedDecisionPending)
+              return submitQueuedDecision("__comp_album_" + value + "__");
+          },
+          key => decision.context?.musicbrainz_retry ? "Retry candidate sources" :
+            suggestions.more_album_sources && key === suggestions.selected_album ? "More via MusicBrainz" : "");
       }
       const paged = range && (range.first > 1 || range.last < range.total);
       if (decision.context.can_return_previews)
@@ -5334,99 +5358,149 @@ function itunesEditionLabel(edition) {
     .filter(Boolean).join(" · ");
 }
 
-// Editions are shortcuts to the same reviewed covers. Keep the queue values,
-// candidate ranking, selected library album and MusicBrainz authority intact.
-function renderItunesEditions(visible, decision) {
-  const controls = $("candidateResultControls");
-  if (state.incomingAlbum || state.editorMode !== "album" || state.album?.fallback
-      || decision && decision.jobKind !== "scan") return;
-  const editions = new Map();
-  for (const item of visible) {
-    const id = item.itunes_album?.id;
-    if (id && item.image && !editions.has(id)) editions.set(id, item);
-  }
-  if (!editions.size) {
-    const filtered = state.candidates.some(item => item.itunes_album);
-    if (filtered || (state.enabledSources?.includes("itunes") && (state.albumSearchActive || decision?.jobKind === "scan"))) {
-      controls.hidden = false;
-      controls.append(node("small", "itunes-summary", filtered
-        ? "iTunes covers hidden by filters" : "No iTunes covers returned for this album"));
-    }
-    return;
-  }
-  const picker = node("div", "itunes-editions");
-  const select = node("select");
-  select.setAttribute("aria-label", "iTunes album editions");
-  const placeholder = node("option", "", "Choose a cover to preview");
-  placeholder.value = "";
-  placeholder.disabled = placeholder.selected = true;
-  select.append(placeholder);
-  for (const [id, item] of editions) {
-    const album = item.itunes_album;
-    const option = node("option", "", [itunesEditionLabel(album), album.title, album.artist,
-      item.width && item.height && (item.width + " × " + item.height)].filter(Boolean).join(" · "));
-    option.value = id;
-    option.selected = coverSelected(item, decision);
-    select.append(option);
-  }
-  const selection = state.selectionRequest;
-  select.onchange = () => {
-    const item = editions.get(select.value);
-    if (!select.isConnected || selection !== state.selectionRequest || activeArtworkDecision() !== decision
-        || !item || !state.candidates.includes(item) || coverSelected(item, decision)) return;
-    selectArtworkCandidate(item, "cover");
-    $("candidateResultControls").querySelector(".itunes-editions select")?.focus({preventScroll:true});
+function albumReviewItems(decision) {
+  if (decision?.jobKind !== "scan" || decision.context?.album_id !== state.album?.id) return state.candidates;
+  // Folder covers belong to the local album. They have no server prompt index.
+  const local = (state.album.candidates || []).filter(item =>
+    !state.candidates.some(candidate => candidate.image === item.image && candidate.source === item.source));
+  return local.length ? [...local, ...state.candidates] : state.candidates;
+}
+
+function preferredAlbumCover(items) {
+  const pref = state.albumArtworkPreference;
+  if (!pref || pref.albumId !== state.album?.id) return null;
+  return items.find(item => pref.collection ? item.itunes_album?.id === pref.collection
+    : item.source === pref.source && item.image === pref.image) || null;
+}
+
+function albumCoverPreference(card, item, decision, selected) {
+  const preferred = preferredAlbumCover([item]) === item;
+  const button = node("button", "musicbrainz-existing-select", preferred ? "Clear preference" : "Preferred Album");
+  button.type = "button";
+  button.title = "Prefer this cover when offered again for this album in this session";
+  button.setAttribute("aria-pressed", String(preferred));
+  button.onclick = () => {
+    if (!card.isConnected || decision !== activeArtworkDecision() || !state.candidates.includes(item)) return;
+    state.albumArtworkPreference = preferred ? null : {
+      albumId: state.album.id, collection: item.itunes_album?.id, source: item.source, image: item.image,
+    };
+    if (!preferred && item.itunes_album) state.albumEditionTarget = item;
+    if (!preferred && !selected) selectArtworkCandidate(item, "cover");
+    else renderCandidates();
   };
-  const find = node("button", "song-search", "Find album artwork →");
-  find.type = "button";
-  find.dataset.processingControl = "";
-  find.disabled = !select.value;
-  find.title = "Search enabled artwork sources for the selected edition";
-  find.onclick = () => runAction(() => {
-    const item = editions.get(select.value);
-    if (find.isConnected && selection === state.selectionRequest && activeArtworkDecision() === decision
-        && item && coverSelected(item, decision) && !processingBlocked())
-      return findEditionArtwork(item, decision);
-  });
-  picker.append(node("strong", "", "iTunes albums · " + editions.size), select, find);
-  controls.append(picker);
+  addCoverPreference(card, button);
+}
+
+function albumReleaseGroups(items) {
+  const names = ["Artist Releases", "Soundtracks", "Various Artists", "Live / Compilations"];
+  const groups = new Map(names.map(name => [name, []]));
+  for (const item of items) (groups.get(item.group) || groups.get(names[0])).push(item);
+  for (const [name, rows] of groups) if (!rows.length) groups.delete(name);
+  return groups;
+}
+
+function renderAlbumPicker(grid, decision) {
+  const choices = new Map();
+  // Source and quality filters affect the pictures, not the available albums.
+  for (const [group, items] of albumReleaseGroups(state.candidates)) {
+    for (const item of items) {
+      const album = item.itunes_album;
+      if (!album?.id || !item.image || choices.has(album.id) || choices.size >= 50) continue;
+      const label = [album.title, album.artist, album.market || "US", itunesEditionLabel(album),
+        item.width && item.height && (item.width + " × " + item.height)].filter(Boolean).join(" · ");
+      choices.set(album.id, {group, label, value: album.id, key: item});
+    }
+  }
+  if (choices.size) {
+    const selected = (state.candidates.includes(state.albumEditionTarget) && state.albumEditionTarget)
+      || preferredAlbumCover(state.candidates) ||
+      (decision ? decision.selected : state.selectedCover);
+    albumArtworkPicker(grid, "Matching albums", [...choices.values()], selected,
+      item => { state.albumEditionTarget = item; },
+      ({key}) => {
+        if (!processingBlocked() && activeArtworkDecision() === decision) {
+          state.albumEditionTarget = key;
+          return findEditionArtwork(key, decision);
+        }
+      });
+  } else if (state.enabledSources?.includes("itunes")) {
+    grid.append(node("small", "itunes-summary", "No iTunes covers returned for this album"));
+  }
 }
 
 function renderCoverList(grid, visible, decision) {
-  const comparing = state.editorMode === "album" && $("compareCovers").checked;
-  const local = new Set(state.album?.candidates || []);
-  const groups = new Map();
-  for (const item of visible) {
-    const section = local.has(item) || item.uploaded || item.source === "Local Files"
-      ? "Local artwork" : item.editionTitle || "Candidate artwork";
-    if (!groups.has(section)) groups.set(section, []);
-    groups.get(section).push(item);
+  const album = state.editorMode === "album";
+  const comparing = album && $("compareCovers").checked;
+  const review = album && !comparing && !state.incomingAlbum && !state.album?.fallback
+    && (decision ? decision.jobKind === "scan" : state.albumSearchActive);
+  if (review) {
+    const artist = state.artist?.id && state.artist.id === state.album?.artist_id ? state.artist.mbid : null;
+    const release = appliedAlbumChoice() ? "Selected" : validMusicBrainzId(state.album?.album_mbid) ? "Present" : "Pending";
+    const identity = node("div", "album-result-identity");
+    identity.append(node("strong", "", "Artist ID · " + (validMusicBrainzId(artist) ? "Present" : "Pending")
+      + " · Release ID · " + release), node("span", "", "Artwork suggestions do not verify artist or release IDs."));
+    grid.append(identity);
   }
-  for (const [section, items] of groups) {
-    grid.append(node("h3", "", section + " · " + items.length +
+  const local = [], online = [];
+  for (const item of visible) {
+    const folder = item.uploaded || item.source === "Local Files" || item.source === "Album folder"
+      || state.album?.candidates?.includes(item);
+    (folder ? local : online).push(item);
+  }
+  const renderRow = (item, remote) => {
+    const {label, detail} = candidateCaption(item, "cover");
+    const selected = comparing ? state.compare.has(item.image) : coverSelected(item, decision);
+    const edition = item.itunes_album;
+    const title = edition?.title || item.editionTitle || item.title || item.album || decision?.context?.album || state.album?.name || label;
+    const subtitle = [edition?.artist || item.artist || state.album?.artist_name,
+      edition ? itunesEditionLabel(edition) : item.year, remote && review ? "" : label].filter(Boolean).join(" · ");
+    const quality = item.suggested ? "Suggested" : item.selected ? "Preferred"
+      : item.acceptable === false ? "Rejected" : decision && item.acceptable ? "Eligible" : "";
+    const range = item.range_type || item.range_class || (decision && candidateRange(item));
+    const info = [edition?.market, detail, item.recommended ? "Recommended" : item.policy_reason, quality, range,
+      item.animated && "Animated WebP"].filter(Boolean).join(" · ");
+    const card = artworkResultRow(item, selected, title, subtitle, info, false, () => {
+      if (comparing) {
+        if (selected) state.compare.delete(item.image);
+        else state.compare.add(item.image);
+        renderCandidates();
+        artEditor.sync("album");
+      } else {
+        if (edition) state.albumEditionTarget = item;
+        selectArtworkCandidate(item, "cover");
+      }
+    }, comparing);
+    if (review && remote) albumCoverPreference(card, item, decision, selected);
+    grid.append(card);
+  };
+  if (local.length) {
+    grid.append(node("h3", "", "Local artwork"));
+    local.forEach(item => renderRow(item, false));
+  }
+  // Group only the displayed rows. Gallery order and worker option numbers
+  // continue to follow the original ranked response.
+  if (review) renderAlbumPicker(grid, decision);
+  if (review || online.length) {
+    grid.append(node("h3", "", "Candidate artwork · " + online.length +
       (state.incomingAlbum ? " · Preview only until search finishes" : "")));
-    for (const item of items) {
-      const {label, detail} = candidateCaption(item, "cover");
-      const selected = comparing ? state.compare.has(item.image) : coverSelected(item, decision);
-      const edition = item.itunes_album;
-      const title = edition?.title || item.editionTitle || item.title || item.album || decision?.context?.album || state.album?.name || label;
-      const subtitle = [edition?.artist || item.artist || state.album?.artist_name,
-        edition ? itunesEditionLabel(edition) : item.year, label].filter(Boolean).join(" · ");
-      const quality = item.suggested ? "Suggested" : item.selected ? "Preferred"
-        : item.acceptable === false ? "Rejected" : decision ? "Eligible" : "";
-      const range = item.range_type || item.range_class || (decision && candidateRange(item));
-      const info = [detail, item.recommended ? "Recommended" : item.policy_reason, quality, range,
-        item.animated && "Animated WebP"].filter(Boolean).join(" · ");
-      const card = artworkResultRow(item, selected, title, subtitle, info, false, () => {
-        if (comparing) {
-          if (selected) state.compare.delete(item.image);
-          else state.compare.add(item.image);
-          renderCandidates();
-          artEditor.sync("album");
-        } else selectArtworkCandidate(item, "cover");
-      }, comparing);
-      grid.append(card);
-    }
+    if (review) {
+      for (const [name, items] of albumReleaseGroups(online)) {
+        grid.append(node("h4", "comp-cover-group", name));
+        items.forEach(item => renderRow(item, true));
+      }
+    } else online.forEach(item => renderRow(item, true));
+  }
+  if (review && (state.enabledSources?.includes("itunes") || state.candidates.some(item => item.itunes_album))
+      && !state.candidates.some(item => item.itunes_album?.market === "NL")
+      && new Set(state.candidates.map(item => item.itunes_album?.id).filter(Boolean)).size < 50) {
+    const nl = node("button", "song-search", "Search iTunes NL");
+    nl.type = "button";
+    nl.dataset.processingControl = "";
+    nl.onclick = () => runAction(() => {
+      if (nl.isConnected && !processingBlocked() && activeArtworkDecision() === decision)
+        return findEditionArtwork(null, decision);
+    });
+    grid.append(nl);
   }
 }
 
@@ -5459,14 +5533,13 @@ function renderCandidates() {
     return;
   }
   const candidateItems = staleDecision || (!decision && (artistCompLaunch || state.editorMode === "fallback"))
-    ? [] : state.candidates;
+    ? [] : albumReviewItems(decision);
   const filtered = visibleArtwork(candidateItems);
   const {visible, more} = artistArtCandidatePage(filtered,
     !decision && state.editorMode === "artist" && !artistCompLaunch ? state.artistArtPage : null,
     state.quickCandidateSource ?? state.activeSource);
   const sourceControls = ["artist", "album"].includes(state.editorMode) && !artistCompLaunch && (!decision || decision.jobKind !== "comp");
   renderCandidateResultControls(sourceControls ? candidateItems : [], more);
-  if (sourceControls && !$("compareCovers").checked) renderItunesEditions(visible, decision);
   $("candidateCount").textContent = more.size ? visible.length + " of " + filtered.length + " candidates"
     : candidateItems.length + (candidateItems.length === 1 ? " candidate" : " candidates");
   $("compareButton").disabled = state.compare.size < 2;
@@ -5474,6 +5547,8 @@ function renderCandidates() {
     : artistCompLaunch || state.editorMode === "fallback" ? "Select a track to preview its artwork"
     : state.editorMode === "album" ? "Select a cover candidate to preview" : "Blue: artist · pink: banner · wheel to browse";
   renderCandidateTypeChips();
+  if (!visible.length && state.editorMode === "album" && (decision?.jobKind === "scan" || state.albumSearchActive))
+    renderCoverList(grid, visible, decision);
   if (!visible.length) { grid.append(node("p", "empty-copy", decision?.jobKind === "comp"
     ? "No matching covers. Try MusicBrainz, upload a cover, or skip this track."
     : artistCompLaunch || state.editorMode === "fallback"
@@ -5584,7 +5659,7 @@ function candidateArtItems(decision = activeArtworkDecision()) {
     return (decision.existingArtwork || []).filter(item => item?.image && (!item.candidateNumber || candidateVisible(item)));
   }
   if (state.editorMode !== "album" && decision?.jobKind !== "comp") return [];
-  return visibleArtwork(state.candidates).filter(item => item.image);
+  return visibleArtwork(albumReviewItems(decision)).filter(item => item.image);
 }
 
 function candidateArtOwner() {
@@ -5716,7 +5791,7 @@ function selectCandidate(candidate, target) {
   if (decision) {
     decision.selected = candidate;
     renderCandidates(); renderPanes(); renderReview();
-    setStatus(decision.alternateRelease ? "Album cover selected"
+    setStatus(decision.alternateRelease || !candidate.queueNumber ? "Album cover selected"
       : "Queued candidate " + candidate.queueNumber + " previewed · save from Selected Artwork");
     return;
   }

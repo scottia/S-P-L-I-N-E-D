@@ -567,6 +567,26 @@ class ProviderRequests(TestCase):
             with self.assertRaises(ValueError):
                 service.search_itunes_edition("a", "42")
 
+    def test_manual_nl_album_expansion_skips_existing_us_editions_and_never_calls_mb(self):
+        service = object.__new__(Services)
+        service.runtime = Mock()
+        service.runtime.cfg = {"sources": {"cover_sources": ["itunes", "musicbrainz"]}}
+        service.catalog = Mock()
+        service.catalog.is_fallback_album.return_value = False
+        service.album_row = Mock(return_value=dict(musicbrainz_albumid="", musicbrainz_releasegroupid="",
+                                                  album_name="Record", artist_name="Artist", track_count=7))
+        self.http.get.return_value = reply(200, {"results": [
+            dict(collectionId=n, artistName="Artist", collectionName="Record",
+                 artworkUrl100="https://is1.mzstatic.com/100x100bb.jpg") for n in range(1, 5)]})
+        with patch.object(core, "Http", return_value=self.http), \
+                patch.object(service, "_album_candidates", return_value=dict(candidates=[])) as download:
+            service.search_itunes_nl("album", {"1", "3"})
+        self.http.get.assert_called_once()
+        self.assertEqual(self.http.get.call_args.kwargs["params"]["country"], "NL")
+        self.assertEqual(download.call_args.args[2], ["itunes"])
+        refs = download.call_args.kwargs["song_refs"]
+        self.assertEqual([(r.id, r.itunes_album["market"]) for r in refs], [("2", "NL"), ("4", "NL")])
+
     def test_new_apple_relationship_is_checked_without_repeating_title_search(self):
         service = object.__new__(Services)
         service.runtime = Mock()

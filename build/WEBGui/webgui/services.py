@@ -4089,6 +4089,24 @@ class Services:
                 self._recent_artwork.remember(("itunes", album_id, key), (editions, known))
         return result
 
+    def search_itunes_nl(self, album_id, known_ids):
+        """Manual market expansion uses the library album, never client-supplied search text."""
+        row = self.album_row(album_id)
+        sources = core.resolve_sources(self.runtime.cfg, None, None, [])
+        if "itunes" not in sources or self.catalog.is_fallback_album(row):
+            raise ValueError("Enable iTunes for album artwork searches")
+        release = self._indexed_release(row)
+        if not release.artist_credit or not release.title:
+            raise ValueError("An album and artist are needed for iTunes")
+        http = core.Http()
+        refs = core.discover_itunes(http, self.runtime.config_file, self.runtime.cfg, release,
+                                    allow_siblings=False, market="NL")
+        refs = [ref for ref in refs if ref.id not in known_ids][:max(0, 50 - len(known_ids))]
+        for ref in refs:
+            ref.itunes_album["market"] = "NL"
+        result = self._album_candidates(http, release, ["itunes"], song_refs=refs)
+        return self._remember_itunes_editions(album_id, result)
+
     def search_itunes_edition(self, album_id, collection_id):
         """Find more artwork for a displayed edition without assigning it to the library album."""
         row = self.album_row(album_id)
@@ -4313,13 +4331,16 @@ class Services:
                         "bytes": candidate.path.stat().st_size, "source": "MusicBrainz / Cover Art Archive",
                         "entity": key[0], "identity": key[1],
                     })
+                edition = candidate.ref.itunes_album if candidate.source == "itunes" and not labels else None
+                group = comp_songs.album_group({}, edition["title"], edition["artist"]) if edition else (
+                    comp_songs.album_group({}, release.title, release.artist_credit) if release and not labels else None)
                 candidates.append(
                     {
                         "name": candidate.path.name,
                         **({"provider": candidate.source} if mb_failover or labels else {}),
                         **(labels[candidate.ref.id] if labels else {}),
-                        **({"itunes_album": candidate.ref.itunes_album}
-                           if candidate.source == "itunes" and candidate.ref.itunes_album and not labels else {}),
+                        **({"group": group} if group else {}),
+                        **({"itunes_album": {"market": "US", **edition}} if edition else {}),
                         "source": core.provider_label(candidate.source),
                         "kind": "cover",
                         "image": image,

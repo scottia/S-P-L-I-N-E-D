@@ -960,7 +960,7 @@ const displayProfiles = (() => {
     $("findTrackArt").hidden = !report || !track || compReviewLocked() || state.server?.mode !== "write";
     setText(query("#previewLine strong"), task === "art" ? (root.dataset.subject === "package" ? "Artist Package" :
       root.dataset.subject === "banner" ? "Banner" : "Portrait") : report ? "Track artwork" : ($("review").dataset.quality || "Album cover"));
-    setText(query("#choicesTitle strong"), report ? "Track artwork" : task === "album" ? "Artwork sources" : "Cover options");
+    setText($("choicesHeading"), report ? "Track artwork" : task === "album" ? "Artwork sources" : "Cover options");
   }
   // Skip only advances an Album. Stop remains available even while reviewing
   // that Album, scrolling through a report or looking at the Queue.
@@ -1219,9 +1219,19 @@ const displayProfiles = (() => {
     syncStop();
     if ($("searchButton").textContent === "LAUNCH" && (task === "artist" || task === "art"))
       setText($("searchButton"), task === "artist" ? "Artist Albums" : "Find Images");
-    place(task === "artist" ? $("albumActions") : $("candidateActions"), "searchButton");
-    if (task !== "artist" && $("candidateActions").firstElementChild !== $("searchButton"))
-      $("candidateActions").prepend($("searchButton"));
+    // The same toolbar and source filters follow the active editor. Album
+    // review keeps the three artwork actions above its local and online rows.
+    const albumTools = task === "album";
+    const heading = albumTools ? $("candidateActions") : $("choicesTitle");
+    const filters = albumTools ? $("choicesTitle") : $("candidateDock");
+    if ($("choicesHeading").parentNode !== heading) heading.prepend($("choicesHeading"));
+    if ($("candidateResultControls").parentNode !== filters) filters.prepend($("candidateResultControls"));
+    const searchHost = task === "artist" ? $("albumActions") : albumTools ? $("choicesTitle") : $("candidateActions");
+    if (searchHost.firstElementChild !== $("searchButton")) searchHost.prepend($("searchButton"));
+    if (albumTools && $("musicbrainzButton").nextElementSibling === $("uploadArtwork"))
+      query("#candidateActions .candidate-art-open").after($("musicbrainzButton"));
+    if (!albumTools && $("musicbrainzButton").nextElementSibling !== $("uploadArtwork"))
+      $("uploadArtwork").before($("musicbrainzButton"));
     // The adaptive layout moves the portrait outside the original hero.
     $("overviewScene").hidden = !state.artist || state.editorMode === "fallback";
     $("artistActions").hidden = !state.artist || state.editorMode === "fallback";
