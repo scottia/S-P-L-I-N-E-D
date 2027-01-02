@@ -105,8 +105,11 @@ const state = {
   indexStatus: null, indexJobId: null, indexActionPending: "", indexStatusRevision: null, submittedIndexJobId: null, publishedIndexJobId: null,
   mediaStatePolicy: null,
 };
+let artworkPresetSave = Promise.resolve();
+let savedArtworkPreset = -1;
 function applyGraphicalEnhancement(value) {
   state.graphicalEnhancement = normalizeGraphicalEnhancement(value);
+  savedArtworkPreset = activePresetIndex();
   const root = document.documentElement, frames = state.graphicalEnhancement.frame_styles;
   root.style.setProperty("--album-frame-complete", frames.complete.color);
   root.style.setProperty("--album-frame-progress", frames.in_process.color);
@@ -6160,22 +6163,60 @@ function effectBounds(label) {
   const field = ART_SLIDERS.find(([key]) => key === label);
   return field ? [field[3], field[4]] : [-100, 100];
 }
-function upscalePreset(kind) {
-  const active = kind === "comp" || kind === "album" ? state.upscalePreview : state.artistUpscaleSources?.[kind];
-  return active && state.graphicalEnhancement.adjustment_presets.find(preset => preset.saved && preset.active);
+function activePresetIndex() {
+  return state.graphicalEnhancement.adjustment_presets.findIndex(preset => preset.saved && preset.active);
+}
+function chooseArtworkPreset(index) {
+  const slots = state.graphicalEnhancement.adjustment_presets;
+  const setActive = choice => slots.forEach((slot, i) => { slot.active = i === choice; });
+  setActive(index);
+  // A fresh installation can have only the built-in Default, with no saved slots.
+  if (!index && !slots.slice(1).some(slot => slot.saved)) return;
+  // Keep rapid choices ordered. A late response must not replace a newer choice
+  // or an editor that has already reloaded its settings.
+  const preset = structuredClone(slots[index]);
+  const save = artworkPresetSave.then(async () => {
+    const result = await post("/api/settings/artwork-preset", {index, preset}, {keepalive: true});
+    if (result.active !== index) throw new Error("Preset selection was not confirmed");
+    if (slots === state.graphicalEnhancement.adjustment_presets) savedArtworkPreset = index;
+  }).catch(error => {
+    if (save !== artworkPresetSave || slots !== state.graphicalEnhancement.adjustment_presets) return;
+    setActive(savedArtworkPreset);
+    renderReview();
+    setStatus("Could not save the artwork preset · " + error.message, "error");
+  });
+  artworkPresetSave = save;
 }
 function editorEffects(kind) {
   const fx = state.fx[kind] || {};
-  const preset = !Object.keys(fx).length && upscalePreset(kind);
-  return preset ? presetEffects(preset) : fx;
+  if (Object.keys(fx).length) return fx;
+  const index = activePresetIndex();
+  const upscale = kind === "comp" || kind === "album" ? state.upscalePreview : state.artistUpscaleSources?.[kind];
+  return index > 0 || (index === 0 && upscale)
+    ? presetEffects(state.graphicalEnhancement.adjustment_presets[index]) : fx;
+}
+function artworkAdjustments(kind, upscale = false) {
+  const fx = state.fx[kind] || {};
+  if (Object.keys(fx).length || activePresetIndex() <= 0) return fx;
+  // A saved picture is already processed. Only apply the custom baseline to
+  // a new selection or an intentional edit, never just by opening the file.
+  if (upscale) return editorEffects(kind);
+  if (kind === "album" || kind === "comp") {
+    const original = kind === "album" ? state.album?.cover
+      : (state.editorMode === "fallback" ? state.fallbackTrack : state.compTrack)?.image;
+    const source = editableArtworkSource();
+    return source && source !== original ? editorEffects(kind) : fx;
+  }
+  const selected = kind === "artist" ? state.selectedPortrait : state.selectedBanner;
+  const original = kind === "artist" ? state.artist?.portrait : state.artist?.banner;
+  return selected?.image && selected.image !== original ? editorEffects(kind) : fx;
 }
 function setEffect(kind, name, value) {
-  // Materialize the whole active upscale preset on its first edit. Until
-  // then Original can remove the upscale and its defaults in one step.
+  // Manual changes belong to this image, never to the saved preset.
   const fx = state.fx[kind] = editorEffects(kind);
   if (value) fx[name] = value;
   else delete fx[name];
-  if (upscalePreset(kind) || Object.keys(fx).some(key => !key.startsWith("_") && fx[key])) fx._profile = true;
+  if (activePresetIndex() >= 0 || Object.keys(fx).some(key => !key.startsWith("_") && fx[key])) fx._profile = true;
   else state.fx[kind] = {};
 }
 function presetEffects(preset) {
@@ -6195,6 +6236,7 @@ function artworkPresetPicker(kinds, redraw) {
     button.title = index ? "Custom " + "ABCD"[index - 1] + " · " + preset.name : preset.name;
     button.dataset.preset = index;
     button.addEventListener("click", () => {
+      chooseArtworkPreset(index);
       if (kinds.includes("comp")) invalidateCompThumbnail();
       for (const kind of kinds) state.fx[kind] = presetEffects(preset);
       redraw();
@@ -6202,18 +6244,14 @@ function artworkPresetPicker(kinds, redraw) {
     });
     bar.append(button);
   });
-  markArtworkPreset(bar, kinds);
+  markArtworkPreset(bar);
   return bar;
 }
-function markArtworkPreset(bar, kinds) {
+function markArtworkPreset(bar) {
   if (!bar) return;
-  for (const button of bar.querySelectorAll("[data-preset]")) {
-    const fx = presetEffects(state.graphicalEnhancement.adjustment_presets[Number(button.dataset.preset)]);
-    button.setAttribute("aria-pressed", String(kinds.every(kind => {
-      const current = editorEffects(kind);
-      return current._profile && Object.entries(fx).every(([key, value]) => (current[key] || 0) === value);
-    })));
-  }
+  const selected = activePresetIndex();
+  for (const button of bar.querySelectorAll("[data-preset]"))
+    button.setAttribute("aria-pressed", String(Number(button.dataset.preset) === selected));
 }
 function effectFilter(values = {}) {
   const v = name => Number(values[name] || 0);
@@ -6275,7 +6313,7 @@ function sliderRow(host, label, target, field, minimum = -100, maximum = 100, in
   name.append(node("strong", "", label));
   if (defaultRow) name.append(defaultResetButton(() => runAction(() => openSettings(true))));
   top.append(name, node("span", "adjustment-value", ""));
-  const range = node("input"); range.type = "range"; range.min = String(minimum); range.max = String(maximum); range.value = String(field === "fit" ? fitSlider(state.fit[target]?.zoom || 1) : state.fx[target]?.[label] ?? initial);
+  const range = node("input"); range.type = "range"; range.min = String(minimum); range.max = String(maximum); range.value = String(field === "fit" ? fitSlider(state.fit[target]?.zoom || 1) : editorEffects(target)[label] ?? initial);
   range.disabled = !target;
   if (defaultRow) range.setAttribute("aria-label", label);
   const value = top.querySelector(".adjustment-value");
@@ -6289,7 +6327,6 @@ function sliderRow(host, label, target, field, minimum = -100, maximum = 100, in
       state.fit[target].zoom = fitZoom(range.value);
     } else {
       setEffect(target, label, Number(range.value));
-      markArtworkPreset($("filtersGroup").querySelector(".art-presets"), [target]);
     }
     updateLabel(); applyPreviewEffects();
   });

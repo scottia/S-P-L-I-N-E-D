@@ -846,6 +846,13 @@ def create_app(storage=None, *, token=None, start_worker=True):
         with context.lifecycle_lock:
             return context.require().runtime.save_status_bar(payload)
 
+    @app.post("/api/settings/artwork-preset")
+    def select_artwork_preset(payload: dict):
+        with context.lifecycle_lock:
+            return context.require().runtime.select_artwork_preset(
+                payload.get("index"), payload.get("preset")
+            )
+
     @app.post("/api/settings/enhancement-preview")
     def enhancement_preview(output: dict):
         with Image.open(ASSETS / "assets/enhancement-band.jpg") as sample:

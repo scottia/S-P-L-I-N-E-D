@@ -659,7 +659,7 @@ function componentPayload(kind, imageURL, extra = {}) {
   const target = kind === "cover" ? "album" : kind;
   const fit = (target === "album" || target === "comp") && state.fit[target] && typeof artEditor !== "undefined"
     ? artEditor.placement(target) : state.fit[target];
-  return {kind, image: imageURL, adjustments: state.fx[target] || {},
+  return {kind, image: imageURL, adjustments: artworkAdjustments(target, extra.upscale),
     package_adjustments: state.themedPackaging ? state.fx.package : {}, fit, ...extra};
 }
 function compContextActive() {
@@ -684,6 +684,10 @@ function compCandidateSource() {
   // Hover is display-only. Prepare and embed the same explicit selection.
   return compContextActive() ? editableArtworkSource() : "";
 }
+function compImageEdits() {
+  const upscale = !!state.upscalePreview;
+  return {adjustments: artworkAdjustments("comp", upscale), upscale};
+}
 function compThumbnailOwner() {
   const decision = activeArtworkDecision();
   return JSON.stringify({
@@ -693,8 +697,7 @@ function compThumbnailOwner() {
     candidate: compCandidateSource() || "",
     release: decision?.options?.[decision.selectedResult]?.id || "",
     fit: state.fit?.comp && artEditor.placement("comp"),
-    adjustments: state.fx.comp || {},
-    upscale: !!state.upscalePreview,
+    ...compImageEdits(),
   });
 }
 function activeCompPrepared() {
@@ -853,7 +856,7 @@ async function writeArtwork() {
       const value = JSON.stringify({
         action: "webgui-embed-upload",
         artwork: {image: fitted || decision.selected.image, uploaded: true,
-          adjustments: state.fx.comp || {}, upscale: !!state.upscalePreview,
+          ...compImageEdits(),
           ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
       });
       state.pendingCompWrite = {preview: prepared, owner: prepared?.owner, jobId: decision.jobId, nonce: decision.nonce};
@@ -873,7 +876,7 @@ async function writeArtwork() {
         ...(existing.candidateNumber
           ? {action: "webgui-embed-candidate", number: existing.candidateNumber, source_image: existing.image}
           : {action: "webgui-embed-existing", number: decision.selectedExisting + 1}),
-        artwork: {image: fitted || existing.image, adjustments: state.fx.comp || {}, upscale: !!state.upscalePreview,
+        artwork: {image: fitted || existing.image, ...compImageEdits(),
           ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
       });
       state.pendingCompWrite = {preview: prepared, owner: prepared?.owner, jobId: decision.jobId, nonce: decision.nonce};
@@ -889,7 +892,7 @@ async function writeArtwork() {
       const value = JSON.stringify({
         action: "webgui-embed-release", number: decision.selectedResult + 1,
         artwork: {image: fitted || releaseArtwork,
-          adjustments: state.fx.comp || {}, upscale: !!state.upscalePreview,
+          ...compImageEdits(),
           ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
       });
       state.pendingCompWrite = {preview: prepared, owner: prepared?.owner, jobId: decision.jobId, nonce: decision.nonce};
@@ -902,7 +905,7 @@ async function writeArtwork() {
     const value = decision.jobKind === "comp"
       ? JSON.stringify({
         action: "webgui-embed-track", number: candidate.queueValue,
-        artwork: {image: fitted || candidate.image, adjustments: state.fx.comp || {}, upscale: !!state.upscalePreview,
+        artwork: {image: fitted || candidate.image, ...compImageEdits(),
           ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
       })
       : candidate.queueValue;
@@ -5208,6 +5211,7 @@ function renderRuntimeSettings(host, section, draft, bindings, saved, advanced) 
   setIndexStatusProgress(state.indexStatusPercent ?? null);
 }
 async function openSettings(resetDefault = false) {
+  await artworkPresetSave;
   state.reviewJobId = null;
   let saved, contract;
   [saved, contract] = await Promise.all([api("/api/settings"), api("/api/settings/contract")]);
@@ -6005,7 +6009,7 @@ function artistPreviewSnapshot() {
     const upscale=Boolean(themedBanner || source && state.artistUpscaleSources[kind]===source);
     return {
       kind,source,upscale,
-      adjustments:current ? state.fx.current||{} : state.fx[kind]||{},
+      adjustments:current ? state.fx.current||{} : artworkAdjustments(kind, upscale),
       package_adjustments:themed ? state.fx.package||{} : {},
       fit:themedBanner && (fromTheme || !artistFitEdited(fit)) ? {...fit,fill:true} : fit,
     };

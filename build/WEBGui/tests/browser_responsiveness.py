@@ -182,6 +182,8 @@ def check_artwork_presets(browser):
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.route("**/*", serve)
+    page.route("**/api/settings/artwork-preset", lambda route:
+               route.fulfill(json={"active": route.request.post_data_json["index"]}))
     page.goto("http://localhost/")
     page.wait_for_function("() => typeof renderArtworkEnhancement === 'function' && !!state.server")
     page.evaluate("""() => {
@@ -396,6 +398,109 @@ def check_status_channels(browser):
       const status=$("status").innerText;
       return status.includes("3/14 tracks") && status.includes("Themed Packaging adjustments active")
         && status.includes("18 online candidates") && status.split("Embedding track artwork").length===2;
+    }""")
+    assert not errors, errors
+    page.close()
+
+
+def check_persistent_artwork_preset(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 960}, has_touch=True)
+    errors, choices = [], []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/*", serve)
+
+    def persist(route):
+        selection = route.request.post_data_json
+        assert set(selection) == {"index", "preset"}
+        choices.append(selection["index"])
+        route.fulfill(json={"active": choices[-1]})
+
+    page.route("**/api/settings/artwork-preset", persist)
+
+    def load_editor():
+        page.goto("http://localhost/")
+        page.wait_for_function("() => typeof renderReview === 'function' && !!state.server")
+        page.evaluate("""index => {
+          document.body.className="authenticated";
+          state.libraryReady=state.libraryLoading=false;
+          state.server={authenticated:true,mode:"write",comp_report_policy:{
+            classification:{track_rows:{green:{},blue:{},purple:{}}}}};
+          const config=normalizeGraphicalEnhancement();
+          Object.assign(config.adjustment_presets[1],{name:"Darkened Contrast",saved:true,
+            filters:{Clarity:12},values:[5,1,-2,13,-4,-2,-6,5,0,0,0]});
+          config.adjustment_presets[index].active=true;
+          applyGraphicalEnhancement(config);
+          state.editorMode="album";state.libraryMode="artists";
+          state.album={id:"album",name:"Album",tracks:1,cover:"/fresh?saved",artist_id:"artist",candidates:[]};
+          state.artist={id:"artist",name:"Artist",albums:[state.album]};
+          window.choices=[{source:"itunes",image:"/fresh?A"},{source:"musicbrainz",image:"/fresh?B"}];
+          state.selectedCover=choices[0];
+          postPreview=async path=>{
+            if(path.includes("upscale")) throw Error("fixture upscale failure");
+            return {image:"/fresh?preview",width:1200,height:1200,prepared_id:"prepared",sha256:"sha"};
+          };
+          renderReview();displayProfiles.sync();
+          if($("effectPanel").hidden) $("adjustArt").click();
+          window.preset=i=>$("effectPanel").querySelector('[data-preset="'+i+'"]');
+        }""", choices[-1] if choices else 0)
+
+    load_editor()
+    page.evaluate("""async () => {
+      preset(1).click();
+      await artworkPresetSave;
+      $("resetEnhancements").click();
+      selectCandidate(choices[1],"cover");
+      await showUpscalePreview();
+      if(preset(1).getAttribute("aria-pressed")!=="true" || state.upscalePreview ||
+          coverPayload().adjustments.Clarity!==12) throw Error("failed preview disabled custom filters");
+      setEffect("album","Clarity",17);
+      if(coverPayload().adjustments.Contrast!==13) throw Error("other preset values lost");
+      showSavedCover();
+      if(artEditor.squareEdited("album") || Object.keys(coverPayload().adjustments).length)
+        throw Error("preset reapplied to saved original");
+      cancelArtworkPreviewRender();
+    }""")
+    assert choices == [1]
+    load_editor()
+    page.evaluate("""async () => {
+      if(preset(1).getAttribute("aria-pressed")!=="true" || coverPayload().adjustments.Clarity!==12)
+        throw Error("refresh lost the selected preset");
+      state.editorMode=state.libraryMode="fallback";
+      state.album={id:"chart",name:"Chart",tracks:1};
+      state.fallbackTrack={key:"blue",file:"Blue.mp3",title:"Blue",status:"green",image:"/fresh?saved"};
+      state.fallbackTracks=[state.fallbackTrack];state.fallbackReportExpanded=true;
+      state.queuedDecision={jobId:204,nonce:"prompt",jobKind:"comp",kind:"musicbrainz-results",
+        payload:{album_id:"chart",track_keys:["blue"]},context:{album_id:"chart",track_key:"blue"},
+        options:[],selectedExisting:0,existingArtwork:choices.map((item,i)=>({...item,candidateNumber:i+1}))};
+      renderCompWorkspace();renderMusicBrainzWorkspace();renderReview();displayProfiles.sync();
+      state.upscalePreview={image:"/fresh?upscaled"};
+      await selectExistingMusicBrainzArtwork(1);
+      await showUpscalePreview();
+      let written;
+      submitQueuedDecision=async value=>{written=JSON.parse(value)};
+      await writeArtworkOnce();
+      if(written.number!==2 || written.artwork.upscale || written.artwork.adjustments.Clarity!==12 ||
+          written.artwork.adjustments.Contrast!==13 || !written.artwork.prepared_id)
+        throw Error("COMP lost preset or reused failed upscale");
+      cancelArtworkPreviewRender();
+    }""")
+    load_editor()
+    page.evaluate("""async () => {
+      preset(0).click();preset(1).click();preset(0).click();
+      await artworkPresetSave;
+      if(activePresetIndex()!==0) throw Error("last choice lost");
+    }""")
+    assert choices == [1, 0, 1, 0]
+    load_editor()
+    assert page.evaluate('preset(0).getAttribute("aria-pressed")==="true" && !editorEffects("album").Clarity')
+    page.route("**/api/settings/artwork-preset", lambda route:
+               route.fulfill(status=400, json={"error":"fixture unavailable"}))
+    page.evaluate("""async () => {
+      preset(1).click();
+      await artworkPresetSave;
+      displayProfiles.sync();
+      if(activePresetIndex()!==0 || preset(0).getAttribute("aria-pressed")!=="true" ||
+         state.fx.album.Clarity!==12) throw Error("failed save lost local edit or showed unsaved preference");
     }""")
     assert not errors, errors
     page.close()
@@ -1800,6 +1905,7 @@ def exercise(browser):
     check_status_channels(browser)
     check_edited_artwork(browser)
     check_artwork_presets(browser)
+    check_persistent_artwork_preset(browser)
     check_comp_album_colors(browser)
     page = browser.new_page(viewport={"width": 1280, "height": 960})
     errors = []

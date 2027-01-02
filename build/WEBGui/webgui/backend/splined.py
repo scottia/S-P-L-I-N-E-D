@@ -5491,24 +5491,26 @@ def aisplined_settings(cfg: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+ENHANCEMENT_OUTPUT_FIELDS = (
+    ("upscale_picture_percent", -20, 20, 2),
+    ("upscale_sharpen_percent", 0, 20, 4),
+    ("upscale_softness_percent", 0, 20, 0),
+    ("upscale_contrast_percent", -20, 20, 10),
+    ("upscale_exposure_percent", -20, 20, -5),
+    ("upscale_brightness_percent", -20, 20, -1),
+    ("upscale_gamma_percent", -20, 20, -6),
+    ("upscale_color_temperature", -100, 100, 0),
+    ("upscale_hue_degrees", -180, 180, 0),
+    ("upscale_darkness_percent", 0, 100, 0),
+    ("upscale_tint_percent", -100, 100, 0),
+)
+
+
 def enhancement_output_values(output: dict[str, Any]) -> tuple[list[int], str]:
     """Read the Config v5 slider values in shared preset order."""
-    ranges = (
-        ("upscale_picture_percent", -20, 20, 2),
-        ("upscale_sharpen_percent", 0, 20, 4),
-        ("upscale_softness_percent", 0, 20, 0),
-        ("upscale_contrast_percent", -20, 20, 10),
-        ("upscale_exposure_percent", -20, 20, -5),
-        ("upscale_brightness_percent", -20, 20, -1),
-        ("upscale_gamma_percent", -20, 20, -6),
-        ("upscale_color_temperature", -100, 100, 0),
-        ("upscale_hue_degrees", -180, 180, 0),
-        ("upscale_darkness_percent", 0, 100, 0),
-        ("upscale_tint_percent", -100, 100, 0),
-    )
     values = [
         _bounded_int(output.get(name, default), minimum, maximum, f"[output].{name}")
-        for name, minimum, maximum, default in ranges
+        for name, minimum, maximum, default in ENHANCEMENT_OUTPUT_FIELDS
     ]
     tint_color = str(output.get("upscale_tint_color", "#FFB36B")).strip()
     if not re.fullmatch(r"#[0-9A-Fa-f]{6}", tint_color):

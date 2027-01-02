@@ -152,6 +152,41 @@ class Installation(unittest.TestCase):
         fixture(self.music)
         self.store = setup(self.root/"v4_common", self.music, "Compilations", 64)
 
+    def test_artwork_preset_selection_persists_only_the_saved_slot_and_output(self):
+        import threading
+        import tomllib
+        from webgui.runtime import Runtime
+
+        runtime = Runtime.__new__(Runtime)
+        runtime.lock = threading.RLock()
+        runtime.config_file = self.root / "preset.toml"
+        default = dict(name="Default", saved=True, active=True, values=[0]*11, tint_color="#FFB36B")
+        custom = dict(name="Darkened Contrast", saved=True, active=False, filters={"Clarity":12},
+                      values=[5, 1, -2, 13, -4, -2, -6, 5, 0, 0, 0], tint_color="#ACCF00")
+        slots = [default, custom] + [dict(saved=False) for _ in range(3)]
+        runtime.cfg = {"webgui_ui":{"enhancement":{"adjustment_presets":slots}},
+                       "output":{"embedded_thumbnail_size":1200}, "mode":"read"}
+        runtime.select_artwork_preset(1, custom)
+        saved = tomllib.loads(runtime.config_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved, runtime.cfg)
+        self.assertEqual(saved["mode"], "read")
+        self.assertEqual(saved["webgui_ui"]["enhancement"]["adjustment_presets"][1], dict(custom, active=True))
+        self.assertEqual([s["active"] for s in saved["webgui_ui"]["enhancement"]["adjustment_presets"]],
+                         [False, True, False, False, False])
+        output = saved["output"]
+        self.assertEqual(output["embedded_thumbnail_size"], 1200)
+        self.assertEqual(output["upscale_tint_color"], "#ACCF00")
+        self.assertEqual((output["upscale_sharpen_percent"],output["upscale_softness_percent"]), (3,0))
+        for index, invalid in [(2, slots[2]), (-1, default), (True, custom), (1, dict(custom, values=[0]*11))]:
+            with self.assertRaises(ValueError):
+                runtime.select_artwork_preset(index, invalid)
+        with patch.object(runtime, "_write_config", side_effect=OSError("unavailable")), self.assertRaises(OSError):
+            runtime.select_artwork_preset(0, default)
+        self.assertEqual(runtime.cfg, saved)
+        runtime.select_artwork_preset(0, default)
+        self.assertEqual(runtime.cfg["output"]["upscale_contrast_percent"], 0)
+        self.assertTrue(runtime.cfg["webgui_ui"]["enhancement"]["adjustment_presets"][0]["active"])
+
     def test_same_root_uses_shared_art_and_private_workspaces(self):
         root = self.store.root
         windows = root / "_config/windows/workspace.toml"
@@ -2678,6 +2713,11 @@ class Postgres(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text[:180])
         saved = client.get("/api/settings").json()["config"]["webgui_ui"]["enhancement"]
         self.assertEqual(saved["adjustment_presets"][1], preset)
+        for index in [0, 1]:
+            response = client.post("/api/settings/artwork-preset", json={"index":index, "preset":slots[index]})
+            self.assertEqual(response.json(), {"active":index})
+            current = client.get("/api/settings").json()["config"]["webgui_ui"]["enhancement"]
+            self.assertEqual([i for i, slot in enumerate(current["adjustment_presets"]) if slot["active"]], [index])
         preview = client.post("/api/settings/enhancement-preview", json=dict(output, filters=filters))
         self.assertEqual(preview.status_code, 200, preview.text[:160])
         self.assertTrue(preview.json()["image"].startswith("data:image/png;base64,"))

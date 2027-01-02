@@ -2655,8 +2655,10 @@ class Services:
     def preview(self, payload, *, publish=True, retained_webp: Path | None = None):
         source = self.catalog.image_source(str(payload.get("image", "")))
         kind = str(payload.get("kind", "cover"))
-        output = self.runtime.cfg.get("output", {})
-        ranges = self.runtime.cfg.get("range", {})
+        # A picker click can publish a new settings snapshot during a render.
+        cfg = self.runtime.cfg
+        output = cfg.get("output", {})
+        ranges = cfg.get("range", {})
         upscale_requested = bool(payload.get("upscale"))
         artist_art = kind in {"artist", "banner"}
         upscale_enabled = artist_art or bool(output.get("upscale_below_ideal", False))
@@ -2741,7 +2743,7 @@ class Services:
         use_defaults = apply_upscale and not any(
             fx.get("_profile") for fx in (adjustments, package_adjustments)
         )
-        presets = self.runtime.cfg.get("webgui_ui", {}).get("enhancement", {}).get("adjustment_presets", [])
+        presets = cfg.get("webgui_ui", {}).get("enhancement", {}).get("adjustment_presets", [])
         filters = next((item.get("filters") for item in presets if isinstance(item, dict) and item.get("active")), None)
         image = imaging.render(
             source,
@@ -2769,7 +2771,7 @@ class Services:
             if derive_still:
                 target = "jpeg"
             else:
-                configured = core.formats(self.runtime.cfg)
+                configured = core.formats(cfg)
                 target = source_format if source_format in configured else configured[0]
             with _temporary_workspace(self.runtime, "prepared-previews") as directory:
                 path = directory / (uuid4().hex + ".png")
@@ -2783,7 +2785,7 @@ class Services:
                     0,
                 )
                 body, info = core.prepare_final(
-                    candidate, self.runtime.cfg, target, allow_out_of_range=True
+                    candidate, cfg, target, allow_out_of_range=True
                 )
                 width, height = info["width"], info["height"]
                 upscaled = bool(info.get("upscaled"))

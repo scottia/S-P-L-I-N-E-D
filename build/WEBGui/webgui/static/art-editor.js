@@ -292,7 +292,6 @@ const artEditor = (() => {
       [slider.min, slider.max] = effectBounds(focus);
       tint.hidden = focus !== "Tint";
       tint.value = editorEffects(kinds[0])._tint || "#FFB36B";
-      markArtworkPreset(host.querySelector(".art-presets"), kinds);
       let count = 0;
       for (const tile of rail.querySelectorAll("[data-effect]")) {
         const key = tile.dataset.effect;
@@ -397,7 +396,7 @@ const artEditor = (() => {
   }
   function squareEdited(kind) {
     const fit = placement(kind);
-    return !!(state.upscalePreview || Object.values(state.fx[kind]).some(Boolean) ||
+    return !!(state.upscalePreview || Object.values(artworkAdjustments(kind)).some(Boolean) ||
       fit && artistFitEdited(outputFit(fit)));
   }
   let preparedCover;
