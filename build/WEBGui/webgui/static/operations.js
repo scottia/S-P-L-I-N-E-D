@@ -756,11 +756,8 @@ async function writeArtwork() {
         return writeArtwork();
       }
       const prepared = activeCompPrepared();
-      const release = !decision.selected.replaceCompTrack
-        && decision.kind === "musicbrainz-results" && Number.isInteger(decision.selectedResult);
       const value = JSON.stringify({
-        action: release ? "webgui-embed-release" : "webgui-embed-upload",
-        ...(release ? {number: decision.selectedResult + 1} : {}),
+        action: "webgui-embed-upload",
         artwork: {image: fitted || decision.selected.image, uploaded: true,
           adjustments: state.fx.comp || {}, upscale: !!state.upscalePreview,
           ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
@@ -2604,7 +2601,7 @@ async function selectExistingMusicBrainzArtwork(index) {
   decision.selectedExisting = index;
   if (existing.candidateNumber && existing.album_key) decision.songAlbum = existing.album_key;
   decision.selectedResult = null;
-  if (existing.candidateNumber || (typeof displayProfiles !== "undefined" && displayProfiles.adaptive())) {
+  if (decision.selected?.uploaded || existing.candidateNumber || (typeof displayProfiles !== "undefined" && displayProfiles.adaptive())) {
     decision.selected = null;
     decision.hoveredResult = null;
   }
@@ -5533,6 +5530,8 @@ function useReviewUploadedArtwork(candidate) {
   if (decision) {
     if (decision.kind !== "musicbrainz-results")
       (decision.uploadedCandidates ||= []).unshift(candidate);
+    // A scan is an independent cover choice, even after a release was selected.
+    if (comp) decision.selectedResult = null;
     decision.hoveredResult = null;
     decision.selectedExisting = null;
     decision.hoveredExisting = null;
@@ -5549,6 +5548,10 @@ function useReviewUploadedArtwork(candidate) {
   state.candidates.unshift(candidate);
   renderCandidates();
   selectArtworkCandidate(candidate, "album");
+  if (comp) {
+    renderMusicBrainzWorkspace();
+    autoCompThumbnail(decision);
+  }
 }
 function readPhoto(file) {
   if (!file || file.size > 25 * 1024 * 1024) throw new Error("Choose an image up to 25 MB");
@@ -5563,7 +5566,7 @@ async function uploadImageFile(file, name) {
   const data = (await readPhoto(file)).split(",")[1];
   return post("/api/artwork/upload", {name, data});
 }
-function chooseArtworkUpload({replaceCompTrack = false} = {}) {
+function chooseArtworkUpload() {
   const scope = () => {
     if (artistArtworkSelection())
       return JSON.stringify([state.selectionRequest, "artist", state.artist?.id,
@@ -5597,17 +5600,9 @@ function chooseArtworkUpload({replaceCompTrack = false} = {}) {
       setStatus("Artwork upload discarded because the review selection changed", "error");
       return;
     }
-    if (replaceCompTrack) {
-      const decision = activeArtworkDecision();
-      if (decision?.jobKind !== "comp" || decision.kind !== "musicbrainz-results" || !compTargetScope().track_key)
-        throw new Error("Open MusicBrainz for a COMP track before replacing its artwork");
-      candidate.replaceCompTrack = true;
-      clearCompDerivedPreview();
-    }
     if (artistArtworkSelection()) useUploadedArtwork(candidate);
     else useReviewUploadedArtwork(candidate);
-    if (replaceCompTrack) await writeArtwork();
-    else setStatus("Uploaded artwork selected · " + candidate.name, "ready");
+    if (!compContextActive()) setStatus("Uploaded artwork selected · " + candidate.name, "ready");
   }));
   input.click();
 }

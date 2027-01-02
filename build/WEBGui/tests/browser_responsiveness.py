@@ -742,6 +742,23 @@ def check_album_assist(browser):
     page.close()
 
 
+def select_comp_scan(page):
+    page.route("**/api/artwork/upload", lambda route: route.fulfill(json={
+        "image": "/fresh?scan", "source": "Upload", "name": "Shotgun.jpg", "width": 600, "height": 600,
+    }))
+    with page.expect_file_chooser() as picker:
+        page.locator("#musicbrainzReview").get_by_text("Upload Art", exact=True).tap()
+    picker.value.set_files({"name": "Shotgun.jpg", "mimeType": "image/jpeg", "buffer": b"scan"})
+    page.wait_for_function("()=>!!activeCompPrepared() || job.state!=='waiting'")
+    assert page.evaluate("""()=>job.state==="waiting" && !state.pendingCompWrite &&
+      editableArtworkSource()==="/fresh?scan" && activeArtworkDecision()?.selected?.uploaded &&
+      !Number.isInteger(activeArtworkDecision().selectedExisting) &&
+      !Number.isInteger(activeArtworkDecision().selectedResult) && !!activeCompPrepared()""")
+    assert page.locator("#upscaleButton").is_enabled()
+    assert page.locator("#revertArt").is_enabled()
+    assert page.locator("#writeButton").is_enabled()
+
+
 def check_all_tracks_editor(browser):
     page = browser.new_page(viewport={"width": 1280, "height": 960}, has_touch=True)
     page.set_default_timeout(4000)
@@ -982,6 +999,32 @@ def check_all_tracks_editor(browser):
     assert page.evaluate("!state.candidates.length && !state.compThumbnailPreview && saves.length===2 && job.state==='cancelled'")
     assert review.is_hidden() and gallery.is_hidden()
     assert not page.locator("#candidateGrid .candidate-card,#candidateArtTiles .candidate-card").count()
+
+    # A scan selected after an unsuccessful search must wait for EMBED Comp.
+    page.evaluate("""()=>{
+      state.compFilter="needsArt";
+      const pending={status:"blue",completed:false,reapply_matching:true};
+      Object.assign(state.fallbackTrack,pending);
+      Object.assign(state.fallbackTracks[0],pending);
+      startReview();
+      state.fx.comp={}; delete state.fit.comp;
+      const d=activeArtworkDecision();
+      d.context.track_title="Shotgun"; d.context.track_artist="Jr. Walker & the All Stars";
+      d.options=[{id:"other",title:"Other release",artwork_preview_url:"/api/image/old"}];
+      d.selectedResult=0;
+      renderMusicBrainzWorkspace();renderReview();displayProfiles.sync();
+    }""")
+    select_comp_scan(page)
+    assert page.evaluate("saves.length===2 && !state.fallbackTrack.completed && state.compFilter==='needsArt'")
+    page.evaluate('setEffect("comp","Clarity",24)')
+    page.locator("#upscaleButton").tap()
+    page.wait_for_function("()=>!!state.upscalePreview && !!activeCompPrepared()")
+    assert page.evaluate("saves.length===2 && preparations.at(-1).image==='/fresh?scan'")
+    footer.locator("#writeButton").tap()
+    page.wait_for_function("()=>saves.length===3 && !state.writePending")
+    assert page.evaluate("""()=>{const {action,artwork,number}=saves[2];
+      return action==="webgui-embed-upload" && number===undefined && artwork.image==="/fresh?scan"
+        && artwork.adjustments.Clarity===24 && artwork.upscale && !!artwork.prepared_id}""")
     page.close()
 
 
@@ -1067,7 +1110,12 @@ def check_artist_comp_after_save(browser):
       pollJobs=()=>performJobsPoll();
       renderCompWorkspace();renderMusicBrainzWorkspace();renderReview();displayProfiles.sync();
     }""")
+    select_comp_scan(page)
+    assert page.evaluate("!writes.length && !state.compTrack.completed")
+    footer.locator("#revertArt").tap()
+    assert page.evaluate("!writes.length && !activeCompPrepared() && !activeArtworkDecision().selected")
     page.locator("#musicbrainzReview .candidate-art-open").tap()
+    page.locator("#candidateArtTiles .candidate-image-button").first.tap()
     assert page.locator("#candidateArtSkip").inner_text() == "Skip Track"
     assert page.locator("#candidateArtSkip").is_enabled()
     page.locator("#candidateArtEmbed").tap()

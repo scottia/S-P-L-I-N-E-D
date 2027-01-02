@@ -4548,8 +4548,8 @@ function renderMusicBrainzWorkspace() {
   if (decision.jobKind === "comp") {
     const upload = node("button", "musicbrainz-info-link", "Upload Art");
     upload.type = "button";
-    upload.title = "Replace this COMP track's embedded artwork";
-    upload.addEventListener("click", () => chooseArtworkUpload({replaceCompTrack: true}));
+    upload.title = "Preview and edit a cover for this COMP track";
+    upload.addEventListener("click", chooseArtworkUpload);
     heading.append(upload, candidateArtButton());
   }
   authorityCard.append(currentHeading);
