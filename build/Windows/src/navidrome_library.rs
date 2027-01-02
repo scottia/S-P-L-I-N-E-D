@@ -128,17 +128,22 @@ fn review_title(title: &str) -> String {
 fn review_titles_and_display_delimiters_are_not_artist_identity() {
     assert_eq!(review_title("Title (Mix)"), song_title("Title?"));
     assert_ne!(song_title("Title (Mix)"), song_title("Title?"));
-    for delimiter in [" // ", " • ", "; ", "\\\\"] {
+    for delimiter in [" // ", " • ", "; ", "\\\\", "\0"] {
         assert_eq!(
             credit_text(&format!("A/B{delimiter}Guest")),
             ["a/b", "guest"]
         );
     }
+    let imported = credit_text("A/B • Zebra • Amber");
+    assert_eq!(credit_text("A/B\0Zebra\0Amber"), imported);
+    assert_ne!(credit_text("A/B\0Amber\0Zebra"), imported);
+    assert_ne!(credit_text("A/B\0Zebra"), imported);
 }
 
 fn credit_text(text: &str) -> Vec<String> {
+    // scan_tags::read_all joins separate ARTIST values with NUL.
     text.replace("//", ";")
-        .split([';', '•', '\\'])
+        .split([';', '•', '\\', '\0'])
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_lowercase)
