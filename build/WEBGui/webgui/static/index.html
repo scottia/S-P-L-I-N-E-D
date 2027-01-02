@@ -113,20 +113,35 @@
       <div id="enhanceView" class="workspace-view" hidden><div class="enhance-layout"><aside class="enhancements panel" aria-label="Enhancements"><div class="panel-title"><h2>Enhancements</h2><button id="resetEnhancements" class="reset-radio" type="button" title="Reset preview adjustments" aria-label="Reset preview adjustments"></button><button id="collapseEnhancements" class="collapse-toggle" type="button" aria-label="Collapse Enhancements" aria-expanded="true">−</button></div><div class="enhancement-menu"><div class="enhance-group"><button class="group-toggle" type="button" data-group="filters">🎛 Filters <b>+</b></button><div id="filtersGroup" class="group-body" hidden></div></div><div class="enhance-group"><button class="group-toggle" type="button" data-group="fitment">🖼 Fitment <b>+</b></button><div id="fitmentGroup" class="group-body" hidden></div></div><div class="enhance-group"><button class="group-toggle" type="button" data-group="detailed">✨ Detailed <b>+</b></button><div id="detailedGroup" class="group-body" hidden></div></div><p class="enhance-note">Preview adjustments are included when you write artwork.</p></div><button id="unknownArtist" class="operation-button" type="button" hidden>UNKNOWN</button></aside><div class="pane-grid" id="paneGrid"><section class="art-pane current-package"><div class="pane-heading"><strong>1&nbsp; CURRENT PACKAGE</strong><button id="currentRadio" class="pane-radio green active" type="button" title="Preview current package" aria-label="Preview current package"></button></div><div id="currentPackage" class="pane-content package-content"><span class="empty-image">Current artist art and banner</span></div></section><section class="art-pane artist-pane"><div class="pane-heading"><strong>2&nbsp; ARTIST IMAGE</strong><button id="artistRadio" class="pane-radio blue" type="button" title="Preview selected artist image" aria-label="Preview selected artist image"></button></div><div id="artistPane" class="pane-content"><span class="empty-image">Choose a blue artist candidate</span></div></section><section class="art-pane banner-pane"><div class="pane-heading"><strong>3&nbsp; ARTIST BANNER</strong><button id="bannerRadio" class="pane-radio pink" type="button" title="Preview selected artist banner" aria-label="Preview selected artist banner"></button></div><div id="bannerPane" class="pane-content"><span class="empty-image">Choose a pink banner candidate</span></div></section><section id="albumEnhancePane" class="art-pane album-pane" hidden><div class="pane-heading"><strong id="albumPaneHeading">ALBUM COVER PREVIEW</strong></div><div id="albumPane" class="pane-content"><span class="empty-image">Choose an album</span></div></section></div></div></div>
       <dialog id="embedView" class="studio-popup" aria-labelledby="stagingTitle">
         <header><h2 id="stagingTitle">Staging</h2><button type="button" id="closeStaging" aria-label="Close Staging" autofocus>×</button></header>
+        <section id="albumEmbedding" class="stage-controls" aria-labelledby="albumEmbeddingLabel" hidden>
+          <strong id="albumEmbeddingLabel" role="status">Staged Album Embedding in Progress</strong>
+          <progress id="albumEmbeddingProgress" aria-labelledby="albumEmbeddingLabel"></progress>
+          <div class="queue-card">
+            <div class="row-copy">
+              <strong id="albumEmbeddingTitle"></strong>
+              <small id="albumEmbeddingCounts"></small>
+              <small id="albumEmbeddingStep"></small>
+              <p id="albumEmbeddingError" role="alert" hidden></p>
+            </div>
+            <button id="retryAlbum" type="button" hidden>Retry</button>
+            <button id="exitAlbum" type="button" hidden>Error / Exit</button>
+          </div>
+          <small id="albumEmbeddingNotice" class="subcopy"></small>
+        </section>
         <section class="stage-controls">
           <p id="embedQueueStatus" role="status">No albums staged for embedding.</p>
           <p class="subcopy">Starting an album replaces its track thumbnails with the prepared cover. Use EMBED Comp in the report for individual tracks.</p>
           <div class="embed-actions">
             <button id="startStaged" type="button">Start All Staged Albums</button>
             <button id="resumeArtistReview" type="button" hidden>Resume Artist Album Review</button>
-            <button id="pauseAfterAlbum" type="button">Pause After Album</button>
-            <button id="pauseAllAlbums" type="button">Pause ALL Albums</button>
+            <button id="removePaused" type="button" disabled>Remove Paused</button>
+            <button id="removeErrored" type="button" disabled>Remove All Errored</button>
           </div>
         </section>
-        <h3 class="queue-heading">Staged, queued and recent albums</h3>
+        <h3 class="queue-heading">Staged albums</h3>
         <div id="embedQueue" class="embed-queue"><p class="empty-copy">No albums queued yet.</p></div>
-        <footer><p id="embedQueueFooter">No albums staged for embedding.</p>
-          <button id="removeAllStaged" class="minor-button" type="button" disabled>Remove All</button>
+        <footer>
+          <p id="embedQueueFooter" role="status">No albums staged for embedding.</p>
         </footer>
       </dialog>
       <dialog id="advancedDialog" class="studio-popup" aria-labelledby="advancedTitle">
@@ -267,6 +282,8 @@
           <button id="skipTrack" data-processing-control hidden>Skip track</button>
           <button id="findTrackArt" data-processing-control hidden>Find artwork</button>
           <strong id="writeScope"></strong>
+          <button id="embedAlbumButton" type="button" aria-haspopup="dialog" aria-controls="embedView"
+            title="Stage this cover and immediately embed it in this album’s tracks" hidden disabled>Embed Album</button>
           <button id="revertArt">Revert Art</button>
           <button id="saveAlbum" data-processing-control hidden title="Verify the current front covers and mark this album processed without writing files">Save Album</button>
           <button id="previewFiles">Preview Files</button>
@@ -305,6 +322,22 @@
       </div>
     </dialog>
   </template>
+  <dialog id="candidateArtDialog" class="studio-popup" aria-labelledby="candidateArtTitle" aria-describedby="candidateArtTarget">
+    <header>
+      <div><h2 id="candidateArtTitle">Candidate Art</h2><p id="candidateArtTarget"></p></div>
+      <button id="candidateArtCompare" type="button" disabled>Compare</button>
+      <button id="candidateArtClose" type="button" aria-label="Close Candidate Art" autofocus>×</button>
+    </header>
+    <div class="candidate-art-body">
+      <figure><img id="candidateArtPreview" alt="Selected artwork"><figcaption id="candidateArtCaption" aria-live="polite"></figcaption></figure>
+      <div id="candidateArtTiles" role="group" aria-label="Available artwork"></div>
+    </div>
+    <footer>
+      <button id="candidateArtSkip" type="button">Skip Track</button>
+      <button id="candidateArtRevert" type="button">Revert Art</button>
+      <button id="candidateArtEmbed" type="button">Embed Art</button>
+    </footer>
+  </dialog>
   <dialog id="workspaceDialog" class="workspace-dialog"><div class="dialog-heading"><h2 id="dialogTitle">Workspace information</h2><button id="closeDialog" type="button" aria-label="Close dialog">×</button></div><div id="dialogActivity" class="activity-status dialog-activity" role="status"><span class="status-current"></span><span class="status-workspace"></span><span class="status-outcome"></span><span class="status-rail" aria-hidden="true"><span class="status-progress"></span></span></div><div id="dialogBody"></div></dialog>
 </body>
 </html>

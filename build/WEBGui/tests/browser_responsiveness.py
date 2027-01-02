@@ -306,6 +306,430 @@ def check_artwork_presets(browser):
     page.close()
 
 
+def check_status_channels(browser):
+    page = browser.new_page(viewport={"width": 3440, "height": 1300}, has_touch=True)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.set_default_timeout(5000)
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("()=>typeof searchArtist==='function' && !!state.server")
+    page.evaluate("""()=>{
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write"};
+      state.libraryMode="artists";
+      state.artist={id:"d",name:"Dusty Springfield",portrait:"/fresh",banner:"/fresh",albums:[]};
+      state.editorMode="artist";
+      enterArtistArt();
+      displayProfiles.sync();
+      applyStatusBarPreferences({intensity:"Mild",position:"Middle",size:"Small"});
+      window.searchCalls=0;
+      const old=window.fetch;
+      window.fetch=(url,opts)=>{
+        if(url==="/api/search/artist"){
+          searchCalls++;
+          return new Promise(resolve=>{window.finishSearch=()=>resolve(Response.json({
+            candidates:[{kind:"artist",source:"Navidrome",image:"/fresh"}],warnings:[]}))});
+        }
+        if(url==="/api/search/album"){
+          const filtered="('coverartarchive', 'policy-filtered: Reference is not primary/front under active source policy')";
+          const forbidden="('deezer', 'artwork download returned HTTP 403 (https://example.invalid/album/image)')";
+          const candidates=Array.from({length:18},(_,i)=>({source:"iTunes",kind:"cover",image:"/fresh?"+i,width:1500,height:1500}));
+          return Promise.resolve(Response.json({warnings:[filtered,filtered,filtered,filtered,forbidden],candidates}));
+        }
+        return old(url,opts);
+      };
+    }""")
+    bar = page.locator("#status")
+    page.locator("#searchButton").tap()
+    page.wait_for_function("()=>searchCalls===1")
+    assert bar.inner_text().count("Searching configured artist-image sources for Dusty Springfield") == 1
+    page.locator("#themedPackaging").tap()
+    page.evaluate("()=>{for(let i=0;i<5;i++)renderProcessingStatus()}")
+    assert bar.get_attribute("data-working") == "true"
+    assert "In process" in bar.inner_text() and "Themed Packaging adjustments active" in bar.inner_text()
+    assert "Searching configured" in bar.inner_text()
+    page.evaluate("finishSearch()")
+    page.wait_for_function("()=>!state.artistArtSearch")
+    assert bar.get_attribute("data-working") == "false"
+    assert "1 online candidate" in bar.inner_text()
+    page.evaluate("applyStatusBarPreferences({intensity:'Full'})")
+    assert "Themed Packaging adjustments active" in bar.inner_text()
+    assert bar.inner_text().count("1 online candidate") == 1
+    # A late response cannot replace the cancellation or restart the progress bar.
+    page.locator("#searchButton").tap()
+    page.wait_for_function("()=>searchCalls===2")
+    page.locator("#displayStop").tap()
+    page.evaluate("finishSearch()")
+    page.wait_for_function("()=>!state.artistArtSearch && !$('status').classList.contains('busy')")
+    assert "Artist Art search stopped" in bar.inner_text()
+    assert page.evaluate("searchCalls") == 2
+    page.evaluate("""async()=>{
+      state.editorMode="album";
+      state.album={id:"a",artist_id:"d",artist_name:state.artist.name,name:"A Girl Called Dusty",tracks:20,candidates:[]};
+      state.artist.albums=[state.album];
+      renderWorkspace();displayProfiles.sync();
+      applyStatusBarPreferences({intensity:"Mild",size:"Small",position:"Middle"});
+      setStatus("Album artwork ready");
+      await searchAlbum();
+    }""")
+    for width in (3440, 1280):
+        page.set_viewport_size({"width": width, "height": 960})
+        assert bar.get_attribute("data-position") == "middle"
+        text = bar.inner_text()
+        assert "18 online candidates" in text and "Deezer HTTP 403" in text
+        assert "Cover Art Archive skipped 4 non-front images" in text
+        assert "policy-filtered" not in text and "https://" not in text
+        assert page.locator("#processingOutcome").evaluate("el=>el.clientWidth>0 && el.scrollWidth<=el.clientWidth")
+    assert page.evaluate("""()=>state.sourceDiagnostics.length===5 && state.candidates.length===18
+      && sourceDiagnosticStatus(state.sourceDiagnostics,"deezer").status==="unavailable"
+      && sourceDiagnosticStatus(state.sourceDiagnostics,"coverartarchive").status==="filtered" """)
+    assert page.evaluate("""()=>{
+      applyStatusBarPreferences({intensity:"Aggressive"});
+      setStatus("Themed Packaging adjustments active");
+      const job={id:"job",kind:"embed-album",state:"running",payload:{name:"Dusty in Memphis"},
+        progress:{completed:3,total:14,message:"Embedding track artwork"}};
+      state.jobs=[job];
+      setStatus(job.progress.message,"busy");
+      renderProcessingStatus();
+      const status=$("status").innerText;
+      return status.includes("3/14 tracks") && status.includes("Themed Packaging adjustments active")
+        && status.includes("18 online candidates") && status.split("Embedding track artwork").length===2;
+    }""")
+    assert not errors, errors
+    page.close()
+
+
+def check_single_album_review(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
+    page.set_default_timeout(4500)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("()=>typeof chooseAlbum==='function' && !!state.server")
+    page.evaluate("""()=>{
+      document.body.className="authenticated";
+      state.libraryReady=false;state.server={authenticated:true,mode:"write"};
+      state.libraryMode="artists";state.editorMode="artist";
+      const base={artist_id:"a",artist_name:"Earth, Wind & Fire",library_group:"artist",
+        album_mbid:"0c8656c9-e3c2-3c4e-8e32-0c29468e7330",tracks:10,candidates:[]};
+      const albums=[{...base,id:"first",name:"The Best of Earth, Wind & Fire, Volume 1"},
+        {...base,id:"second",name:"Other"}, {...base,id:"saved",name:"Existing",cover:"/fresh?existing"}];
+      state.artist={id:"a",name:base.artist_name,portrait:"/fresh",albums};
+      window.searches=[];window.stops=[];window.writes=[];window.queueActions=[];
+      const orig=window.fetch;
+      window.fetch=async(url,opts)=>{
+        if(url.startsWith("/api/album?")){
+          const id=new URL(url,location.href).searchParams.get("id");
+          return Response.json(albums.find(a=>a.id===id));
+        }
+        if(url==="/api/search/album"){
+          const data=JSON.parse(opts.body);
+          searches.push(data);
+          return new Promise(resolve=>{window.finishAlbumSearch=()=>resolve(Response.json({
+            candidates:[{name:"cover.jpg",kind:"cover",source:"Navidrome",acceptable:true,
+              image:"/api/image/fresh?"+data.id,width:1425,height:1425}],warnings:[]}))});
+        }
+        if(url.startsWith("/api/search/album/progress?"))return Response.json({message:"",scan_preview:{
+          album_id:searches.at(-1).id,sources:["iTunes"],images:[{source:"Navidrome",image:"/fresh"}]}});
+        if(url==="/api/search/album/cancel"){
+          stops.push(JSON.parse(opts.body).search_id);
+          return Response.json({cancelled:true});
+        }
+        if(url==="/api/artwork/cover"){
+          const data=JSON.parse(opts.body);
+          writes.push(data.album_id);
+          albums.find(a=>a.id===data.album_id).cover="/fresh?written";
+          return Response.json({});
+        }
+        if(url.startsWith("/api/jobs") && opts?.method==="POST")queueActions.push(url);
+        if(url==="/api/jobs")return Response.json([]);
+        return orig(url,opts);
+      };
+      renderAll();displayProfiles.sync();
+      window.openFirst=chooseAlbum("first");
+    }""")
+    page.locator("#arrivingArt figure").wait_for(state="visible")
+    assert page.locator("#taskEditor").is_hidden()
+    assert "Album 1 of 1 · The Best of Earth" in page.locator("#batchAlbum").inner_text()
+    assert "iTunes" in page.locator("#batchTransition").inner_text()
+    assert "Press LAUNCH" not in page.locator("body").inner_text()
+    page.evaluate("async()=>{finishAlbumSearch();await openFirst}")
+    page.locator("#candidateGrid .musicbrainz-existing-select").tap()
+    page.locator("#writeButton").tap()
+    page.wait_for_function("()=>!state.writePending && state.album?.cover==='/fresh?written'")
+    assert page.evaluate("state.editorMode==='album' && state.album.id==='first' && !state.albumSearchActive")
+    assert page.locator("#batchTransition").is_hidden()
+    page.locator("#nextAlbum").tap()
+    page.locator("#batchTransition").wait_for(state="visible")
+    page.locator("#displayStop").tap()
+    page.wait_for_function("()=>!processingBlocked() && !state.launchStopping")
+    # A late candidate cannot reopen the review after STOP.
+    page.evaluate("()=>finishAlbumSearch()")
+    page.locator("#taskEditor").wait_for(state="visible")
+    assert page.evaluate("""()=>state.album.id==="second" && !state.candidates.length &&
+      stops.length===1 && stops[0]===searches[1].search_id && !state.albumSearchActive""")
+    assert page.locator("#searchButton").inner_text() == "Find Artwork"
+    page.locator("#searchButton").tap()
+    page.wait_for_function("()=>searches.length===3")
+    page.evaluate("()=>finishAlbumSearch()")
+    page.locator("#candidateGrid .musicbrainz-existing-select").tap()
+    assert "Review waiting" in page.locator("#searchStatus").inner_text()
+    page.locator("#displayStop").tap()
+    page.wait_for_function("()=>!state.albumSearchActive && !state.launchStopping")
+    assert page.evaluate("""()=>state.album.id==="second" && !state.selectedCover &&
+      !state.candidates.length && !state.upscalePreview && stops.length===1""")
+    page.locator("#nextAlbum").tap()
+    page.wait_for_function("()=>state.album?.id==='saved' && !state.pendingAlbumSelection")
+    assert page.evaluate("searches.map(x=>[x.id,x.single_album])") == [
+        ["first", True], ["second", True], ["second", True]]
+    assert page.evaluate("writes") == ["first"]
+    assert page.evaluate("queueActions") == []
+    assert not errors, errors
+    page.close()
+
+
+def check_animated_album_preview(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("() => typeof performJobsPoll === 'function' && !!state.server")
+    page.evaluate("""() => {
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write",animate_webp_preview:true};
+      state.editorMode="album";state.libraryMode="artists";
+      const webp={name:"cover.webp",image:"/api/image/fresh?animation",width:600,height:600,animated:true,frames:2};
+      const jpg={name:"cover.jpg",image:"/api/image/fresh?still-jpg",width:1200,height:1200};
+      state.album={id:"album",name:"Record",tracks:1,artist_id:"artist",library_group:"artist",
+        cover:webp.image,animated_cover:webp.image,cover_meta:webp,candidates:[webp]};
+      state.artist={id:"artist",name:"Artist",albums:[state.album]};
+      const check=(card,preview=card)=>{
+        renderHero();renderPanes();renderReview();displayProfiles.sync();
+        for (const [selector,expected] of [["#albumGrid .album-card-picture img",card],
+            ["#albumReviewRows img",card],["#selectedFrame img",preview],["#albumPane img",preview]]) {
+          const src=document.querySelector(selector)?.getAttribute("src");
+          if (src!==expected) throw Error(selector+" expected "+expected+", got "+src);
+        }
+      };
+      check(webp.image);
+      state.server.animate_webp_preview=false;
+      check(webp.image+"&still=1");
+      state.server.animate_webp_preview=true;
+      state.upscalePreview=jpg;
+      check(webp.image,jpg.image);
+      publishAlbumStatus({...state.album,cover:jpg.image,static_cover:jpg.image,
+        static_cover_found:true,cover_meta:jpg,candidates:[jpg,webp]});
+      showSavedCover();
+      if ($("selectedFrame").querySelector("img")?.getAttribute("src")!==webp.image)
+        throw Error("fitment refresh replaced the first saved preview");
+      delete $("selectedFrame").dataset.fit;
+      check(webp.image);
+      if (coverPayload().image!==jpg.image || $("selectedDimensions").textContent!=="600 × 600")
+        throw Error("preview must retain the saved write source and describe the animation");
+      state.server.animate_webp_preview=false;
+      check(jpg.image+"&still=1");
+      state.selectedCover=jpg;
+      state.server.animate_webp_preview=true;
+      check(webp.image,jpg.image);
+      state.selectedCover=null;
+      state.renderedPreview.album={image:"/api/image/fresh?edit"};
+      state.fx.album={Brightness:7};
+      check(webp.image,state.renderedPreview.album.image);
+      cancelArtworkPreviewRender();
+      if(albumCardSource({...state.album,library_group:"soundtracks"})!==jpg.image ||
+         albumCardSource({...state.album,fallback:true,comp_thumbnail:"comp"})!=="comp")
+        throw Error("animation escaped into a static card");
+    }""")
+    assert not errors, errors
+    page.close()
+
+
+def check_album_embedding(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
+    page.set_default_timeout(4500)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("() => typeof performJobsPoll === 'function' && !!state.server")
+    page.evaluate("""() => {
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write",media_classification:{types:{album_name_error:"ALBUM"},ranks:{},colors:{
+        album_name_error:["#ed4567"],frame_error:["#ed4567"],dot_error:["#ed4567"]}},
+        album_status_key:{columns:[],groups:[{id:"album_dot",rows:[{key:"dot_error",label:"Error"}]}]}};
+      state.editorMode="album";state.libraryMode="artists";
+      state.album={id:"a",name:"Dusty in Memphis",artist_name:"Dusty Springfield",artist_id:"d",
+        cover:"/fresh?cover",static_cover_found:true,candidates:[],tracks:14,embedded:14,embedded_validation:"verified"};
+      state.artist={id:"d",name:"Dusty Springfield",albums:[state.album]};
+      state.selectedCover={image:"/api/image/upload",uploaded:true};
+      window.other={kind:"embed-album",id:"other",state:"staged",payload:{album_id:"other",name:"Other"},progress:{}};
+      window.autoJob=null; window.actions=[];window.requests=[];
+      pollJobs=()=>performJobsPoll();
+      const orig=window.fetch;
+      window.fetch=async (url,opts)=>{
+        if(url==="/api/jobs" && opts?.method==="POST"){
+          requests.push(JSON.parse(opts.body));
+          autoJob={kind:"embed-album",id:"single",state:"queued",progress:{},
+            payload:{album_id:"a",embed_now:true,name:"Dusty in Memphis",tracks:14,embedded_side:1200}};
+          return Response.json({id:autoJob.id,state:"queued"});
+        }
+        if(url==="/api/jobs")return Response.json([autoJob,other].filter(Boolean));
+        if(url==="/api/jobs/control-state")return Response.json({pause_all_albums:false,pause_after_album:false});
+        if(url==="/api/jobs/action"){
+          const body=JSON.parse(opts.body);
+          actions.push(body);
+          if(body.action==="retry")autoJob.state="queued";
+          if(body.action==="exit-album")autoJob.progress.exited=true;
+          return Response.json({});
+        }
+        if(url.startsWith("/api/album?"))return Response.json(state.album);
+        if(url.startsWith("/api/artist/overview"))return Response.json({artist:state.artist,comp_albums:[]});
+        return orig(url,opts);
+      };
+      renderWorkspace();displayProfiles.sync();
+    }""")
+    assert page.locator("#previewFiles").is_hidden()
+    button = page.locator("#embedAlbumButton")
+    assert button.bounding_box()["y"] < page.locator("#embedBatchButton").bounding_box()["y"]
+    button.tap()
+    page.wait_for_function("()=>!!window.autoJob && !albumEmbedding.busy")
+    assert page.evaluate("requests[0].embed_now && requests[0].payload.owner_selected")
+    assert page.evaluate("requests[0].payload.image") == "/api/image/upload"
+    assert "Staged Album Embedding in Progress" in page.locator("#embedView").inner_text()
+    assert "Remove All" not in page.locator("#embedView").inner_text()
+    assert "Start All" not in page.locator("#embedView").inner_text()
+    page.evaluate("""async()=>{autoJob.state="running";autoJob.progress={completed:3,total:14};await pollJobs()}""")
+    assert page.locator("#albumEmbeddingProgress").evaluate("p=>p.value") == 3
+    fail = """async()=>{autoJob.state="failed";autoJob.error="Track 4 failed";await pollJobs()}"""
+    page.evaluate(fail)
+    assert page.locator("#albumEmbeddingError").inner_text() == "Track 4 failed"
+    assert page.locator("#exitAlbum").is_visible()
+    card = page.evaluate("albumCardState(state.album,state.artist)")
+    assert not card["fullyComplete"] and card["frame"] == card["nameColor"] == "#ed4567", card
+    assert any(dot[4] == "dot_error" for dot in card["dots"])
+    page.locator("#retryAlbum").tap()
+    page.wait_for_function("()=>actions.length===1 && !albumEmbedding.busy")
+    assert page.evaluate("actions") == [{"action":"retry","id":"single"}]
+    assert page.evaluate("requests.length") == 1
+    page.evaluate(fail)
+    page.locator("#exitAlbum").tap()
+    page.wait_for_function("()=>!albumEmbedding && !$('embedView').open")
+    assert page.evaluate("actions[1]") == {"action":"exit-album","id":"single"}
+    assert page.evaluate("albumEmbedFailed('a') && other.state==='staged'")
+    button.tap()
+    page.wait_for_function("()=>requests.length===2 && !albumEmbedding.busy")
+    page.evaluate("""async()=>{autoJob.state="running";autoJob.progress={completed:14,total:14};await pollJobs()}""")
+    assert page.evaluate("!albumEmbedding.verified")
+    page.evaluate("""async()=>{autoJob.state="done";autoJob.result={verified:true,tracks:14};await pollJobs()}""")
+    assert page.evaluate("albumEmbedding.verified && !albumEmbedFailed('a') && other.state==='staged'")
+    page.wait_for_timeout(4100)
+    assert page.locator("#embedView").is_visible()
+    page.locator("#embedView").wait_for(state="hidden", timeout=2500)
+    page.wait_for_function("()=>!albumEmbedding")
+    assert page.evaluate("state.editorMode==='album' && state.album?.id==='a' && !state.selectedCover")
+    page.evaluate("displayProfiles.openStaging()")
+    assert "Other" in page.locator("#embedView").inner_text()
+    assert "Dusty in Memphis" not in page.locator("#embedView").inner_text()
+    assert not errors, errors
+    page.close()
+
+
+def check_batch_embedding(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
+    page.set_default_timeout(4500)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("() => typeof performJobsPoll === 'function' && !!state.server")
+    page.evaluate("""async () => {
+      document.body.className="authenticated";
+      state.libraryReady=false;
+      state.server={authenticated:true,mode:"write",media_classification:{types:{album_name_error:"ALBUM"},ranks:{},colors:{
+        album_name_error:["#ed4567"],frame_error:["#ed4567"],dot_error:["#ed4567"]}},
+        album_status_key:{columns:[],groups:[{id:"album_dot",rows:[{key:"dot_error",label:"Error"}]}]}};
+      window.makeBatch=()=>[11,11,12,10,14,12].map((tracks,i)=>({
+        kind:"embed-album",id:String(i),state:"staged",progress:{},
+        payload:{album_id:"a"+i,tracks,artist:"Dwight Yoakam",name:"Album "+i}
+      }));
+      window.batch=makeBatch(); window.actions=[];
+      window.finish=job=>{job.state="done";job.result={verified:true,tracks:job.payload.tracks}};
+      pollJobs=()=>performJobsPoll();
+      const orig=window.fetch;
+      window.fetch=async(url,opts)=>{
+        if(url==="/api/jobs")return Response.json(batch);
+        if(url==="/api/jobs/control-state")return Response.json({});
+        if(url==="/api/jobs/action"){
+          const body=JSON.parse(opts.body);
+          actions.push(body);
+          const job=batch.find(j=>j.id===body.id);
+          switch(body.action){
+            case "start":batch.forEach(j=>j.state="queued");batch[0].state="running";break;
+            case "pause":job.state="paused";job.progress.manual_pause=true;break;
+            case "remove-paused":batch=batch.filter(j=>!body.value.includes(j.id));break;
+            case "retry":job.state="queued";break;
+            case "exit-album":job.progress.exited=true;break;
+            case "exit-errors":batch.forEach(j=>j.progress.exited=true);break;
+            default:throw Error(body.action);
+          }
+          return Response.json({});
+        }
+        return orig(url,opts);
+      };
+      await pollJobs();displayProfiles.openStaging();
+    }""")
+    dialog = page.locator("#embedView")
+    paused, failed = page.locator("#removePaused"), page.locator("#removeErrored")
+    assert paused.is_disabled() and failed.is_disabled()
+    assert dialog.get_by_role("button", name="Remove All", exact=True).count() == 0
+    page.locator("#startStaged").tap()
+    page.locator("#embedQueue .state-queued").last.get_by_text("Pause", exact=True).tap()
+    page.wait_for_function("()=>!$('removePaused').disabled")
+    paused.tap()
+    page.wait_for_function("()=>batch.length===5 && $('removePaused').disabled")
+    assert page.evaluate("actions.at(-1).value") == ["5"]
+    page.evaluate("""async()=>{finish(batch[0]);batch[1].state="failed";batch[2].state="running";await pollJobs()}""")
+    error = page.locator("#embedQueue .state-failed")
+    assert error.locator("button").all_text_contents() == ["Retry", "Error / Exit"]
+    assert error.evaluate("""el=>{const style=getComputedStyle(el);
+      return style.borderTopColor===getComputedStyle(el.querySelector("strong")).color &&
+        style.backgroundColor!==getComputedStyle(document.querySelector(".state-done")).backgroundColor &&
+        getComputedStyle(el.querySelector("strong"),"::before").content.includes("●")}""")
+    assert failed.is_enabled() and page.evaluate("!batchClose")
+    error.locator(".retry-album").tap()
+    page.wait_for_function("()=>batch[1].state==='queued' && $('removeErrored').disabled")
+    page.evaluate("""async()=>{batch[1].state=batch[2].state="failed";finish(batch[3]);finish(batch[4]);await pollJobs()}""")
+    page.locator("#embedQueue .exit-album").first.tap()
+    page.wait_for_function("()=>document.querySelectorAll('#embedQueue .state-failed').length===1")
+    assert page.locator("#embedQueue .state-done").count() == 3
+    assert page.evaluate("!batchClose && albumEmbedFailed('a1')")
+    failed.tap()
+    page.wait_for_function("()=>!!batchClose")
+    assert page.evaluate("actions.at(-1).value") == ["2"]
+    card = page.evaluate("albumCardState({id:'a2',static_cover_found:true},null)")
+    assert not card["fullyComplete"] and card["frame"] == card["nameColor"] == "#ed4567", card
+    assert any(dot[4] == "dot_error" for dot in card["dots"])
+    assert "3 albums verified" in dialog.inner_text()
+    page.evaluate("async()=>{batch=makeBatch();await pollJobs()}")
+    assert page.evaluate("!batchClose && $('embedView').open")
+    page.evaluate("async()=>{batch.forEach(j=>{finish(j);j.progress.exited=true});await pollJobs()}")
+    assert page.locator("#embedQueue .queue-card").count() == 0
+    assert "6 albums verified" in dialog.inner_text()
+    page.wait_for_timeout(4100)
+    assert dialog.is_visible()
+    dialog.wait_for(state="hidden", timeout=2500)
+    page.evaluate("async()=>{displayProfiles.openStaging();await pollJobs()}")
+    assert page.evaluate("!batchClose && $('embedView').open && !albumEmbedFailed('a2')")
+    assert not errors, errors
+    page.close()
+
+
 def check_album_assist(browser):
     page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
     page.route("**/*", serve)
@@ -345,6 +769,7 @@ def check_album_assist(browser):
     page.wait_for_function("()=>albumsRequested===2 && !$('advancedDialog').open", timeout=3000)
     page.locator("#musicbrainzReview .album-assist").tap(timeout=3000)
     assert page.evaluate("albumsRequested") == 2
+    page.locator("#candidateResultControls summary").tap(timeout=3000)
     filters = page.locator("#candidateResultControls .album-source-filters label")
     assert filters.count() == 5
     assert "Navidrom" in filters.nth(1).inner_text()
@@ -353,7 +778,77 @@ def check_album_assist(browser):
     labels = page.locator("#candidateGrid .candidate-source-label")
     assert labels.all_text_contents() == ["Amazon", "Last.fm", "Navidrome", "iTunes"]
     assert labels.evaluate_all("items=>new Set(items.map(el=>getComputedStyle(el).color)).size") == 4
+    # The popup and the default list use the same review in Artists and V/A OST.
+    page.set_default_timeout(4000)
+    assert page.locator("#candidateGrid .musicbrainz-existing-card").count() == 4
+    assert not page.locator("#candidateGrid .candidate-card").count()
+    gallery = page.locator("#candidateArtDialog")
+    trigger = page.locator("#uploadArtwork + .candidate-art-open")
+    trigger.tap()
+    tiles = gallery.locator(".candidate-image-button")
+    assert tiles.count() == 4 and gallery.locator("#candidateArtSkip").inner_text() == "Skip Album"
+    assert tiles.first.evaluate("el=>Math.abs(el.clientWidth-el.clientHeight)<2")
+    tiles.nth(1).tap()
+    assert gallery.locator("#candidateArtPreview").get_attribute("src") == "/fresh?1"
+    gallery.locator("#candidateArtClose").tap()
+    assert page.evaluate("state.selectedCover.image==='/fresh?1' && albumsRequested===2")
+    page.evaluate("()=>{state.libraryMode='albums';renderWorkspace();displayProfiles.sync()}")
+    trigger.tap()
+    assert tiles.nth(1).get_attribute("aria-pressed") == "true"
+    for index in (1, 2):
+        gallery.locator(".candidate-compare").nth(index).tap()
+    gallery.locator("#candidateArtCompare").tap()
+    assert page.locator("#dialogBody .compare-preview").count() == 2
+    page.keyboard.press("Escape")
+    gallery.locator("#candidateArtRevert").tap()
+    page.wait_for_function("()=>!state.selectedCover")
+    tiles.last.tap()
+    page.evaluate("""()=>{$("embedBatchButton").addEventListener("click",e=>{
+      e.stopImmediatePropagation(); window.staged=state.selectedCover.image;
+    },{capture:true,once:true})}""")
+    gallery.locator("#candidateArtEmbed").tap()
+    assert gallery.is_hidden() and page.evaluate("window.staged==='/fresh?3' && albumsRequested===2")
+
+    # The Artist Albums queue can poll again while the grid is open. Keep the
+    # queue's original option number and forward Skip only to this album.
+    page.route("**/api/album?id=a", lambda route: route.fulfill(json=dict(
+        id="a", name="Still on My Mind", artist_name="Dido", tracks=12, artist_id="artist", candidates=[])))
+    page.evaluate("""async()=>{
+      window.scan={id:"scan",kind:"scan",payload:{artist_id:"artist",album_ids:["a"]},state:"waiting",
+        progress:{prompt:{nonce:"first",context:{album_id:"a",kind:"candidates"}}}};
+      state.jobs=[scan];state.reviewJobId=scan.id;state.reviewJobState=scan.state;
+      const offers=state.candidates.map((c,i)=>({...c,number:i+10}));
+      window.scanPoll=()=>presentQueuedCandidates(scan,scan.progress.prompt,offers);
+      await scanPoll();displayProfiles.sync();
+      skipQueuedAlbum=async()=>{window.skipped=state.album.id};
+    }""")
+    assert page.locator("#candidateGrid .musicbrainz-existing-card").count() == 4
+    trigger.tap()
+    tiles.nth(2).tap()
+    page.evaluate("scanPoll()")
+    assert gallery.is_visible() and page.evaluate("activeArtworkDecision().selected.queueValue===12")
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert gallery.evaluate("el=>el.scrollWidth<=el.clientWidth")
+    gallery.locator("#candidateArtSkip").tap()
+    page.wait_for_function("()=>window.skipped==='a'")
     page.close()
+
+
+def select_comp_scan(page):
+    page.route("**/api/artwork/upload", lambda route: route.fulfill(json={
+        "image": "/fresh?scan", "source": "Upload", "name": "Shotgun.jpg", "width": 600, "height": 600,
+    }))
+    with page.expect_file_chooser() as picker:
+        page.locator("#musicbrainzReview").get_by_text("Upload Art", exact=True).tap()
+    picker.value.set_files({"name": "Shotgun.jpg", "mimeType": "image/jpeg", "buffer": b"scan"})
+    page.wait_for_function("()=>!!activeCompPrepared() || job.state!=='waiting'")
+    assert page.evaluate("""()=>job.state==="waiting" && !state.pendingCompWrite &&
+      editableArtworkSource()==="/fresh?scan" && activeArtworkDecision()?.selected?.uploaded &&
+      !Number.isInteger(activeArtworkDecision().selectedExisting) &&
+      !Number.isInteger(activeArtworkDecision().selectedResult) && !!activeCompPrepared()""")
+    assert page.locator("#upscaleButton").is_enabled()
+    assert page.locator("#revertArt").is_enabled()
+    assert page.locator("#writeButton").is_enabled()
 
 
 def check_all_tracks_editor(browser):
@@ -508,6 +1003,11 @@ def check_all_tracks_editor(browser):
           && preparations.length===2 && preparations[1].upscale && preparations[1].image==="/fresh?fitted"
           && state.fx.comp.Clarity===37 && state.fx.comp.Exposure===-16""")
         assert page.evaluate('artEditor.placement("comp")') == dict(zoom=1.2, x=-3, y=2, crop=4)
+    gallery = page.locator("#candidateArtDialog")
+    page.locator("#musicbrainzReview .candidate-art-open").tap()
+    gallery.locator(".candidate-image-button").tap()
+    assert page.evaluate("activeCompPrepared()===edited && state.upscalePreview===upscaled && preparations.length===2")
+    gallery.locator("#candidateArtClose").tap()
     footer.locator("#writeButton").tap()
     page.wait_for_function("()=>saves.length===2 && !state.writePending && !state.pendingCompWrite")
     assert page.evaluate("saves[1].action==='webgui-embed-candidate' && state.fallbackTrack?.image==='/fresh?read=2'")
@@ -564,6 +1064,59 @@ def check_all_tracks_editor(browser):
     assert review.is_hidden() and not review.text_content()
     assert page.evaluate("stops") == [dict(action="cancel", id="search-"+key) for key in ("k0", "k1", "k0")]
     assert page.evaluate("saves.length===2 && checks===previousChecks")
+
+    # Umbrella in Needs Art. The multi-track prompt mixes missing, local
+    # and remote artwork. STOP must not expose the previous review's grid.
+    page.evaluate("""()=>{
+      state.compFilter="needsArt";
+      Object.assign(state.fallbackTrack,{status:"blue",completed:false,reapply_matching:true});
+      startReview();
+      job.payload.track_keys.push("k1");
+      const cover={candidateNumber:1,image:"/fresh?rihanna",source:"iTunes",title:"Good Girl Gone Bad",width:1500,height:1500};
+      const decision=state.queuedDecision;
+      decision.context.candidate_results={candidates:[cover]};
+      decision.existingArtwork=[null,{image:"/fresh?local",title:"Local artwork"},cover];
+      state.candidates=[cover];
+      renderCompWorkspace();renderWorkspace();renderProcessingStatus();displayProfiles.sync();
+    }""")
+    review.locator(".candidate-art-open").tap()
+    assert gallery.locator(".candidate-image-button").count() == 2
+    gallery.locator(".candidate-image-button").last.tap()
+    page.wait_for_function("()=>state.queuedDecision.selectedExisting===2")
+    gallery.locator("#candidateArtRevert").tap()
+    page.wait_for_function("()=>state.queuedDecision.selectedExisting===null")
+    page.keyboard.press("Escape")
+    page.locator("#displayStop").tap()
+    page.wait_for_function("()=>!state.queuedDecision && !state.launchStopping")
+    assert page.evaluate("!state.candidates.length && !state.compThumbnailPreview && saves.length===2 && job.state==='cancelled'")
+    assert review.is_hidden() and gallery.is_hidden()
+    assert not page.locator("#candidateGrid .candidate-card,#candidateArtTiles .candidate-card").count()
+
+    # A scan selected after an unsuccessful search must wait for EMBED Comp.
+    page.evaluate("""()=>{
+      state.compFilter="needsArt";
+      const pending={status:"blue",completed:false,reapply_matching:true};
+      Object.assign(state.fallbackTrack,pending);
+      Object.assign(state.fallbackTracks[0],pending);
+      startReview();
+      state.fx.comp={}; delete state.fit.comp;
+      const d=activeArtworkDecision();
+      d.context.track_title="Shotgun"; d.context.track_artist="Jr. Walker & the All Stars";
+      d.options=[{id:"other",title:"Other release",artwork_preview_url:"/api/image/old"}];
+      d.selectedResult=0;
+      renderMusicBrainzWorkspace();renderReview();displayProfiles.sync();
+    }""")
+    select_comp_scan(page)
+    assert page.evaluate("saves.length===2 && !state.fallbackTrack.completed && state.compFilter==='needsArt'")
+    page.evaluate('setEffect("comp","Clarity",24)')
+    page.locator("#upscaleButton").tap()
+    page.wait_for_function("()=>!!state.upscalePreview && !!activeCompPrepared()")
+    assert page.evaluate("saves.length===2 && preparations.at(-1).image==='/fresh?scan'")
+    footer.locator("#writeButton").tap()
+    page.wait_for_function("()=>saves.length===3 && !state.writePending")
+    assert page.evaluate("""()=>{const {action,artwork,number}=saves[2];
+      return action==="webgui-embed-upload" && number===undefined && artwork.image==="/fresh?scan"
+        && artwork.adjustments.Clarity===24 && artwork.upscale && !!artwork.prepared_id}""")
     page.close()
 
 
@@ -649,7 +1202,15 @@ def check_artist_comp_after_save(browser):
       pollJobs=()=>performJobsPoll();
       renderCompWorkspace();renderMusicBrainzWorkspace();renderReview();displayProfiles.sync();
     }""")
-    footer.locator("#writeButton").tap()
+    select_comp_scan(page)
+    assert page.evaluate("!writes.length && !state.compTrack.completed")
+    footer.locator("#revertArt").tap()
+    assert page.evaluate("!writes.length && !activeCompPrepared() && !activeArtworkDecision().selected")
+    page.locator("#musicbrainzReview .candidate-art-open").tap()
+    page.locator("#candidateArtTiles .candidate-image-button").first.tap()
+    assert page.locator("#candidateArtSkip").inner_text() == "Skip Track"
+    assert page.locator("#candidateArtSkip").is_enabled()
+    page.locator("#candidateArtEmbed").tap()
     page.wait_for_function("()=>writes.length===1 && !state.writePending && !!state.pendingCompWrite")
     assert page.locator("#reportWheel").is_hidden()
     assert page.locator("#needsArt").get_attribute("aria-pressed") == "true"
@@ -833,10 +1394,15 @@ def check_review_navigation(browser):
 
 
 def exercise(browser):
+    check_single_album_review(browser)
     check_all_tracks_editor(browser)
     check_artist_comp_after_save(browser)
     check_review_navigation(browser)
     check_album_assist(browser)
+    check_animated_album_preview(browser)
+    check_album_embedding(browser)
+    check_batch_embedding(browser)
+    check_status_channels(browser)
     check_edited_artwork(browser)
     check_artwork_presets(browser)
     check_comp_album_colors(browser)

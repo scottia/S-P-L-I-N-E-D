@@ -378,9 +378,10 @@ SETTINGS_UI = {'contract_version': 1,
                            'type': 'boolean',
                            'default': False,
                            'runtimes': ['webgui'],
-                           'help': 'Off shows the first still frame. On plays an animated WebP in Selected '
-                                   'Artwork. Writing preserves the WebP source in both Preserve and Overwrite '
-                                   'modes.'},
+                           'help': 'OFF displays the still cover.* by default when present, otherwise the first '
+                                   'WebP frame. ON plays an animated cover.webp in Selected Artwork and on the '
+                                   'Artist Album card. Writing a still image from WebP preserves the original '
+                                   'WebP in both Preserve and Overwrite modes.'},
                           {'path': 'output.square',
                            'label': 'Square Artwork',
                            'type': 'boolean',
