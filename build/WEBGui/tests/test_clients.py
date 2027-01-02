@@ -2552,7 +2552,7 @@ class Postgres(unittest.TestCase):
                 self.assertIn("nd:house:1:Record", app.state.context.require().catalog.navidrome_directory.album_matches(
                     lambda s: s == "Guest"))
 
-    def preferred_album_library(self):
+    def preferred_album_library(self, *, third_match=False):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         music = root / "music"
         fixture(music)
@@ -2576,7 +2576,7 @@ class Postgres(unittest.TestCase):
         add(rows[0], "Second2", "Second", "Another", "Second record")
         duplicate = add(rows[1], "Copy", "Compilations/Other", "Song", "Other hits")
         another = add(rows[1], "Another", "Compilations/Other", "Another", "Other hits")
-        unrelated = add(rows[1], "Alternate", "Compilations/Other", "Song (Live)", "Other hits")
+        unrelated = add(rows[1], "Alternate", "Compilations/Other", "Song" if third_match else "Song (Live)", "Other hits")
         app = create_app(store, token=TOKEN, start_worker=False)
         client = self.enterContext(TestClient(app))
         enroll(client)
@@ -2874,6 +2874,59 @@ class Postgres(unittest.TestCase):
             self.assertEqual(ID3(copy).getall("APIC")[0].data, ID3(other).getall("APIC")[0].data)
             for path, data in untouched.items():
                 self.assertEqual(path.read_bytes(), data)
+
+    def test_local_match_rechecks_targets_and_continues_after_changed_recording(self):
+        from webgui.services import core
+        service, _, keys, _, copy, other, _, cover = self.preferred_album_library()
+        album = "nd:house:1:Compilations/Other"
+        targets = [dict(album_id=album, track_key=k) for k in keys[1:]]
+        source = next(item for item in service.comp_local_matches("", targets) if item["title"] == "Second record")
+        choice = dict(ref=source["ref"], track_keys=keys[1:], original_keys=["Second1"], confirm_originals=True)
+        job = dict(album_id=album, track_keys=keys[1:], local_matches=[choice])
+        # A file changes after the picker has been displayed. The live rows
+        # still match one another, but no longer describe this destination.
+        tags = ID3(copy)
+        tags.add(UFID(owner="http://musicbrainz.org", data=b"cccccccc-cccc-4ccc-accc-cccccccccccc"))
+        tags.save()
+        original = cover.parent / "Second1.mp3"
+        before = copy.read_bytes(), original.read_bytes()
+        adapter = Mock()
+        adapter.cancelled.return_value = False
+        with patch.object(core, "debug_log") as log:
+            self.assertEqual(service.comp_local_matches("", targets, count_only=True), dict(keys=["Another"]))
+            self.assertEqual([item["keys"] for item in service.comp_local_matches("A", targets)], [["Another"]])
+            self.assertEqual(service.run_comp(job, adapter),
+                             dict(installed=1, originals=0, verified=1, unresolved=1))
+            self.assertTrue(any("reason=recording" in str(call) for call in log.call_args_list))
+        self.assertEqual((copy.read_bytes(), original.read_bytes()), before)
+        self.assertTrue(ID3(other).getall("APIC"))
+        progress = adapter.progress.call_args.args[0]
+        self.assertEqual([item["track_key"] for item in progress["comp_album_matches"]], ["Another"])
+        self.assertEqual((progress["completed"], progress["total"]), (1, 2))
+
+    def test_local_match_flushes_partial_progress_before_failure(self):
+        service, _, keys, _, _, _, alternate, _ = self.preferred_album_library(third_match=True)
+        album = "nd:house:1:Compilations/Other"
+        selected = [*keys[1:], "Alternate"]
+        targets = [dict(album_id=album, track_key=k) for k in selected]
+        source = next(item for item in service.comp_local_matches("", targets) if item["title"] == "Second record")
+        choice = dict(ref=source["ref"], track_keys=selected)
+        job = dict(album_id=album, track_keys=selected, local_matches=[choice])
+        adapter = Mock()
+        adapter.cancelled.return_value = False
+        write = service._write_comp_track
+
+        def fail_last(payload, *args, **kwargs):
+            if payload["track_key"] == "Alternate":
+                raise OSError("write failed")
+            return write(payload, *args, **kwargs)
+
+        with patch.object(service, "_write_comp_track", side_effect=fail_last):
+            with self.assertRaisesRegex(OSError, "write failed"):
+                service.run_comp(job, adapter)
+        progress = adapter.progress.call_args.args[0]
+        self.assertEqual([item["track_key"] for item in progress["comp_album_matches"]], keys[1:])
+        self.assertFalse(ID3(alternate).getall("APIC"))
 
     def test_comp_matching_webp_stills_preserve_source(self):
         service, _, keys, _, copy, _, _, cover = self.preferred_album_library()

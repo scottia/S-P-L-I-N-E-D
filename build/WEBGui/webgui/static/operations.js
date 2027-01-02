@@ -5626,7 +5626,14 @@ $("workspaceDialog").addEventListener("close", () => {
     if ($("workspaceDialog").classList.contains("settings-dialog")) applyStatusBarPreferences();
   }
 });
-$("musicbrainzButton").addEventListener("click", () => runAction(chooseMusicBrainz));
+$("musicbrainzButton").addEventListener("click", () => {
+  if (compContextActive()) return runAction(chooseMusicBrainz);
+  if (processingBlocked() || state.editorMode !== "album" || !state.album) return;
+  const decision = activeArtworkDecision();
+  const owner = state.album.artist_id && state.album.artist_id === state.artist?.id ? state.artist : null;
+  openMusicBrainzActions(decision, musicBrainzAuthorityEditor(decision),
+    owner?.mbid || "", state.album.artist_name || owner?.name || "");
+});
 async function changeAlbumBypass(enabled) {
   const album = state.album;
   if (!album || state.editorMode !== "album" || state.writePending) return;

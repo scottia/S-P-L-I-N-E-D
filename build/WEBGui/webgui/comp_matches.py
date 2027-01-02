@@ -16,7 +16,7 @@ def sources(service, keys, cache, *, include_reviews=False, directory=None):
     if not directory:
         return {}
     with closing(service.catalog.connect()) as db:
-        rows = list(directory.report_sources(db, set(keys)))
+        rows = list(directory.report_sources(db, set(keys), check_targets=include_reviews))
     # A folder cover can match several songs. Embedded art belongs to a
     # specific recording and must never be spread across its whole album.
     offers = {}
@@ -174,11 +174,20 @@ def apply(service, payload, adapter, cache):
     if selected != set(scope):
         raise ValueError("The COMP report changed. Review the selected tracks again")
     results, applied, originals = [], set(), 0
-    for source, choice, original in plans:
-        service._embed_comp_matches(payload.get("artist_id", ""), choice["track_keys"][0],
-                                    source, choice, adapter, applied, results,
-                                    report_album_id=payload["album_id"], original=original, batch_scope=scope,
-                                    match_directory=directory)
-        if original:
-            originals += len(original[1])
-    return dict(installed=len(results), originals=originals, verified=sum(r["completed"] for r in results))
+    try:
+        for source, choice, original in plans:
+            written = service._embed_comp_matches(
+                payload.get("artist_id", ""), choice["track_keys"][0], source, choice, adapter, applied, results,
+                report_album_id=payload["album_id"], original=original, batch_scope=scope, match_directory=directory)
+            if original and len(written) == len(choice["track_keys"]):
+                originals += len(original[1])
+    finally:
+        # A stop, failure or rejected target can fall between progress checkpoints.
+        # Publish all successful writes so the next selection excludes them.
+        if results and len(results) < len(scope):
+            adapter.progress({"comp_album_matches": list(results), "completed": len(results), "total": len(scope),
+                              "message": f"Applied {len(results)} of {len(scope)} local matches"})
+    result = dict(installed=len(results), originals=originals, verified=sum(r["completed"] for r in results))
+    if unresolved := len(scope) - len(results):
+        result["unresolved"] = unresolved
+    return result

@@ -4733,7 +4733,13 @@ class Services:
             track = core.read_track(path)
             with closing(self.catalog.connect()) as db:
                 matches = directory.song_matches(db, track, review=True) or []
-            if not core.compilation_manual_track_eligible(track)[0] or not any(map(matches_source, matches)):
+            eligible = core.compilation_manual_track_eligible(track)[0]
+            if not eligible or not any(map(matches_source, matches)):
+                reason = "album-id" if not eligible else "source-changed" if matches else "no-song-match"
+                core.debug_log(f"comp.local.rejected track={key!r} reason={reason} matches={len(matches)}")
+                if batch_scope is not None:
+                    # Keep this track pending. Every remaining selection gets its own fresh checks.
+                    continue
                 raise ValueError(f"Local song match changed for {path.name}. Review this track again")
             if adapter.cancelled():
                 raise core.InteractionCancelled()
@@ -4750,7 +4756,7 @@ class Services:
             elif len(results) == 1 or len(results) % 10 == 0 or len(results) == len(scope):
                 adapter.progress({"comp_album_matches": list(results), "completed": len(results),
                                   "total": len(scope), "message": f"Verified {len(results)} of {len(scope)} COMP tracks"})
-        if original:
+        if original and len(written) == len(keys):
             album_row, files = original
             adapter.progress({"message": f"Embedding {len(files)} confirmed original tracks · {source['album_name']}"})
             self._embed_album_files(album_row, files, body, side, None, adapter.cancelled)

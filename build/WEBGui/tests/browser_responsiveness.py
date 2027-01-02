@@ -494,6 +494,11 @@ def check_single_album_review(browser):
     page.evaluate("()=>finishAlbumSearch()")
     page.locator("#candidateGrid .musicbrainz-existing-select").tap()
     assert "Review waiting" in page.locator("#searchStatus").inner_text()
+    page.locator("#musicbrainzButton").tap()
+    assert page.locator("#advancedDialog .mb-options :is(a,button)").all_text_contents() == [
+        "MB INFO", "MB Search", "MB Advanced"]
+    page.locator("#closeAdvanced").tap()
+    assert page.evaluate("state.album.id==='second' && state.selectedCover && searches.length===3")
     page.locator("#displayStop").tap()
     page.wait_for_function("()=>!state.albumSearchActive && !state.launchStopping")
     assert page.evaluate("""()=>state.album.id==="second" && !state.selectedCover &&
@@ -663,12 +668,12 @@ def check_album_review_names(browser):
       state.libraryReady=false;state.libraryLoading=false;
       state.libraryMode='artists';state.editorMode='album';
       state.server={authenticated:true,mode:'write',animate_webp_preview:true,media_classification:settings};
-      const albums=['WebP only','Pair','Still only','Pending pair','Mismatch'].map((name,i)=>({
+      const albums=['WebP only','Pair','Still only','Pending pair','Mismatch','Pending still'].map((name,i)=>({
         id:'a'+i,name,artist_id:'a',artist_name:'Demo',library_group:'artist',tracks:10,
         cover:'/api/image/fresh?cover='+i,cover_found:true,static_cover_found:i!==0,
-        webp_found:i!==2,animated_cover:i===2?null:'/api/image/fresh?animation='+i,
-        candidates:[],embedded_meta:{},status:i===3?'unprocessed':'processed',
-        embedded:i===4?3:10,embedded_validation:i===3?'unknown':'verified'
+        webp_found:i!==2&&i!==5,animated_cover:i===2||i===5?null:'/api/image/fresh?animation='+i,
+        candidates:[],embedded_meta:{},status:i===3||i===5?'unprocessed':'processed',
+        embedded:i===4?3:10,embedded_validation:i===3||i===5?'unknown':'verified'
       }));
       state.artist={id:'a',name:'Demo',portrait:'/fresh',albums};
       state.artists=[{id:'a',name:'Demo',albums:albums.length}];
@@ -681,14 +686,20 @@ def check_album_review_names(browser):
             "rows=>rows.map(el=>getComputedStyle(el).color)")
     yellow, orange, purple = "rgb(244, 204, 77)", "rgb(239, 165, 78)", "rgb(124, 77, 255)"
     initial = colors()
-    assert initial[:3] == [yellow, orange, yellow] and initial[3] != orange and initial[4] == purple, initial
+    assert initial[:3] == [yellow, orange, orange] and initial[3] != orange and initial[4:] == [purple, yellow], initial
+    assert page.locator('#artistList .album-child[data-album-id="a2"] strong').evaluate(
+        "el=>getComputedStyle(el).color") == orange
+    page.locator("#displayLibrary").tap()
+    assert not page.locator("#albumReviewList").is_visible()
+    page.evaluate("()=>displayProfiles.enter('album')")
+    assert page.locator("#albumReviewList").is_visible()
     assert page.locator('#albumReviewRows [aria-current="true"] strong').inner_text() == "WebP only"
     page.evaluate("""()=>{
       const cfg=state.server.media_classification;
       cfg.ranks.album_name_cover_present=1;
       displayProfiles.sync();
     }""")
-    assert colors()[0:3] == [yellow, orange, yellow] and colors()[4] == orange
+    assert colors()[0:3] == [yellow, orange, orange] and colors()[4] == orange
     page.evaluate("""()=>{
       publishAlbumStatus({...state.album,static_cover_found:true,cover:'/api/image/fresh?saved'});
       refreshAlbumRows(state.album.id);displayProfiles.sync();
@@ -702,7 +713,7 @@ def check_album_review_names(browser):
     }""")
     assert colors()[0] == "rgb(71, 171, 237)"
     page.evaluate("""()=>{document.documentElement.dataset.theme='light';displayProfiles.sync()}""")
-    assert colors()[0] != "rgb(71, 171, 237)" and colors()[0] != colors()[2]
+    assert colors()[0] != "rgb(71, 171, 237)" and colors()[0] == colors()[2] != colors()[5]
     page.evaluate("""()=>{
       document.documentElement.dataset.theme='dark';
       updateAlbumEmbedErrors([{kind:'embed-album',state:'failed',payload:{album_id:'a0'}}]);
@@ -721,7 +732,7 @@ def check_album_review_names(browser):
       cfg.enabled.album_name_cover_present=false;
       displayProfiles.sync();
     }""")
-    assert colors()[0] == colors()[3] and colors()[2] == yellow
+    assert colors()[0] == colors()[3] == colors()[2] and colors()[5] == yellow
     page.evaluate("""()=>{
       const cfg=state.server.media_classification;
       cfg.enabled.album_name_cover_present=true;
@@ -1048,10 +1059,19 @@ def check_album_assist(browser):
           candidates:sources.map((source,i)=>({source,kind:"cover",image:"/fresh?"+i,width:1500,height:1500}))};
       };
       renderWorkspace();displayProfiles.sync();
-      await chooseMusicBrainz();
-      displayProfiles.sync();
     }""")
-    assert page.locator("#musicbrainzReview .musicbrainz-release-row").count() == 1
+    toolbar = page.locator("#musicbrainzButton")
+    toolbar.tap(timeout=3000)
+    options = page.locator("#advancedDialog .mb-options")
+    assert options.locator("a,button").all_text_contents() == ["MB INFO", "MB Search", "MB Advanced"]
+    assert "query=Dido" in options.locator("a").get_attribute("href")
+    assert page.evaluate("albumsRequested") == 0
+    options.get_by_text("MB Advanced", exact=True).tap(timeout=3000)
+    assert page.locator("#advancedDialog [name=album]").is_visible()
+    page.keyboard.press("Escape")
+    toolbar.tap(timeout=3000)
+    options.get_by_text("MB Search", exact=True).tap(timeout=3000)
+    page.locator("#musicbrainzReview .musicbrainz-release-row").wait_for(timeout=3000)
     menu = page.locator("#musicbrainzReview .musicbrainz-menu")
     assert menu.inner_text() == "MusicBrainz"
     menu.tap(timeout=3000)
@@ -2639,6 +2659,7 @@ def exercise(browser):
         return new Promise(resolve=>{window.releaseResult=resolve});
       };
       $("musicbrainzButton").click();
+      $("advancedDialog").querySelector(".mb-options button").click();
       $("musicbrainzButton").click();
       chooseMusicBrainz();
     }""")
@@ -2685,6 +2706,7 @@ def exercise(browser):
             return oldFetch(url,options);
           };
           $(button).click();
+          if (button==="musicbrainzButton") $("advancedDialog").querySelector(".mb-options button").click();
         }""", [button,endpoint])
         page.locator("#displayStop").click(timeout=3000)
         page.wait_for_function("()=>!!pendingStop",timeout=3000)

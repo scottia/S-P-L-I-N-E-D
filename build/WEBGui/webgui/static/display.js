@@ -289,6 +289,7 @@ const displayProfiles = (() => {
     libraryOpen = false;
     home = false;
     if (next === "artist") sidebar = true;
+    if (next === "album") reportSidebar = false;
     if (next === "album" || next === "art") {
       $("taskChoices").scrollTop = 0;
       $("candidateGrid").scrollLeft = 0;
@@ -1122,7 +1123,8 @@ const displayProfiles = (() => {
     observer?.takeRecords();
     if (!mounted) return;
     const decision = activeArtworkDecision();
-    if ($("advancedDialog").open && $("advancedDialog").review !== decision) $("advancedDialog").close();
+    const advanced = $("advancedDialog");
+    if (advanced.open && (advanced.review !== decision || advanced.selection !== state.selectionRequest)) advanced.close();
     const report = state.compReportVisible || state.editorMode === "fallback" && state.album;
     // Keep unrelated previews out of the filtered tabs without discarding edits.
     // An active decision always keeps its editor, even if the search changes.

@@ -272,6 +272,9 @@ class Directory:
         return sorted(result, key=lambda row: (row["name"].casefold(), row["id"])), len(self.primary)
 
     def matches_import(self, track, row):
+        return not self._identity_mismatch(track, row)
+
+    def _identity_mismatch(self, track, row):
         from .backend.splined_compilation_authority_policy import _mbids
         data = json.loads(row["participants"])
         artists = _mbids(data.get("mbz_artist_id"))
@@ -280,11 +283,35 @@ class Directory:
         if not artists and getattr(track, "artist_mbid", ""):
             key = self._linked_artist_key(data, row["artist"])
             if key and _mbids(track.artist_mbid) != {self.identities[key]}:
-                return False
-        return (library.song_title(track.title or "") == library.song_title(row["title"])
-                and (not row["recording"] or row["recording"] == str(track.recording_mbid or "").lower())
-                and (artists == _mbids(getattr(track, "artist_mbid", "")) if artists else
-                     _credit_text(track.artist) == _credit_text(row["artist"])))
+                return "linked-artist"
+        if library.song_title(track.title or "") != library.song_title(row["title"]):
+            return "title"
+        if row["recording"] and row["recording"] != str(track.recording_mbid or "").lower():
+            return "recording"
+        if artists:
+            if artists != _mbids(getattr(track, "artist_mbid", "")):
+                return "artist-id"
+        elif _credit_text(track.artist) != _credit_text(row["artist"]):
+            return "artist-credit"
+        return ""
+
+    def _report_target_valid(self, row):
+        """Apply the destination checks before offering a local match, including counts."""
+        from .backend.splined_compilation_authority_policy import manual_track_eligible
+        try:
+            path = library.media({"music": self.music}, row["path"])
+            if not self.contains_track(row["album_key"], row["source_track"], str(path)):
+                reason = "location"
+            else:
+                track = core.read_track(path)
+                reason = self._identity_mismatch(track, row)
+                if not manual_track_eligible(track)[0]:
+                    reason = "album-id"
+        except (OSError, ValueError, core.SplinedError):
+            reason = "unreadable"
+        if reason:
+            core.debug_log(f"comp.local.excluded track={row['source_track']!r} reason={reason}")
+        return not reason
 
     @staticmethod
     def _song_sources(connection, keys, exclude_album=""):
@@ -407,8 +434,8 @@ class Directory:
             keys.update(self.title_reviews.get(target, {}).values())
         return keys
 
-    def report_sources(self, connection, targets):
-        """One indexed read. Only check pending files with an independent local reference."""
+    def report_sources(self, connection, targets, *, check_targets=False):
+        """One indexed read. Check each matching destination at most once per scan."""
         wanted = {song.identity for k in targets if (song := self.comp_song.get(k))}
         keys = self.report_song_keys(targets)
         reviews = defaultdict(set)
@@ -419,11 +446,23 @@ class Directory:
             return
         rows = self._song_sources(connection, keys)
         additional = self._local_front_matches(rows, targets)
+        destinations = {r["source_track"]: r for r in rows if r["source_track"] in targets}
+        checked = {}
+
+        def confirmed(matches):
+            if not check_targets:
+                return matches
+            for key in matches:
+                if key not in checked:
+                    core._check_request_cancelled()
+                    checked[key] = key in destinations and self._report_target_valid(destinations[key])
+            return {key for key in matches if checked[key]}
+
         missing = verified = 0
         for source in rows:
             source = additional.get(source["source_track"], source)
-            if source["source_track"] in reviews:
-                yield dict(source, related="title variant"), reviews[source["source_track"]]
+            if related := confirmed(reviews.get(source["source_track"], set())):
+                yield dict(source, related="title variant"), related
             data = json.loads(source["participants"])
             credits = frozenset(self.identities[c["id"]] for c in data["roles"]["artist"])
             song = (library.song_title(source["title"]), credits)
@@ -443,7 +482,8 @@ class Directory:
                     continue
                 else:
                     verified += 1
-            yield source, matched
+            if confirmed_keys := confirmed(matched):
+                yield source, confirmed_keys
         if missing or verified:
             core.debug_log(f"comp.local.sources indexed_comp={verified + missing} "
                            f"eligible_evidence={verified} no_eligible_evidence={missing} "
@@ -466,7 +506,8 @@ class Directory:
             return None
         # Check the target against its own import. A different source recording
         # is fine, but never use another file's identity to bless a retagged one.
-        if not self.matches_import(track, dest):
+        if reason := self._identity_mismatch(track, dest):
+            core.debug_log(f"comp.local.excluded track={dest['source_track']!r} reason={reason}")
             return []
         title = library.song_title(dest["title"])
         credits = {self.identities[c["id"]] for c in meta["roles"]["artist"]}
