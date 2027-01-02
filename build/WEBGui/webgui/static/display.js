@@ -193,7 +193,8 @@ const displayProfiles = (() => {
   const history = [];
   let libraryOpen = false, mounted = false, sidebar = true;
   let task = "", lastTrack = "", sheetMode = "", returning = false, reportSidebar = false;
-  let previousMode, previousDecision;
+  let previousMode, previousDecision, lastDimensions;
+  let observer;
   // Every profile now shares the same controls and their existing handlers.
   function place(host, ...items) {
     for (const item of items) {
@@ -288,6 +289,7 @@ const displayProfiles = (() => {
     libraryOpen = false;
     home = false;
     if (next === "artist") sidebar = true;
+    if (next === "album") reportSidebar = false;
     if (next === "album" || next === "art") {
       $("taskChoices").scrollTop = 0;
       $("candidateGrid").scrollLeft = 0;
@@ -809,26 +811,28 @@ const displayProfiles = (() => {
     if (!visible) return;
     const albums = albumReviewItems();
     if (!albums.some(a => a.id === state.album.id)) { pane.hidden = true; return; }
-    const completed = albums.filter(a => !albumEmbedFailed(a.id) && albumArtworkIsComplete(a)).length;
+    const completeRows = albums.map(a => !albumEmbedFailed(a.id) && albumArtworkIsComplete(a));
+    const completed = completeRows.filter(Boolean).length;
     setText($("albumReviewArtist"), state.artist.name);
     setText($("albumReviewCount"), completed + " of " + albums.length + " albums complete");
     const meter = $("albumReviewProgress");
     if (meter.max !== albums.length) meter.max = albums.length;
     if (!meter.hasAttribute("value") || meter.value !== completed) meter.value = completed;
-    const locked = !!(activeArtworkDecision() || state.writePending || state.queuedDecisionPending);
+    const locked = !!(state.incomingAlbum || activeArtworkDecision() || state.writePending || state.queuedDecisionPending);
     albums.forEach((album, i) => {
       const selected = album.id === state.album.id;
       const item = rows.children[i] || node("button");
       const failed = albumEmbedFailed(album.id);
-      const complete = !failed && albumArtworkIsComplete(album);
+      const complete = completeRows[i];
       const status = failed ? "Embedding failed" : albumEmbedIsStaged(album.id) ? "Staged" : complete ? "Complete" :
         selected && state.album.embedded_meta?.save_existing_sha256 ? "Existing artwork" : "Pending";
       if (failed) {
-        item.style.setProperty("--embed-name", classificationColor("album_name_error", "key_name") || "var(--text)");
         item.style.setProperty("--embed-frame", classificationColor("frame_error", "album_frame") || "transparent");
         item.style.setProperty("--embed-dot", classificationColor("dot_error", "album_dot") || "transparent");
       }
-      const signature = JSON.stringify([album.id, album.name, imageSource(albumCardSource(album)), selected, status, album.tracks]);
+      const name = albumFileListName(album, state.artist);
+      const signature = JSON.stringify([album.id, album.name, imageSource(albumTileSource(album, true)),
+        selected, status, album.tracks, name.key, name.hex]);
       if (item.disabled !== (locked || selected)) item.disabled = locked || selected;
       if (item.dataset.signature === signature) return;
       item.dataset.signature = signature;
@@ -837,8 +841,10 @@ const displayProfiles = (() => {
       item.classList.toggle("embed-error", failed);
       item.title = album.name;
       item.onclick = () => chooseAlbum(album.id);
+      const title = node("strong", "", album.name);
+      setClassificationLabel(title, name.hex);
       item.replaceChildren(albumArtworkNode(album, "album-review-cover", "", "album-review-cover", false, item.querySelector("img")),
-        node("strong", "", album.name), node("small", "", status + " · " + album.tracks + (album.tracks === 1 ? " track" : " tracks")));
+        title, node("small", "", status + " · " + album.tracks + (album.tracks === 1 ? " track" : " tracks")));
       if (!item.parentNode) rows.append(item);
     });
     while (rows.children.length > albums.length) rows.lastElementChild.remove();
@@ -849,14 +855,14 @@ const displayProfiles = (() => {
     }
   }
   function albumTiles(host, albums, title) {
-    const key = JSON.stringify(albums.map(a => [a.id, a.name, imageSource(albumCardSource(a))]));
+    const key = JSON.stringify(albums.map(a => [a.id, a.name, albumCardSource(a), imageSource(albumTileSource(a))]));
     if (host.dataset.items === key) return;
     host.dataset.items = key;
     host.replaceChildren();
     for (const album of albums) {
       const button = node("button", "recent-tile");
       button.type = "button";
-      button.append(albumArtworkNode(album, "", album.name, "album-placeholder", true),
+      button.append(albumArtworkNode(album, "", album.name, "album-placeholder"),
         node("strong", "", album.name), node("small", "", title ? album.artist_name || "" : album.year || "—"));
       button.onclick = () => chooseAlbum(album.id);
       host.append(button);
@@ -940,7 +946,7 @@ const displayProfiles = (() => {
     const idx = listAlbums.findIndex(a => a.id === album?.id);
     $("albumSteps").hidden = task !== "album" || idx < 0;
     setText(query("#albumSteps span"), (idx+1) + " of " + listAlbums.length);
-    const locked = !!(activeArtworkDecision() || state.writePending || state.queuedDecisionPending);
+    const locked = !!(state.incomingAlbum || activeArtworkDecision() || state.writePending || state.queuedDecisionPending);
     $("previousAlbum").disabled = locked || idx <= 0;
     $("nextAlbum").disabled = locked || idx + 1 >= listAlbums.length;
     updateImage("editorThumb", report ? track?.image : task === "art" ? artist?.portrait : null);
@@ -954,7 +960,7 @@ const displayProfiles = (() => {
     $("findTrackArt").hidden = !report || !track || compReviewLocked() || state.server?.mode !== "write";
     setText(query("#previewLine strong"), task === "art" ? (root.dataset.subject === "package" ? "Artist Package" :
       root.dataset.subject === "banner" ? "Banner" : "Portrait") : report ? "Track artwork" : ($("review").dataset.quality || "Album cover"));
-    setText(query("#choicesTitle strong"), report ? "Track artwork" : task === "album" ? "Artwork sources" : "Cover options");
+    setText($("choicesHeading"), report ? "Track artwork" : task === "album" ? "Artwork sources" : "Cover options");
   }
   // Skip only advances an Album. Stop remains available even while reviewing
   // that Album, scrolling through a report or looking at the Queue.
@@ -1053,8 +1059,7 @@ const displayProfiles = (() => {
     const grid = panel.querySelector("div");
     const items = preview?.images || [];
     panel.hidden = !items.length;
-    // Keep decoded thumbnails through polls. No selection, staging or write
-    // handlers are attached until the real candidate decision arrives.
+    // Clicking a validated download opens a draft, never a queue decision.
     if (grid.dataset.album !== (preview?.album_id || "")) {
       grid.replaceChildren();
       grid.dataset.album = preview?.album_id || "";
@@ -1065,7 +1070,13 @@ const displayProfiles = (() => {
       if ([...grid.children].some(tile => tile.dataset.image === item.image)) continue;
       const tile = node("figure");
       tile.dataset.image = item.image;
-      tile.append(image(item.image, "", "", true), node("figcaption", "", item.source));
+      const previewButton = node("button");
+      previewButton.type = "button";
+      previewButton.disabled = !preview.available?.some(c => c.image === item.image);
+      previewButton.setAttribute("aria-label", "Preview and edit " + item.source + " artwork");
+      previewButton.append(image(candidateTileSource(item.image), "", "", true));
+      previewButton.onclick = () => runAction(() => openIncomingAlbum(preview.album_id, item.image));
+      tile.append(previewButton, node("figcaption", "", item.source));
       grid.append(tile);
     }
     if (!progress) return;
@@ -1107,9 +1118,13 @@ const displayProfiles = (() => {
     if (!$("embedView").open) $("embedView").showModal();
   }
   function sync() {
+    // A direct sync already covers mutations made before it. Keep observer
+    // delivery in this turn so the editor is ready for the next interaction.
+    observer?.takeRecords();
     if (!mounted) return;
     const decision = activeArtworkDecision();
-    if ($("advancedDialog").open && $("advancedDialog").review !== decision) $("advancedDialog").close();
+    const advanced = $("advancedDialog");
+    if (advanced.open && (advanced.review !== decision || advanced.selection !== state.selectionRequest)) advanced.close();
     const report = state.compReportVisible || state.editorMode === "fallback" && state.album;
     // Keep unrelated previews out of the filtered tabs without discarding edits.
     // An active decision always keeps its editor, even if the search changes.
@@ -1172,11 +1187,11 @@ const displayProfiles = (() => {
     const scan = state.jobs.find(job => job.id === state.reviewJobId);
     const single = task === "album" && typeof currentAlbumSearch === "function" &&
       currentAlbumSearch() && albumSearchActivity.single;
-    const between = single || ownsBatch(scan) && (["running", "queued"].includes(scan.state) ||
+    const between = !state.incomingAlbum && (single || ownsBatch(scan) && (["running", "queued"].includes(scan.state) ||
       scan.state === "waiting" && (!decision || decision.jobKind === "scan" &&
-        (scan.decision || decision.context?.album_id !== state.album?.id)));
+        (scan.decision || decision.context?.album_id !== state.album?.id))));
     $("batchTransition").hidden = !between;
-    renderAlbumProgress(single ? {
+    renderAlbumProgress(single && between ? {
       completed: 0, total: 1, scan_preview: albumSearchActivity.preview,
       message: (albumSearchActivity.message || albumSearchActivity.label) + " · " + state.album.name,
     } : between ? (scan.state === "running" ? scan.progress || {} : {}) : null);
@@ -1204,9 +1219,19 @@ const displayProfiles = (() => {
     syncStop();
     if ($("searchButton").textContent === "LAUNCH" && (task === "artist" || task === "art"))
       setText($("searchButton"), task === "artist" ? "Artist Albums" : "Find Images");
-    place(task === "artist" ? $("albumActions") : $("candidateActions"), "searchButton");
-    if (task !== "artist" && $("candidateActions").firstElementChild !== $("searchButton"))
-      $("candidateActions").prepend($("searchButton"));
+    // The same toolbar and source filters follow the active editor. Album
+    // review keeps the three artwork actions above its local and online rows.
+    const albumTools = task === "album";
+    const heading = albumTools ? $("candidateActions") : $("choicesTitle");
+    const filters = albumTools ? $("choicesTitle") : $("candidateDock");
+    if ($("choicesHeading").parentNode !== heading) heading.prepend($("choicesHeading"));
+    if ($("candidateResultControls").parentNode !== filters) filters.prepend($("candidateResultControls"));
+    const searchHost = task === "artist" ? $("albumActions") : albumTools ? $("choicesTitle") : $("candidateActions");
+    if (searchHost.firstElementChild !== $("searchButton")) searchHost.prepend($("searchButton"));
+    if (albumTools && $("musicbrainzButton").nextElementSibling === $("uploadArtwork"))
+      query("#candidateActions .candidate-art-open").after($("musicbrainzButton"));
+    if (!albumTools && $("musicbrainzButton").nextElementSibling !== $("uploadArtwork"))
+      $("uploadArtwork").before($("musicbrainzButton"));
     // The adaptive layout moves the portrait outside the original hero.
     $("overviewScene").hidden = !state.artist || state.editorMode === "fallback";
     $("artistActions").hidden = !state.artist || state.editorMode === "fallback";
@@ -1230,6 +1255,7 @@ const displayProfiles = (() => {
     $("artInfo").hidden = !compactInfo;
     place(compactInfo ? $("artInfo") : $("review"), "artMetadata", "reviewExtra");
     if (task !== "artist") artEditor.sync(task);
+    $("uploadArtwork").inert = !!state.incomingAlbum;
     identity(track);
     if (advancing && !track) $("reportSummary").hidden = true;
     if (full || side || drawer || home || task === "artist") browsing();
@@ -1258,14 +1284,24 @@ const displayProfiles = (() => {
       if (report) requestAnimationFrame(() => requestAnimationFrame(revealTrack));
     }
     lastTrack = key;
+    albumMotion.sync();
     placeReportActions();
     if (changed || music !== ($("taskChoices").dataset.music === "true")) {
       $("taskChoices").scrollTop = 0;
       $("taskChoices").dataset.music = String(music);
     }
-    dimensions();
+    // Polls and candidate changes often leave every pane unchanged. Avoid
+    // reading layout after DOM writes unless a geometry input changed.
+    const geometry = JSON.stringify([current.width, current.height, current.id, current.mode,
+      current.orientation, current.layout, desktopPanes, task, root.dataset.library,
+      $("albumReviewList").hidden, $("taskEditor").hidden]);
+    if (lastDimensions !== geometry) {
+      dimensions();
+      lastDimensions = geometry;
+    }
   }
   function updateWorkspace({mode}, old) {
+    lastDimensions = null;
     if (!mounted) {
       libraryOpen = !old && mode === "single";
       if (old) history.length = 0;
@@ -1278,7 +1314,7 @@ const displayProfiles = (() => {
     sync();
     if (!old || old.mode !== mode) requestAnimationFrame(updateBiographyToggle);
   }
-  const observer = new MutationObserver(sync);
+  observer = new MutationObserver(sync);
   for (const id of ["artistList", "candidateGrid", "selectedFrame", "fallbackReport", "mediaStatusChips", "albumGrid"])
     observer.observe($(id), {childList: true});
   observer.observe($("searchButton"), {childList: true});
@@ -1289,7 +1325,8 @@ const displayProfiles = (() => {
   }).observe($("workspaceDialog"), {attributes: true, attributeFilter: ["open"]});
   window.addEventListener("popstate", () => {
     if (!mounted) return;
-    if ($("advancedDialog").open) $("advancedDialog").close();
+    if ($("originalArtwork")?.open) $("originalArtwork").close();
+    else if ($("advancedDialog").open) $("advancedDialog").close();
     else if ($("artistLetters").open) $("artistLetters").close();
     else if ($("filterSheet").open) sheet("");
     else if ($("workspaceDialog").open) $("closeDialog").click();

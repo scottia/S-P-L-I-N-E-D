@@ -172,6 +172,33 @@ class Runtime:
             self.cfg = cfg
         return preferences
 
+    def select_artwork_preset(self, index, expected):
+        """Select a saved slot during review without accepting a replacement config."""
+        from webgui.imaging import effective_details
+
+        with self.lock:
+            cfg = deepcopy(self.cfg)
+            slots = cfg.get("webgui_ui", {}).get("enhancement", {}).get("adjustment_presets", [])
+            if type(index) is not int or not 0 <= index < min(5, len(slots)):
+                raise ValueError("Choose a saved artwork preset")
+            preset = slots[index]
+            if not preset.get("saved") or not isinstance(expected, dict) or any(
+                preset.get(key) != expected.get(key) for key in ("name", "values", "filters", "tint_color")
+            ):
+                raise ValueError("The artwork preset changed. Refresh before choosing it again.")
+            values = effective_details(preset["values"])
+            output = cfg.setdefault("output", {})
+            for (key, *_), value in zip(core.ENHANCEMENT_OUTPUT_FIELDS, values):
+                output[key] = value
+            output["upscale_tint_color"] = preset.get("tint_color", "#FFB36B")
+            core.enhancement_output_values(output)
+            for position, slot in enumerate(slots):
+                slot["active"] = position == index
+            if cfg != self.cfg:
+                self._write_config(cfg)
+                self.cfg = cfg
+            return {"active": index}
+
     def save_settings(self, cfg, *, persist=None):
         if not isinstance(cfg, dict):
             raise ValueError("Settings must be an object")

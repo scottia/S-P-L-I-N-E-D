@@ -180,6 +180,8 @@ class Ref:
     # Final URL after redirects.  Browser presentation should use this
     # instead of the discovery URL when available.
     browser_url: str = ""
+    # Display metadata only. Never use the collection as a release or recording ID.
+    itunes_album: dict[str, str] | None = None
 
 
 @dataclass
@@ -2602,9 +2604,22 @@ def itunes_credit_variant(artist: str, other: str) -> bool:
                 {first, other_first} in ({"jr.", "junior"}, {"jr", "junior"}))
 
 
+def _itunes_edition_title(title: str, artist: str) -> str:
+    # Apple sometimes repeats the full artist credit before a colon.
+    prefix, colon, rest = title.partition(":")
+    if colon and same_text(prefix, artist) and rest.strip():
+        title = rest
+    return norm_provider(re.sub(r"\bvol(?:ume)?\.?\s*(?=\d)", "volume", title, flags=re.I))
+
+
 def itunes_album_match(artist: str, title: str, expected_artist: str, expected_title: str) -> bool:
     if itunes_artist_match(artist, expected_artist):
-        return title_match(title, expected_title)
+        if title_match(title, expected_title):
+            return True
+        # Only broaden artwork matching for an exact credit and full title.
+        name = _itunes_edition_title(title, artist)
+        return bool(name and same_text(artist, expected_artist)
+                    and name == _itunes_edition_title(expected_title, expected_artist))
     if not itunes_credit_variant(artist, expected_artist):
         return False
     # A credit variant needs an exact album name, allowing Apple's single suffix.
@@ -2693,6 +2708,16 @@ def _mb_release_group_apple_ids(
     return ids
 
 
+def _itunes_album_ref(item, collection_id, artwork, artist, title):
+    year = str(item.get("releaseDate") or "")[:4]
+    count = str(item.get("trackCount") or "")
+    return Ref("itunes", collection_id, itunes_artwork_url(artwork, 3000), itunes_album={
+        "id": collection_id, "title": title, "artist": artist,
+        "year": year if len(year) == 4 and year.isdecimal() else "",
+        "tracks": count if count.isdecimal() else "",
+    })
+
+
 def _itunes_refs_from_ids(
     http: Http,
     rel: Release,
@@ -2734,13 +2759,7 @@ def _itunes_refs_from_ids(
             if not itunes_album_match(artist, title, rel.artist_credit, rel.release_group_title or rel.title):
                 continue
 
-            refs.append(
-                Ref(
-                    "itunes",
-                    collection_id,
-                    itunes_artwork_url(artwork, 3000),
-                )
-            )
+            refs.append(_itunes_album_ref(item, collection_id, artwork, artist, title))
             break
 
     return refs
@@ -2751,7 +2770,7 @@ def discover_itunes(
     config_file: Path,
     cfg: dict[str, Any],
     rel: Release,
-    *, allow_siblings: bool = True, searched_title: str = "",
+    *, allow_siblings: bool = True, searched_title: str = "", market: str = "US",
 ) -> list[Ref]:
     # First use any Apple relationship already attached to the exact MB release.
     exact_ids: list[str] = []
@@ -2783,9 +2802,10 @@ def discover_itunes(
         ]
 
         for search in searches:
+            _check_request_cancelled()
             params = {
                 **search,
-                "country": "US",
+                "country": market,
                 "media": "music",
                 "entity": "album",
                 "limit": 50,
@@ -2814,7 +2834,7 @@ def discover_itunes(
                     continue
 
                 seen.add(iid)
-                refs.append(Ref("itunes", iid, itunes_artwork_url(art, 3000)))
+                refs.append(_itunes_album_ref(item, iid, art, result_artist, result_title))
 
             if refs:
                 return refs
@@ -4124,7 +4144,8 @@ def download_candidates(
             return None, f"{exc} ({ref.url})"
         finally:
             if preview is not None:
-                preview.finish(provider_label(ref.source), candidate.path if candidate else None)
+                preview.finish(provider_label(ref.source), candidate.path if candidate else None,
+                               candidate=candidate)
 
     downloaded: dict[tuple[str, str], tuple[Candidate | None, str | None]] = {}
     started_all = time.perf_counter()
@@ -5470,24 +5491,26 @@ def aisplined_settings(cfg: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+ENHANCEMENT_OUTPUT_FIELDS = (
+    ("upscale_picture_percent", -20, 20, 2),
+    ("upscale_sharpen_percent", 0, 20, 4),
+    ("upscale_softness_percent", 0, 20, 0),
+    ("upscale_contrast_percent", -20, 20, 10),
+    ("upscale_exposure_percent", -20, 20, -5),
+    ("upscale_brightness_percent", -20, 20, -1),
+    ("upscale_gamma_percent", -20, 20, -6),
+    ("upscale_color_temperature", -100, 100, 0),
+    ("upscale_hue_degrees", -180, 180, 0),
+    ("upscale_darkness_percent", 0, 100, 0),
+    ("upscale_tint_percent", -100, 100, 0),
+)
+
+
 def enhancement_output_values(output: dict[str, Any]) -> tuple[list[int], str]:
     """Read the Config v5 slider values in shared preset order."""
-    ranges = (
-        ("upscale_picture_percent", -20, 20, 2),
-        ("upscale_sharpen_percent", 0, 20, 4),
-        ("upscale_softness_percent", 0, 20, 0),
-        ("upscale_contrast_percent", -20, 20, 10),
-        ("upscale_exposure_percent", -20, 20, -5),
-        ("upscale_brightness_percent", -20, 20, -1),
-        ("upscale_gamma_percent", -20, 20, -6),
-        ("upscale_color_temperature", -100, 100, 0),
-        ("upscale_hue_degrees", -180, 180, 0),
-        ("upscale_darkness_percent", 0, 100, 0),
-        ("upscale_tint_percent", -100, 100, 0),
-    )
     values = [
         _bounded_int(output.get(name, default), minimum, maximum, f"[output].{name}")
-        for name, minimum, maximum, default in ranges
+        for name, minimum, maximum, default in ENHANCEMENT_OUTPUT_FIELDS
     ]
     tint_color = str(output.get("upscale_tint_color", "#FFB36B")).strip()
     if not re.fullmatch(r"#[0-9A-Fa-f]{6}", tint_color):

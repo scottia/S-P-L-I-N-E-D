@@ -2655,8 +2655,10 @@ class Services:
     def preview(self, payload, *, publish=True, retained_webp: Path | None = None):
         source = self.catalog.image_source(str(payload.get("image", "")))
         kind = str(payload.get("kind", "cover"))
-        output = self.runtime.cfg.get("output", {})
-        ranges = self.runtime.cfg.get("range", {})
+        # A picker click can publish a new settings snapshot during a render.
+        cfg = self.runtime.cfg
+        output = cfg.get("output", {})
+        ranges = cfg.get("range", {})
         upscale_requested = bool(payload.get("upscale"))
         artist_art = kind in {"artist", "banner"}
         upscale_enabled = artist_art or bool(output.get("upscale_below_ideal", False))
@@ -2741,7 +2743,7 @@ class Services:
         use_defaults = apply_upscale and not any(
             fx.get("_profile") for fx in (adjustments, package_adjustments)
         )
-        presets = self.runtime.cfg.get("webgui_ui", {}).get("enhancement", {}).get("adjustment_presets", [])
+        presets = cfg.get("webgui_ui", {}).get("enhancement", {}).get("adjustment_presets", [])
         filters = next((item.get("filters") for item in presets if isinstance(item, dict) and item.get("active")), None)
         image = imaging.render(
             source,
@@ -2769,7 +2771,7 @@ class Services:
             if derive_still:
                 target = "jpeg"
             else:
-                configured = core.formats(self.runtime.cfg)
+                configured = core.formats(cfg)
                 target = source_format if source_format in configured else configured[0]
             with _temporary_workspace(self.runtime, "prepared-previews") as directory:
                 path = directory / (uuid4().hex + ".png")
@@ -2783,7 +2785,7 @@ class Services:
                     0,
                 )
                 body, info = core.prepare_final(
-                    candidate, self.runtime.cfg, target, allow_out_of_range=True
+                    candidate, cfg, target, allow_out_of_range=True
                 )
                 width, height = info["width"], info["height"]
                 upscaled = bool(info.get("upscaled"))
@@ -4061,7 +4063,8 @@ class Services:
                 edition = (self._recent_artwork.find(("edition", session, album_id, mbid))
                            if release_id and session else None)
                 if edition or not release_id or mbid == core.valid_mbid(row["musicbrainz_albumid"]):
-                    return self._album_failover(row, lookup, edition, assist=assist)
+                    result = self._album_failover(row, lookup, edition, assist=assist)
+                    return self._remember_itunes_editions(album_id, result)
             if (interactive_lookup is None or isinstance(exc, core.MusicBrainzRefreshUnavailable)
                     or (release_id and mbid != core.valid_mbid(row["musicbrainz_albumid"]))
                     or self.catalog.is_fallback_album(row)):
@@ -4076,7 +4079,62 @@ class Services:
             core.debug_log("album.search.indexed reason=musicbrainz-unavailable")
             core.emit_ui("activity", category="authority", state="done", source="musicbrainz",
                          message="Searching artwork sources with indexed album details")
-        return self._album_candidates(http, release, sources, retry_info=retry_info, assist=assist)
+        result = self._album_candidates(http, release, sources, retry_info=retry_info, assist=assist)
+        return self._remember_itunes_editions(album_id, result)
+
+    def _remember_itunes_editions(self, album_id, result):
+        editions = {c["itunes_album"]["id"]: c["itunes_album"] for c in result["candidates"]
+                    if c.get("itunes_album") and c.get("image")}
+        if editions:
+            known = frozenset((c["source"], c["image"]) for c in result["candidates"] if c.get("image"))
+            for key in editions:
+                self._recent_artwork.remember(("itunes", album_id, key), (editions, known))
+        return result
+
+    def search_itunes_nl(self, album_id, known_ids):
+        """Manual market expansion uses the library album, never client-supplied search text."""
+        row = self.album_row(album_id)
+        sources = core.resolve_sources(self.runtime.cfg, None, None, [])
+        if "itunes" not in sources or self.catalog.is_fallback_album(row):
+            raise ValueError("Enable iTunes for album artwork searches")
+        release = self._indexed_release(row)
+        if not release.artist_credit or not release.title:
+            raise ValueError("An album and artist are needed for iTunes")
+        http = core.Http()
+        refs = core.discover_itunes(http, self.runtime.config_file, self.runtime.cfg, release,
+                                    allow_siblings=False, market="NL")
+        refs = [ref for ref in refs if ref.id not in known_ids][:max(0, 50 - len(known_ids))]
+        for ref in refs:
+            ref.itunes_album["market"] = "NL"
+        result = self._album_candidates(http, release, ["itunes"], song_refs=refs)
+        return self._remember_itunes_editions(album_id, result)
+
+    def search_itunes_edition(self, album_id, collection_id):
+        """Find more artwork for a displayed edition without assigning it to the library album."""
+        row = self.album_row(album_id)
+        sources = core.resolve_sources(self.runtime.cfg, None, None, [])
+        cached = self._recent_artwork.find(("itunes", album_id, collection_id))
+        if not cached or "itunes" not in sources or self.catalog.is_fallback_album(row):
+            raise ValueError("Choose an iTunes edition from a fresh search for this album")
+        editions, known = cached
+        edition = editions[collection_id]
+        release = core.Release("", edition["title"], edition["artist"], None, None)
+        # Keep the selected iTunes picture. A title search may also turn up
+        # other editions, especially for a deluxe or anniversary release.
+        assist = self._album_assist(core.Http(), release, sources)
+        if assist:
+            requested, checked, refs, issues = assist
+            assist = (requested, checked, [ref for ref in refs if ref.source != "itunes"
+                                           or ref.id not in editions], issues)
+        result = self._failover_candidates(release, None, assist=assist,
+                                           only_sources=set(sources) - _SONG_ALBUM_ID_SOURCES)
+        # Duplicate pictures from the original review must not suppress fallback.
+        result["candidates"] = [c for c in result["candidates"] if c.get("itunes_album")
+                                or (c["source"], c["image"]) not in known]
+        requires_ids = _SONG_ALBUM_ID_SOURCES.intersection(sources)
+        if requires_ids and not result["candidates"]:
+            result = self._additional_album_sources(release, requires_ids, result, album_review=True)
+        return self._remember_itunes_editions(album_id, result)
 
     def _album_failover(self, row, lookup, edition=None, *, assist=None):
         return self._failover_candidates(edition or self._indexed_release(row), lookup, assist=assist)
@@ -4178,7 +4236,11 @@ class Services:
             result = dict(candidates=[], warnings=[], album=album["title"], artist=album["artist"])
             if not allow_mb or not requires_ids:
                 return result
-        with provider_requests.musicbrainz_lookup() as lookup:
+        return self._additional_album_sources(release, requires_ids, result)
+
+    def _additional_album_sources(self, release, requires_ids, result, *, album_review=False):
+        current = provider_requests.current_musicbrainz_lookup() if album_review else None
+        with provider_requests.musicbrainz_lookup(bool(current and current.retry)) as lookup:
             try:
                 rows = core.musicbrainz_search_releases(core.Http(), self.runtime.config_file,
                     self.runtime.cfg, release.artist_credit, release.title)
@@ -4189,13 +4251,15 @@ class Services:
                         release.release_group_id = core.valid_mbid(row["release_group_id"])
                         break
             except (core.SplinedError, requests.RequestException, ValueError):
-                core.debug_log("comp.song album metadata unavailable")
+                core.debug_log("album.edition metadata unavailable" if album_review else "comp.song album metadata unavailable")
             if release.mbid or release.release_group_id:
-                additional = self._failover_candidates(release, lookup, song_album=True, only_sources=requires_ids)
+                additional = self._failover_candidates(release, lookup, song_album=not album_review, only_sources=requires_ids)
                 result["candidates"].extend(additional["candidates"])
                 result["warnings"].extend(additional["warnings"])
             if lookup.failure:
                 result["warnings"].insert(0, lookup.failure)
+                if album_review:
+                    result["musicbrainz_retry"] = lookup.retry_info()
             return result
 
     def _album_candidates(self, http, release, sources, *, retry_info=None, mb_failover=False,
@@ -4269,11 +4333,16 @@ class Services:
                         "bytes": candidate.path.stat().st_size, "source": "MusicBrainz / Cover Art Archive",
                         "entity": key[0], "identity": key[1],
                     })
+                edition = candidate.ref.itunes_album if candidate.source == "itunes" and not labels else None
+                group = comp_songs.album_group({}, edition["title"], edition["artist"]) if edition else (
+                    comp_songs.album_group({}, release.title, release.artist_credit) if release and not labels else None)
                 candidates.append(
                     {
                         "name": candidate.path.name,
                         **({"provider": candidate.source} if mb_failover or labels else {}),
                         **(labels[candidate.ref.id] if labels else {}),
+                        **({"group": group} if group else {}),
+                        **({"itunes_album": {"market": "US", **edition}} if edition else {}),
                         "source": core.provider_label(candidate.source),
                         "kind": "cover",
                         "image": image,
@@ -4733,7 +4802,13 @@ class Services:
             track = core.read_track(path)
             with closing(self.catalog.connect()) as db:
                 matches = directory.song_matches(db, track, review=True) or []
-            if not core.compilation_manual_track_eligible(track)[0] or not any(map(matches_source, matches)):
+            eligible = core.compilation_manual_track_eligible(track)[0]
+            if not eligible or not any(map(matches_source, matches)):
+                reason = "album-id" if not eligible else "source-changed" if matches else "no-song-match"
+                core.debug_log(f"comp.local.rejected track={key!r} reason={reason} matches={len(matches)}")
+                if batch_scope is not None:
+                    # Keep this track pending. Every remaining selection gets its own fresh checks.
+                    continue
                 raise ValueError(f"Local song match changed for {path.name}. Review this track again")
             if adapter.cancelled():
                 raise core.InteractionCancelled()
@@ -4750,7 +4825,7 @@ class Services:
             elif len(results) == 1 or len(results) % 10 == 0 or len(results) == len(scope):
                 adapter.progress({"comp_album_matches": list(results), "completed": len(results),
                                   "total": len(scope), "message": f"Verified {len(results)} of {len(scope)} COMP tracks"})
-        if original:
+        if original and len(written) == len(keys):
             album_row, files = original
             adapter.progress({"message": f"Embedding {len(files)} confirmed original tracks · {source['album_name']}"})
             self._embed_album_files(album_row, files, body, side, None, adapter.cancelled)
@@ -5188,7 +5263,7 @@ class Services:
                     or self.catalog.is_fallback_album(row)
                     or artist and artist != row["artist_name"] or title and title != row["album_name"]):
                 raise
-            return self._album_failover(row, lookup, assist=assist)
+            return self._remember_itunes_editions(album_id, self._album_failover(row, lookup, assist=assist))
         if results and session and not self.catalog.is_fallback_album(row):
             for result in results:
                 release = core.valid_mbid(str(result.get("id", "")))
@@ -5202,7 +5277,7 @@ class Services:
         if assist and assist[2]:
             pictures = self._album_candidates(core.Http(), assist[0], assist[1], assist=assist)
             if pictures["candidates"]:
-                return dict(pictures, releases=results)
+                return self._remember_itunes_editions(album_id, dict(pictures, releases=results))
         return results
 
     def _musicbrainz_results(self, row, artist, title, advanced):

@@ -182,7 +182,7 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
     #taskEditor #taskCommit > button, #taskEditor #outputLine button, #taskEditor #packageOptions button,
     #taskReport #taskEditor #taskChoices #candidateActions button,
     #candidateArtDialog :is(footer button,#candidateArtCompare,.candidate-compare),
-    #taskChoices #candidateGrid .musicbrainz-existing-select,
+    #taskChoices #candidateGrid .musicbrainz-existing-select, #taskChoices #candidateGrid .song-search, #taskChoices #choicesTitle #searchButton,
     #taskChoices #candidateActions button, #taskChoices #compDecisionTools .musicbrainz-menu,
     #taskChoices #musicbrainzReview :is(.musicbrainz-review-heading :is(button,a), .musicbrainz-existing-select,
         .musicbrainz-review-actions :is(button,a), .musicbrainz-release-actions :is(button,a),
@@ -263,7 +263,7 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
 /* Bright classification swatches also label text on pale surfaces. Limit
    lightness locally, leaving dots, frame colors and provider badges intact. */
 :root:not([data-layout=desktop]) {
-  & .workspace :is(#artistList,#albumGrid,#taskReport #fallbackReport,#reportHeading) .classified-name {
+  & .workspace :is(#artistList,#albumReviewRows,#albumGrid,#taskReport #fallbackReport,#reportHeading) .classified-name {
     color:var(--label-color);
   }
   &[data-theme=light] {

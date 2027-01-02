@@ -152,6 +152,41 @@ class Installation(unittest.TestCase):
         fixture(self.music)
         self.store = setup(self.root/"v4_common", self.music, "Compilations", 64)
 
+    def test_artwork_preset_selection_persists_only_the_saved_slot_and_output(self):
+        import threading
+        import tomllib
+        from webgui.runtime import Runtime
+
+        runtime = Runtime.__new__(Runtime)
+        runtime.lock = threading.RLock()
+        runtime.config_file = self.root / "preset.toml"
+        default = dict(name="Default", saved=True, active=True, values=[0]*11, tint_color="#FFB36B")
+        custom = dict(name="Darkened Contrast", saved=True, active=False, filters={"Clarity":12},
+                      values=[5, 1, -2, 13, -4, -2, -6, 5, 0, 0, 0], tint_color="#ACCF00")
+        slots = [default, custom] + [dict(saved=False) for _ in range(3)]
+        runtime.cfg = {"webgui_ui":{"enhancement":{"adjustment_presets":slots}},
+                       "output":{"embedded_thumbnail_size":1200}, "mode":"read"}
+        runtime.select_artwork_preset(1, custom)
+        saved = tomllib.loads(runtime.config_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved, runtime.cfg)
+        self.assertEqual(saved["mode"], "read")
+        self.assertEqual(saved["webgui_ui"]["enhancement"]["adjustment_presets"][1], dict(custom, active=True))
+        self.assertEqual([s["active"] for s in saved["webgui_ui"]["enhancement"]["adjustment_presets"]],
+                         [False, True, False, False, False])
+        output = saved["output"]
+        self.assertEqual(output["embedded_thumbnail_size"], 1200)
+        self.assertEqual(output["upscale_tint_color"], "#ACCF00")
+        self.assertEqual((output["upscale_sharpen_percent"],output["upscale_softness_percent"]), (3,0))
+        for index, invalid in [(2, slots[2]), (-1, default), (True, custom), (1, dict(custom, values=[0]*11))]:
+            with self.assertRaises(ValueError):
+                runtime.select_artwork_preset(index, invalid)
+        with patch.object(runtime, "_write_config", side_effect=OSError("unavailable")), self.assertRaises(OSError):
+            runtime.select_artwork_preset(0, default)
+        self.assertEqual(runtime.cfg, saved)
+        runtime.select_artwork_preset(0, default)
+        self.assertEqual(runtime.cfg["output"]["upscale_contrast_percent"], 0)
+        self.assertTrue(runtime.cfg["webgui_ui"]["enhancement"]["adjustment_presets"][0]["active"])
+
     def test_same_root_uses_shared_art_and_private_workspaces(self):
         root = self.store.root
         windows = root / "_config/windows/workspace.toml"
@@ -498,7 +533,8 @@ class Postgres(unittest.TestCase):
             calls.append("itunes")
             started.set()
             resume.wait(10)
-            return [core.Ref("itunes", "123", "https://fixture.invalid/cover.jpg")]
+            return [core.Ref("itunes", "123", "https://fixture.invalid/cover.jpg",
+                             itunes_album=dict(id="123", title="Record (Deluxe)", artist="Artist"))]
 
         def unavailable(http, config, cfg, mbid):
             calls.append(mbid)
@@ -537,6 +573,22 @@ class Postgres(unittest.TestCase):
         self.assertIn("503", response.json()["musicbrainz_retry"]["message"])
         self.assertNotIn("scan_preview", client.get(progress + "one").json())
         self.assertFalse(any(job["kind"] == "scan" for job in client.get("/api/jobs").json()))
+        self.assertEqual(response.json()["candidates"][0]["itunes_album"]["id"], "123")
+        calls.clear()
+        edition = {"id": payload["id"], "itunes_album_id": "123", "title": "Ignored"}
+        more = client.post("/api/search/album", json=edition)
+        self.assertEqual(more.status_code, 200, more.text)
+        self.assertEqual(more.json()["album"], "Record (Deluxe)")
+        self.assertEqual(more.json()["candidates"], [])
+        self.assertEqual(calls, ["navidrome", "itunes", "lastfm"])
+        for invalid in (dict(edition, release_id=release), dict(edition, itunes_album_id="999"),
+                        dict(edition, itunes_market="NL"), dict(payload, itunes_market="other")):
+            self.assertEqual(client.post("/api/search/album", json=invalid).status_code, 400)
+        self.assertEqual(calls, ["navidrome", "itunes", "lastfm"])
+        nl = client.post("/api/search/album", json={"id": payload["id"], "itunes_market": "NL"})
+        self.assertEqual(nl.status_code, 200, nl.text)
+        self.assertEqual(nl.json()["candidates"][0]["itunes_album"]["market"], "NL")
+        self.assertEqual(calls, ["navidrome", "itunes", "lastfm", "itunes"])
 
     def test_stop_album_request_cancels_retries_providers_and_downloads(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -928,6 +980,12 @@ class Postgres(unittest.TestCase):
         check()
         first = client.get(catalog.image(source), params={"still": 1})
         self.assertEqual(first.headers["content-type"], "image/png")
+        for options, side in [({"tile": "card"}, 400), ({"tile": "small"}, 160), ({"comp_preview": "thumb"}, 160)]:
+            tile = client.get(catalog.image(source), params=options)
+            self.assertEqual(tile.headers["content-type"], "image/jpeg")
+            with Image.open(BytesIO(tile.content)) as scaled:
+                self.assertEqual(scaled.size, (side, side))
+        self.assertEqual(client.get(catalog.image(source)).content, original)
         self.assertFalse((folder / "cover.jpg").exists())
         still = folder / "cover.jpg"
         other = catalog.image(animation("green"))
@@ -2546,7 +2604,7 @@ class Postgres(unittest.TestCase):
                 self.assertIn("nd:house:1:Record", app.state.context.require().catalog.navidrome_directory.album_matches(
                     lambda s: s == "Guest"))
 
-    def preferred_album_library(self):
+    def preferred_album_library(self, *, third_match=False):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         music = root / "music"
         fixture(music)
@@ -2570,7 +2628,7 @@ class Postgres(unittest.TestCase):
         add(rows[0], "Second2", "Second", "Another", "Second record")
         duplicate = add(rows[1], "Copy", "Compilations/Other", "Song", "Other hits")
         another = add(rows[1], "Another", "Compilations/Other", "Another", "Other hits")
-        unrelated = add(rows[1], "Alternate", "Compilations/Other", "Song (Live)", "Other hits")
+        unrelated = add(rows[1], "Alternate", "Compilations/Other", "Song" if third_match else "Song (Live)", "Other hits")
         app = create_app(store, token=TOKEN, start_worker=False)
         client = self.enterContext(TestClient(app))
         enroll(client)
@@ -2655,6 +2713,11 @@ class Postgres(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text[:180])
         saved = client.get("/api/settings").json()["config"]["webgui_ui"]["enhancement"]
         self.assertEqual(saved["adjustment_presets"][1], preset)
+        for index in [0, 1]:
+            response = client.post("/api/settings/artwork-preset", json={"index":index, "preset":slots[index]})
+            self.assertEqual(response.json(), {"active":index})
+            current = client.get("/api/settings").json()["config"]["webgui_ui"]["enhancement"]
+            self.assertEqual([i for i, slot in enumerate(current["adjustment_presets"]) if slot["active"]], [index])
         preview = client.post("/api/settings/enhancement-preview", json=dict(output, filters=filters))
         self.assertEqual(preview.status_code, 200, preview.text[:160])
         self.assertTrue(preview.json()["image"].startswith("data:image/png;base64,"))
@@ -2868,6 +2931,59 @@ class Postgres(unittest.TestCase):
             self.assertEqual(ID3(copy).getall("APIC")[0].data, ID3(other).getall("APIC")[0].data)
             for path, data in untouched.items():
                 self.assertEqual(path.read_bytes(), data)
+
+    def test_local_match_rechecks_targets_and_continues_after_changed_recording(self):
+        from webgui.services import core
+        service, _, keys, _, copy, other, _, cover = self.preferred_album_library()
+        album = "nd:house:1:Compilations/Other"
+        targets = [dict(album_id=album, track_key=k) for k in keys[1:]]
+        source = next(item for item in service.comp_local_matches("", targets) if item["title"] == "Second record")
+        choice = dict(ref=source["ref"], track_keys=keys[1:], original_keys=["Second1"], confirm_originals=True)
+        job = dict(album_id=album, track_keys=keys[1:], local_matches=[choice])
+        # A file changes after the picker has been displayed. The live rows
+        # still match one another, but no longer describe this destination.
+        tags = ID3(copy)
+        tags.add(UFID(owner="http://musicbrainz.org", data=b"cccccccc-cccc-4ccc-accc-cccccccccccc"))
+        tags.save()
+        original = cover.parent / "Second1.mp3"
+        before = copy.read_bytes(), original.read_bytes()
+        adapter = Mock()
+        adapter.cancelled.return_value = False
+        with patch.object(core, "debug_log") as log:
+            self.assertEqual(service.comp_local_matches("", targets, count_only=True), dict(keys=["Another"]))
+            self.assertEqual([item["keys"] for item in service.comp_local_matches("A", targets)], [["Another"]])
+            self.assertEqual(service.run_comp(job, adapter),
+                             dict(installed=1, originals=0, verified=1, unresolved=1))
+            self.assertTrue(any("reason=recording" in str(call) for call in log.call_args_list))
+        self.assertEqual((copy.read_bytes(), original.read_bytes()), before)
+        self.assertTrue(ID3(other).getall("APIC"))
+        progress = adapter.progress.call_args.args[0]
+        self.assertEqual([item["track_key"] for item in progress["comp_album_matches"]], ["Another"])
+        self.assertEqual((progress["completed"], progress["total"]), (1, 2))
+
+    def test_local_match_flushes_partial_progress_before_failure(self):
+        service, _, keys, _, _, _, alternate, _ = self.preferred_album_library(third_match=True)
+        album = "nd:house:1:Compilations/Other"
+        selected = [*keys[1:], "Alternate"]
+        targets = [dict(album_id=album, track_key=k) for k in selected]
+        source = next(item for item in service.comp_local_matches("", targets) if item["title"] == "Second record")
+        choice = dict(ref=source["ref"], track_keys=selected)
+        job = dict(album_id=album, track_keys=selected, local_matches=[choice])
+        adapter = Mock()
+        adapter.cancelled.return_value = False
+        write = service._write_comp_track
+
+        def fail_last(payload, *args, **kwargs):
+            if payload["track_key"] == "Alternate":
+                raise OSError("write failed")
+            return write(payload, *args, **kwargs)
+
+        with patch.object(service, "_write_comp_track", side_effect=fail_last):
+            with self.assertRaisesRegex(OSError, "write failed"):
+                service.run_comp(job, adapter)
+        progress = adapter.progress.call_args.args[0]
+        self.assertEqual([item["track_key"] for item in progress["comp_album_matches"]], keys[1:])
+        self.assertFalse(ID3(alternate).getall("APIC"))
 
     def test_comp_matching_webp_stills_preserve_source(self):
         service, _, keys, _, copy, _, _, cover = self.preferred_album_library()

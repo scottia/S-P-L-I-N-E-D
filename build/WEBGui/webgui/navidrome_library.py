@@ -9,6 +9,7 @@ import os
 import logging
 import re
 import threading
+import time
 from typing import NamedTuple
 
 import splined as core
@@ -16,7 +17,7 @@ from PIL import Image, ImageChops, ImageOps
 
 from . import database, library
 from .comp_report_policy import artist_names_compatible
-from .navidrome_api import Navidrome, song_record
+from .navidrome_api import LiveSongError, Navidrome, song_record
 from .setup import settings
 
 
@@ -271,6 +272,9 @@ class Directory:
         return sorted(result, key=lambda row: (row["name"].casefold(), row["id"])), len(self.primary)
 
     def matches_import(self, track, row):
+        return not self._identity_mismatch(track, row)
+
+    def _identity_mismatch(self, track, row):
         from .backend.splined_compilation_authority_policy import _mbids
         data = json.loads(row["participants"])
         artists = _mbids(data.get("mbz_artist_id"))
@@ -279,11 +283,35 @@ class Directory:
         if not artists and getattr(track, "artist_mbid", ""):
             key = self._linked_artist_key(data, row["artist"])
             if key and _mbids(track.artist_mbid) != {self.identities[key]}:
-                return False
-        return (library.song_title(track.title or "") == library.song_title(row["title"])
-                and (not row["recording"] or row["recording"] == str(track.recording_mbid or "").lower())
-                and (artists == _mbids(getattr(track, "artist_mbid", "")) if artists else
-                     _credit_text(track.artist) == _credit_text(row["artist"])))
+                return "linked-artist"
+        if library.song_title(track.title or "") != library.song_title(row["title"]):
+            return "title"
+        if row["recording"] and row["recording"] != str(track.recording_mbid or "").lower():
+            return "recording"
+        if artists:
+            if artists != _mbids(getattr(track, "artist_mbid", "")):
+                return "artist-id"
+        elif _credit_text(track.artist) != _credit_text(row["artist"]):
+            return "artist-credit"
+        return ""
+
+    def _report_target_valid(self, row):
+        """Apply the destination checks before offering a local match, including counts."""
+        from .backend.splined_compilation_authority_policy import manual_track_eligible
+        try:
+            path = library.media({"music": self.music}, row["path"])
+            if not self.contains_track(row["album_key"], row["source_track"], str(path)):
+                reason = "location"
+            else:
+                track = core.read_track(path)
+                reason = self._identity_mismatch(track, row)
+                if not manual_track_eligible(track)[0]:
+                    reason = "album-id"
+        except (OSError, ValueError, core.SplinedError):
+            reason = "unreadable"
+        if reason:
+            core.debug_log(f"comp.local.excluded track={row['source_track']!r} reason={reason}")
+        return not reason
 
     @staticmethod
     def _song_sources(connection, keys, exclude_album=""):
@@ -399,24 +427,42 @@ class Directory:
                     continue
         return result
 
-    def report_sources(self, connection, targets):
-        """One indexed read. Only check pending files with an independent local reference."""
-        wanted = {song.identity: song.review_title for k in targets if (song := self.comp_song.get(k))}
-        keys = {key for title in wanted.values() for key in self.song_keys[title]}
+    def report_song_keys(self, targets):
+        keys = {key for k in targets if (song := self.comp_song.get(k))
+                for key in self.song_keys[song.review_title]}
+        for target in targets:
+            keys.update(self.title_reviews.get(target, {}).values())
+        return keys
+
+    def report_sources(self, connection, targets, *, check_targets=False):
+        """One indexed read. Check each matching destination at most once per scan."""
+        wanted = {song.identity for k in targets if (song := self.comp_song.get(k))}
+        keys = self.report_song_keys(targets)
         reviews = defaultdict(set)
         for target in targets:
-            for source, key in self.title_reviews.get(target, {}).items():
-                keys.add(key)
+            for source in self.title_reviews.get(target, {}):
                 reviews[source].add(target)
         if not keys:
             return
         rows = self._song_sources(connection, keys)
         additional = self._local_front_matches(rows, targets)
+        destinations = {r["source_track"]: r for r in rows if r["source_track"] in targets}
+        checked = {}
+
+        def confirmed(matches):
+            if not check_targets:
+                return matches
+            for key in matches:
+                if key not in checked:
+                    core._check_request_cancelled()
+                    checked[key] = key in destinations and self._report_target_valid(destinations[key])
+            return {key for key in matches if checked[key]}
+
         missing = verified = 0
         for source in rows:
             source = additional.get(source["source_track"], source)
-            if source["source_track"] in reviews:
-                yield dict(source, related="title variant"), reviews[source["source_track"]]
+            if related := confirmed(reviews.get(source["source_track"], set())):
+                yield dict(source, related="title variant"), related
             data = json.loads(source["participants"])
             credits = frozenset(self.identities[c["id"]] for c in data["roles"]["artist"])
             song = (library.song_title(source["title"]), credits)
@@ -436,7 +482,8 @@ class Directory:
                     continue
                 else:
                     verified += 1
-            yield source, matched
+            if confirmed_keys := confirmed(matched):
+                yield source, confirmed_keys
         if missing or verified:
             core.debug_log(f"comp.local.sources indexed_comp={verified + missing} "
                            f"eligible_evidence={verified} no_eligible_evidence={missing} "
@@ -459,7 +506,8 @@ class Directory:
             return None
         # Check the target against its own import. A different source recording
         # is fine, but never use another file's identity to bless a retagged one.
-        if not self.matches_import(track, dest):
+        if reason := self._identity_mismatch(track, dest):
+            core.debug_log(f"comp.local.excluded track={dest['source_track']!r} reason={reason}")
             return []
         title = library.song_title(dest["title"])
         credits = {self.identities[c["id"]] for c in meta["roles"]["artist"]}
@@ -761,15 +809,66 @@ class _LiveSongs(Directory):
         return results
 
 
-def comp_directory(catalog, keys):
+def _target_credits(live, keys):
+    return {artist for key in keys for artist in live.rows[live.track_locations[key][1]]["credits"]}
+
+
+def _batch_directory(client, cfg, index, keys, batch):
+    """Reuse the live credit index, never an approval, file check or saved front."""
+    now = time.monotonic()
+    connection = sha256(json.dumps(client.credential, sort_keys=True).encode()).digest()
+    if (batch.get("index") is not index or now >= batch.get("expires", 0)
+            or batch.get("connection") != connection):
+        batch.clear()
+        batch.update(index=index, connection=connection, expires=now + 120)
+
+    # A scan can introduce credit conflicts even on unrelated songs. If a
+    # generation cannot be identified, keep doing a full live lookup.
+    try:
+        status = client.status()
+        stamp = (status["lastScan"], status["count"]) if not status["scanning"] and status.get("lastScan") else None
+    except (AttributeError, KeyError, TypeError, ValueError):
+        stamp = None
+    live = batch.pop("directory", None)
+    previous = batch.get("stamp")
+    batch["stamp"] = stamp
+    if (not live or not stamp or stamp != previous or not keys.issubset(live.comp_song)
+            or any(live.track_locations[k] != index.track_locations.get(k) for k in keys)
+            or batch.get("credits") != _target_credits(live, keys)):
+        return None
+    # Recheck every destination and every possible source of evidence, even
+    # when the offer was corroborated by a third track or is a title variant.
+    possible = live.report_song_keys(keys)
+    ids = keys | {r["source_track"] for r in live.rows.values() if r["song_key"] in possible}
+    if len(ids) > 50:
+        return None
+    for row in client.comp_songs(ids, index.identities, core._check_request_cancelled,
+                                 batch=batch, targets_only=True):
+        track = library.track_record(cfg, row["path"], song_record(row))
+        if live.rows.get(track.path) != vars(track):
+            return None
+    return live
+
+
+def comp_directory(catalog, keys, *, batch=None):
     index = catalog.navidrome_directory
     if not index or not catalog.navidrome_connected:
         return index
     keys = set(keys)
     cfg = {"music": index.music, "comp_folder": index.comp_folder, "navidrome": index.scope}
     artists, tracks, paths = {}, {}, set()
+    started = time.monotonic()
     try:
-        for row in Navidrome(catalog, cfg).comp_songs(keys, index.identities, core._check_request_cancelled):
+        client = Navidrome(catalog, cfg)
+        if batch is not None:
+            live = _batch_directory(client, cfg, index, keys, batch)
+            if live:
+                batch["directory"] = live
+                core.debug_log(f"comp.local.navidrome revalidated targets={len(keys)} "
+                               f"elapsed_ms={round((time.monotonic() - started) * 1000)}")
+                return live
+        for row in client.comp_songs(keys, index.identities, core._check_request_cancelled,
+                                     **({"batch": batch} if batch is not None else {})):
             key = row["id"]
             if key in tracks:
                 continue
@@ -796,10 +895,19 @@ def comp_directory(catalog, keys):
         if not keys.issubset(tracks):
             raise ValueError("Navidrome track unavailable")
         live = _LiveSongs(cfg, artists, list(tracks.values()), index.conflicting_credits)
-        core.debug_log(f"comp.local.navidrome live targets={len(keys)} relevant_songs={len(tracks)}")
+        if batch is not None and batch.get("stamp") and len(tracks) <= 5000:
+            batch["directory"] = live
+            batch["credits"] = _target_credits(live, keys)
+        core.debug_log(f"comp.local.navidrome live targets={len(keys)} relevant_songs={len(tracks)} "
+                       f"elapsed_ms={round((time.monotonic() - started) * 1000)}")
         return live
     except (AttributeError, KeyError, TypeError, OSError, ValueError) as error:
-        core.debug_log(f"comp.local.navidrome unavailable targets={len(keys)} error={type(error).__name__}")
+        if batch is not None:
+            batch.clear()
+        detail = (f"stage={error.stage} http={error.status} reason={error.reason}"
+                  if isinstance(error, LiveSongError) else "stage=directory")
+        core.debug_log(f"comp.local.navidrome unavailable targets={len(keys)} error={type(error).__name__} "
+                       f"{detail} elapsed_ms={round((time.monotonic() - started) * 1000)}")
         raise ValueError("Live Navidrome song search unavailable. Check the connection and refresh the library.") from None
 
 

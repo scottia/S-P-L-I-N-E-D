@@ -87,7 +87,7 @@ def _matches(track, artist, song, credits=()):
     return title == norm(base) and _complete_credit(credits, artist)
 
 
-def _group(row, album, owner, song):
+def album_group(row, album, owner, song=""):
     # Presentation only. A provider may omit type, genre or album artist.
     tags = " ".join([album, _name(row.get("primaryGenreName")), _name(row.get("collectionType"))])
     if re.search(r"\b(soundtrack|ost|motion picture score)\b", tags, re.I):
@@ -155,7 +155,7 @@ def collections(rows, track, duration, market, *, credits=()):
         rank = 1 if delta is None else 2 if different else 0
         single = library.song_title(album) == library.song_title(track.title + " - Single")
         label = dict(title=album, artist=owner, edition=" · ".join(labels), album_key="itunes:" + key,
-                     group=_group(row, album, owner, song), rank=(rank, alternate, not url, not exact_credit, not single))
+                     group=album_group(row, album, owner, song), rank=(rank, alternate, not url, not exact_credit, not single))
         ranked.append(dict(label, ref=core.Ref("itunes", key, core.itunes_artwork_url(url))))
     return [(choice.pop("ref"), choice) for choice in album_choices(ranked)]
 
@@ -223,7 +223,7 @@ def find(runtime, http, track, duration, sources, market, *, retry=False, credit
                         variant = credits and not _matches(track, _name(item.get("artist")), _name(item.get("name")))
                         edition = "Last.fm · Credit variant · review" if variant else "Last.fm"
                         return [], dict(title=title, artist=owner, edition=edition, album_key="lastfm",
-                                        group=_group({}, title, owner, track.title), rank=(1, False, True))
+                                        group=album_group({}, title, owner, track.title), rank=(1, False, True))
         except (OSError, ValueError, requests.RequestException, core.SplinedError):
             core.debug_log("comp.song lastfm unavailable")
     return [], None

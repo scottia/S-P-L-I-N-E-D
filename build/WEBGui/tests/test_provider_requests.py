@@ -24,6 +24,79 @@ def reply(status, data=None, **headers):
     return result
 
 
+class LiveBatchEvidence(TestCase):
+    def test_live_reuse_rechecks_each_related_song_and_discards_changed_scope(self):
+        from webgui import navidrome_api, navidrome_library as nd
+
+        rows = [
+            dict(id=key, libraryId=1, albumId=key, path=key + "/track.mp3", album=key, title=title,
+                 artistId="a", artist="Singer", albumArtistId="a", albumArtist="Singer",
+                 participants={"artist": [{"id": "a", "name": "Singer"}]}, compilation=key != "source")
+            for key, title in [("first", "Song"), ("other", "Song"), ("source", "Song"), ("third", "Unrelated")]
+        ]
+        catalog = Mock(navidrome_connected=True)
+        catalog.navidrome_directory = Mock(
+            music=Path("music"), scope="house:1", comp_folder="Comp", identities={"a": "a"},
+            artists={"a": {"name": "Singer"}}, conflicting_credits=set(),
+            track_locations={r["id"]: ("nd:house:1:" + r["id"], r["path"]) for r in rows})
+        catalog._read_thumbnail_credential.return_value = dict(server_url="https://fixture.invalid",
+                                                           username="test", password="private")
+        scan = {"scanning": False, "lastScan": 10, "count": 4}
+        catalog._navidrome_call.return_value = {"scanStatus": scan}
+        session = self.enterContext(patch.object(navidrome_api, "Session")).return_value.__enter__.return_value
+        session.headers = {}
+        session.post.return_value = reply(200, {"token": "temporary"})
+        requests_made = []
+
+        def songs(url, params, **kwargs):
+            ids = params.get("id")
+            requests_made.append(ids)
+            result = [r for r in rows if not ids or r["id"] in ids]
+            return reply(200, result, **{"X-Total-Count": str(len(result))})
+
+        session.get.side_effect = songs
+        batch = {}
+        initial = nd.comp_directory(catalog, ["first"], batch=batch)
+        self.assertIs(nd.comp_directory(catalog, ["other"], batch=batch), initial)
+        self.assertEqual(requests_made, [["first"], None, ["first", "other", "source"]])
+        self.assertEqual(session.post.call_count, 1)
+        rows[2]["title"] = "Different song"
+        refreshed = nd.comp_directory(catalog, ["other"], batch=batch)
+        self.assertIsNot(refreshed, initial)
+        self.assertEqual(refreshed.rows["source/track.mp3"]["title"], "Different song")
+        scan["lastScan"] += 1
+        self.assertIsNot(nd.comp_directory(catalog, ["first"], batch=batch), refreshed)
+        nd.comp_directory(catalog, ["other"], batch={})
+        self.assertEqual(session.post.call_count, 2)
+        session.get.side_effect = None
+        session.get.return_value = reply(503, {"error": "private"})
+        with patch.object(nd.core, "debug_log") as debug, self.assertRaises(ValueError):
+            nd.comp_directory(catalog, ["other"], batch=batch)
+        self.assertFalse(batch)
+        message = debug.call_args.args[0]
+        self.assertIn("stage=id http=503", message)
+        self.assertNotIn("private", message)
+        self.assertNotIn("temporary", message)
+
+    def test_incoming_download_metadata_is_bounded_to_its_album(self):
+        from webgui.jobs import ScanPreview
+
+        services = Mock()
+        services.catalog.image.side_effect = lambda path: "/api/image/" + path
+        preview = ScanPreview("scan", services)
+        preview.begin("album", 0)
+        candidate = Mock(width=1500, height=1200, format="jpg")
+        for i in range(60):
+            preview.finish("iTunes", str(i), candidate=candidate)
+        result = preview.snapshot(0)
+        self.assertEqual(len(result["images"]), 8)
+        self.assertEqual(len(result["available"]), 50)
+        self.assertEqual(set(result["available"][0]), {"image", "width", "height", "kind", "format", "source"})
+        preview.begin("next", 1)
+        self.assertIsNone(preview.snapshot(0))
+        self.assertEqual(preview.snapshot(1)["available"], [])
+
+
 class ProviderRequests(TestCase):
     def setUp(self):
         self.clock = self.enterContext(patch.object(providers, "time"))
@@ -426,6 +499,94 @@ class ProviderRequests(TestCase):
                     self.assertIs(ref, originals[ref.source])
                 self.assertIn("503", result["musicbrainz_retry"]["message"])
 
+    def test_apple_artist_prefix_and_numbered_volume_are_cover_suggestions_only(self):
+        artist, title = "Reba McEntire", "Greatest Hits, Volume 2"
+        edition = dict(artistName=artist, collectionName="Reba McEntire: Greatest Hits, Vol. 2",
+                       collectionId=1440760875, releaseDate="1993-01-01T00:00:00Z", trackCount=10,
+                       artworkUrl100="https://is1.mzstatic.com/100x100bb.jpg")
+        other = [dict(edition, collectionId=n, collectionName=name) for n, name in enumerate([
+            "Other Artist: Greatest Hits, Vol. 2", "Reba McEntire: Greatest Hits, Vol. 20",
+            "Reba McEntire: Greatest Hits, Vol. 1", "Reba McEntire: Greatest Hits, Vol. 2 Live"])]
+        self.http.get.return_value = reply(200, {"results": [*other, edition]})
+        album = core.Release("library", title, artist, None, None)
+        refs = core.discover_itunes(self.http, None, {}, album, allow_siblings=False)
+        self.assertEqual([r.id for r in refs], ["1440760875"])
+        self.assertEqual(self.http.get.call_count, 1)
+        self.assertEqual(refs[0].itunes_album, dict(id="1440760875", title=edition["collectionName"],
+                                                  artist=artist, year="1993", tracks="10"))
+        self.assertEqual((album.title, album.artist_credit, album.mbid), (title, artist, "library"))
+        self.assertFalse(core.itunes_album_match("Other", edition["collectionName"], artist, title))
+
+    def test_edition_search_reuses_previews_and_only_falls_back_on_no_new_covers(self):
+        service = object.__new__(Services)
+        service._recent_artwork = _RecentArtwork()
+        service.runtime = Mock()
+        service.runtime.temporary_files.workspace.side_effect = lambda _: TemporaryDirectory()
+        service.catalog = Mock()
+        service.catalog.is_fallback_album.return_value = False
+        service.album_row = Mock(return_value={})
+        sources = ["lastfm", "itunes", "navidrome", "musicbrainz"]
+        service.runtime.cfg = {"sources": {"cover_sources": sources}, "output": {"file_formats": ["jpeg"]}}
+        original = [dict(source="iTunes", image="picture-" + key,
+                         itunes_album=dict(id=key, artist="Dido", title="Still on My Mind (Deluxe)"))
+                    for key in ("42", "43")]
+        original.append(dict(source="Navidrome", image="local"))
+        service._remember_itunes_editions("a", {"candidates": original})
+        events = []
+
+        def discover(http, config, cfg, release, enabled, **kw):
+            self.assertEqual((release.artist_credit, release.title, release.mbid),
+                             ("Dido", "Still on My Mind (Deluxe)", ""))
+            events.append(enabled)
+            return [core.Ref("itunes", key, "fixture") for key in ("42", "43")], []
+
+        def unavailable(*args):
+            events.append("mb")
+            lookup = providers.current_musicbrainz_lookup()
+            lookup.failure = "MusicBrainz returned HTTP 503"
+            raise core.MusicBrainzUnavailable(lookup.failure)
+
+        with patch.object(core, "musicbrainz_search_releases", side_effect=unavailable), \
+                patch.object(core, "discover_all", side_effect=discover), \
+                patch.object(core, "download_candidates", return_value=([], [])) as download, \
+                patch.object(core, "select_best", return_value=None):
+            with self.assertRaises(ValueError):
+                service.search_itunes_edition("b", "42")
+            result = service.search_itunes_edition("a", "42")
+            self.assertEqual(events, [["navidrome", "itunes", "lastfm"], "mb"])
+            self.assertEqual(download.call_args.args[1], [])
+            self.assertEqual(result["candidates"], [])
+            self.assertIn("503", result["musicbrainz_retry"]["message"])
+            with patch.object(service, "_album_candidates", return_value=dict(
+                    candidates=[original[-1], dict(source="Last.fm", image="new")], warnings=[])):
+                result = service.search_itunes_edition("a", "43")
+            self.assertEqual(events[-1], ["navidrome", "itunes", "lastfm"])
+            self.assertEqual(result["candidates"], [dict(source="Last.fm", image="new")])
+            self.assertNotIn("release_mbid", result)
+            service.runtime.cfg["sources"]["exclude_cover_sources"] = ["itunes"]
+            with self.assertRaises(ValueError):
+                service.search_itunes_edition("a", "42")
+
+    def test_manual_nl_album_expansion_skips_existing_us_editions_and_never_calls_mb(self):
+        service = object.__new__(Services)
+        service.runtime = Mock()
+        service.runtime.cfg = {"sources": {"cover_sources": ["itunes", "musicbrainz"]}}
+        service.catalog = Mock()
+        service.catalog.is_fallback_album.return_value = False
+        service.album_row = Mock(return_value=dict(musicbrainz_albumid="", musicbrainz_releasegroupid="",
+                                                  album_name="Record", artist_name="Artist", track_count=7))
+        self.http.get.return_value = reply(200, {"results": [
+            dict(collectionId=n, artistName="Artist", collectionName="Record",
+                 artworkUrl100="https://is1.mzstatic.com/100x100bb.jpg") for n in range(1, 5)]})
+        with patch.object(core, "Http", return_value=self.http), \
+                patch.object(service, "_album_candidates", return_value=dict(candidates=[])) as download:
+            service.search_itunes_nl("album", {"1", "3"})
+        self.http.get.assert_called_once()
+        self.assertEqual(self.http.get.call_args.kwargs["params"]["country"], "NL")
+        self.assertEqual(download.call_args.args[2], ["itunes"])
+        refs = download.call_args.kwargs["song_refs"]
+        self.assertEqual([(r.id, r.itunes_album["market"]) for r in refs], [("2", "NL"), ("4", "NL")])
+
     def test_new_apple_relationship_is_checked_without_repeating_title_search(self):
         service = object.__new__(Services)
         service.runtime = Mock()
@@ -444,6 +605,7 @@ class ProviderRequests(TestCase):
         self.assertEqual([c.args[0].split("/")[-1] for c in self.http.get.call_args_list],
                          ["search", "search", "search", "lookup"])
         self.assertEqual([ref.id for ref in download.call_args.args[1]], ["123456789"])
+        self.assertEqual(download.call_args.args[1][0].itunes_album["title"], "Title")
 
     def test_album_button_keeps_edition_choices_alongside_live_candidates(self):
         service = object.__new__(Services)

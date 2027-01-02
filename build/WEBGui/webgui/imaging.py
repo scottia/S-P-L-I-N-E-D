@@ -34,13 +34,18 @@ def apply_enhancement_defaults(image, output, filters=None):
     return apply_profile(image, values, tint, filters)
 
 
-def editor_profile(image, values):
-    details = [int(values.get(key, 0)) for key in DETAIL_FIELDS]
+def effective_details(values):
+    details = [int(value) for value in values]
     bounds = [(-20, 20)] * 7 + [(-100, 100), (-180, 180), (0, 100), (-100, 100)]
-    if any(not low <= x <= high for x, (low, high) in zip(details, bounds)):
+    if len(details) != len(bounds) or any(not low <= x <= high for x, (low, high) in zip(details, bounds)):
         raise ValueError("Detailed adjustment is outside its allowed range")
     sharpen, softness = details[1:3]
     details[1:3] = min(20, max(0, sharpen) + max(0, -softness)), min(20, max(0, softness) + max(0, -sharpen))
+    return details
+
+
+def editor_profile(image, values):
+    details = effective_details(values.get(key, 0) for key in DETAIL_FIELDS)
     return apply_profile(image, details, values.get("_tint", "#FFB36B"), values)
 
 
