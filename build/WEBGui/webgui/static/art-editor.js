@@ -556,6 +556,60 @@ const artEditor = (() => {
         : node("p", "", "No saved " + names[kind] + "."));
     }
   }
+  function originalView() {
+    // Follow the edits applied to this source. A saved preset can be active
+    // while viewing a file that has already been processed.
+    const art = active(), kind = activeFxTarget();
+    const parts = art ? selectedArtistPreviewComponents(artistPreviewSnapshot())
+      : [{kind, source: editableArtworkSource(), adjustments: artworkAdjustments(kind, !!state.upscalePreview)}];
+    const filtered = fx => fx && ART_SLIDERS.some(([name]) => Number(fx[name]));
+    const upscaled = art ? parts.some(p => state.artistUpscaleSources[p.kind] === p.source)
+      : !!state.upscalePreview;
+    return {parts, upscaled, adjusted: parts.some(p => p.source &&
+      (filtered(p.adjustments) || filtered(p.package_adjustments)))};
+  }
+  function undoUpscale() {
+    if (active()) for (const k of targets()) {
+      delete state.artistUpscaleSources[k]; delete state.renderedPreview[k];
+    }
+    else if (compContextActive()) clearCompDerivedPreview();
+    else { state.upscalePreview = null; state.renderedPreview.album = null; }
+    artistPreviewSignature = "";
+    renderPanes(); renderReview();
+  }
+  function showOriginal() {
+    const {parts, adjusted, upscaled} = originalView();
+    if (!adjusted) {
+      if (upscaled) undoUpscale();
+      return;
+    }
+    // Keep the editor, its pending renders and any prepared COMP thumbnail
+    // intact. The comparison has no write action or workspace job of its own.
+    const dialog = node("dialog", "workspace-dialog");
+    dialog.id = "originalArtwork";
+    dialog.setAttribute("aria-label", "Original artwork");
+    const heading = node("div", "dialog-heading");
+    heading.append(node("h2", "", "Original artwork"), toolButton("Close", () => dialog.close(), "operation-button"));
+    dialog.append(heading);
+    for (const {kind, source} of parts) {
+      if (parts.length > 1) dialog.append(node("h3", "", names[kind]));
+      dialog.append(criticalImage(imageSource(source, true), "file-preview", names[kind] || "Original artwork"));
+    }
+    if (upscaled) {
+      const key = currentKey;
+      dialog.append(toolButton("Undo Upscale", () => {
+        dialog.close();
+        if (key !== currentKey || $("liveArtwork").inert) return;
+        const latest = originalView();
+        if (latest.upscaled && parts.length === latest.parts.length &&
+            parts.every((p, i) => p.kind === latest.parts[i].kind && p.source === latest.parts[i].source))
+          undoUpscale();
+      }, "operation-button"));
+    }
+    dialog.addEventListener("close", () => dialog.remove(), {once:true});
+    document.body.append(dialog);
+    dialog.showModal();
+  }
   async function previewFiles() {
     const art = active(), request = state.selectionRequest;
     const snapshot = art ? selectedArtistPreviewComponents(artistPreviewSnapshot()) : [];
@@ -609,6 +663,11 @@ const artEditor = (() => {
     }
     const art = active(), kind = activeFxTarget();
     if (!art && !["album", "comp"].includes(kind)) return;
+    const {adjusted, upscaled} = originalView();
+    const original = $("undoUpscale");
+    original.hidden = !adjusted && !upscaled;
+    original.title = adjusted ? "View original without filters or adjustments" : "Undo upscale";
+    original.setAttribute("aria-haspopup", adjusted ? "dialog" : "false");
     const decision = activeArtworkDecision();
     const changed = art ? dirty() : squareEdited(kind) || !!(decision?.selected ||
       Number.isInteger(decision?.selectedResult) || Number.isInteger(decision?.selectedExisting) ||
@@ -664,7 +723,6 @@ const artEditor = (() => {
     $("toggleFit").disabled = busy || !available;
     $("fitControls").inert = busy;
     $("fitControls").hidden = !canFit || !available || $("toggleFit").getAttribute("aria-expanded") !== "true";
-    $("undoUpscale").hidden = art ? !targets().some(k => state.artistUpscaleSources[k]) : !state.upscalePreview;
     const fitSignature = JSON.stringify([key, part, component, canFit, available]);
     if (fitKey !== fitSignature) {
       fitKey = fitSignature;
@@ -763,17 +821,7 @@ const artEditor = (() => {
           activeArtworkDecision()?.kind !== "musicbrainz-results") showCandidateComparison();
       else runAction(previewFiles);
     };
-    $("undoUpscale").onclick = () => {
-      if (active()) for (const k of targets()) {
-        delete state.artistUpscaleSources[k]; delete state.renderedPreview[k];
-      }
-      else {
-        if (compContextActive()) clearCompDerivedPreview();
-        else { state.upscalePreview = null; state.renderedPreview.album = null; }
-      }
-      artistPreviewSignature = "";
-      renderPanes(); renderReview();
-    };
+    $("undoUpscale").onclick = showOriginal;
     $("toggleFit").onclick = () => {
       const opening = $("fitControls").hidden;
       $("toggleFit").setAttribute("aria-expanded", String(opening));

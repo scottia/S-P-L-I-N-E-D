@@ -255,6 +255,7 @@ def check_artwork_presets(browser):
         preset.click();
         const fx=state.fx[kind];
         if(fx.Clarity!==37 || fx.Exposure!==-16 || fx.Hue!==151) throw Error("values "+kind);
+        if($("undoUpscale").hidden) throw Error("missing Original after preset click in "+kind);
         if($("effectPanel").querySelectorAll("[data-effect]").length!==19) throw Error("slider count");
         for(const [name,,,min,max] of ART_SLIDERS) {
           const tile=$("effectPanel").querySelector('[data-effect="'+name+'"]');
@@ -302,6 +303,16 @@ def check_artwork_presets(browser):
       state.selectedPortrait={image};
       renderReview();displayProfiles.sync();
       checkEditor("artist");
+      state.radioBanner=true;
+      state.selectedBanner={image:"/fresh?banner"};
+      renderReview();displayProfiles.sync();
+      $("undoUpscale").click();
+      const originals=$("originalArtwork").querySelectorAll("img");
+      if(originals.length!==2 || originals[0].src!==image || originals[1].getAttribute("src")!=="/fresh?banner")
+        throw Error("wrong package sources");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      if($("originalArtwork")?.open || !artistArtworkActive() || state.fx.artist.Clarity!==37)
+        throw Error("Back left the filtered editor");
       cancelArtworkPreviewRender();
     }""")
     assert not errors, errors
@@ -445,6 +456,25 @@ def check_persistent_artwork_preset(browser):
         }""", choices[-1] if choices else 0)
 
     load_editor()
+    original = page.locator("#outputLine #undoUpscale")
+    assert original.is_hidden()
+    assert page.locator("#outputLine #undoUpscale + #upscaleButton").count() == 1
+    page.evaluate("""() => {
+      state.fx.album={_profile:true,_tint:"#FFB36B",Clarity:0};
+      applyPreviewEffects();
+      if(!$("undoUpscale").hidden) throw Error("preset metadata alone showed Original");
+      setEffect("album","Exposure",-3);
+      applyPreviewEffects();
+      if($("undoUpscale").hidden) throw Error("missing Original for a detailed adjustment");
+      setEffect("album","Exposure",0);
+      applyPreviewEffects();
+      if(!$("undoUpscale").hidden) throw Error("Original remained after resetting the last adjustment");
+      state.upscalePreview={image:"/fresh?upscaled"};
+      renderReview();
+      if($("undoUpscale").hidden) throw Error("missing Original for upscale alone");
+      $("undoUpscale").click();
+      if(state.upscalePreview || !$("undoUpscale").hidden) throw Error("upscale undo failed");
+    }""")
     page.evaluate("""async () => {
       preset(1).click();
       await artworkPresetSave;
@@ -453,15 +483,35 @@ def check_persistent_artwork_preset(browser):
       await showUpscalePreview();
       if(preset(1).getAttribute("aria-pressed")!=="true" || state.upscalePreview ||
           coverPayload().adjustments.Clarity!==12) throw Error("failed preview disabled custom filters");
+    }""")
+    assert original.is_visible()
+    check_action_tints(original)
+    before = page.evaluate("coverPayload()")
+    original.tap(timeout=5000)
+    preview = page.get_by_role("dialog", name="Original artwork")
+    assert preview.locator("img").get_attribute("src") == "/fresh?B"
+    check_action_tints(preview.get_by_role("button", name="Close"))
+    preview.get_by_role("button", name="Close").tap()
+    assert page.evaluate("coverPayload()") == before
+    page.evaluate("""() => {
       setEffect("album","Clarity",17);
       if(coverPayload().adjustments.Contrast!==13) throw Error("other preset values lost");
       showSavedCover();
-      if(artEditor.squareEdited("album") || Object.keys(coverPayload().adjustments).length)
+      if(artEditor.squareEdited("album") || Object.keys(coverPayload().adjustments).length || !$("undoUpscale").hidden)
         throw Error("preset reapplied to saved original");
       cancelArtworkPreviewRender();
     }""")
     assert choices == [1]
     load_editor()
+    assert original.is_visible()
+    page.evaluate("""() => {
+      state.upscalePreview={image:"/fresh?upscaled"};
+      renderReview();
+    }""")
+    original.tap()
+    assert preview.locator("img").get_attribute("src") == "/fresh?A"
+    preview.get_by_role("button", name="Undo Upscale").tap()
+    assert page.evaluate("!state.upscalePreview && !$('undoUpscale').hidden")
     page.evaluate("""async () => {
       if(preset(1).getAttribute("aria-pressed")!=="true" || coverPayload().adjustments.Clarity!==12)
         throw Error("refresh lost the selected preset");
@@ -1609,6 +1659,12 @@ def check_all_tracks_editor(browser):
     page.locator("#upscaleButton").tap()
     page.wait_for_function("()=>!!state.upscalePreview && !!activeCompPrepared()")
     assert page.evaluate("saves.length===2 && preparations.at(-1).image==='/fresh?scan'")
+    prepared = page.evaluate("activeCompPrepared().prepared_id")
+    page.locator("#undoUpscale").tap()
+    preview = page.get_by_role("dialog", name="Original artwork")
+    assert preview.locator("img").get_attribute("src") == "/fresh?scan"
+    page.keyboard.press("Escape")
+    assert page.evaluate("activeCompPrepared().prepared_id") == prepared
     footer.locator("#writeButton").tap()
     page.wait_for_function("()=>saves.length===3 && !state.writePending")
     assert page.evaluate("""()=>{const {action,artwork,number}=saves[2];

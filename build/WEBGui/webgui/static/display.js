@@ -1325,7 +1325,8 @@ const displayProfiles = (() => {
   }).observe($("workspaceDialog"), {attributes: true, attributeFilter: ["open"]});
   window.addEventListener("popstate", () => {
     if (!mounted) return;
-    if ($("advancedDialog").open) $("advancedDialog").close();
+    if ($("originalArtwork")?.open) $("originalArtwork").close();
+    else if ($("advancedDialog").open) $("advancedDialog").close();
     else if ($("artistLetters").open) $("artistLetters").close();
     else if ($("filterSheet").open) sheet("");
     else if ($("workspaceDialog").open) $("closeDialog").click();
