@@ -4,6 +4,7 @@ from __future__ import annotations
 from webgui import source_root
 
 from contextlib import asynccontextmanager, contextmanager
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -1173,8 +1174,27 @@ def create_app(storage=None, *, token=None, start_worker=True):
     def album_artist_art_status(id: list[str] = Query(default=[])):
         return context.require().catalog.album_artist_art_status(id)
 
+    preview_slots = threading.BoundedSemaphore(2)
+
+    @lru_cache(maxsize=128)
+    def cached_tile(path, mtime_ns, length, side):
+        # Only cache small JPEGs. Each request still resolves an authorized
+        # catalog handle first, and a replacement invalidates the entry.
+        return comp_preview_jpeg(path, side)
+
+    def tile_response(source, side, *, cache=True):
+        with preview_slots:
+            if cache and isinstance(source, Path):
+                stat = source.stat()
+                data = cached_tile(source, stat.st_mtime_ns, stat.st_size, side)
+            else:
+                data = comp_preview_jpeg(source, side)
+        if not data:
+            raise HTTPException(status_code=404, detail="Artwork preview unavailable")
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
+
     @app.get("/api/album/thumbnail")
-    def album_thumbnail(id: str):
+    def album_thumbnail(id: str, tile: Literal["card", "small"] | None = None):
         catalog = context.require().catalog
         try:
             cover = catalog.album_thumbnail(id)
@@ -1188,6 +1208,8 @@ def create_app(storage=None, *, token=None, start_worker=True):
             )
             return JSONResponse({"error": missing.args[0]}, status_code=404,
                                 headers={"Cache-Control": "no-store"})
+        if tile:
+            return tile_response(cover, 400 if tile == "card" else 160)
         return FileResponse(cover, headers={"Cache-Control": "private, max-age=300"})
 
     @app.get("/api/library/changes")
@@ -1460,18 +1482,14 @@ def create_app(storage=None, *, token=None, start_worker=True):
         )
 
     # Limit simultaneous full-size decodes as a large COMP review scrolls.
-    comp_preview_slots = threading.BoundedSemaphore(2)
-
     @app.get("/api/image/{image_id}")
-    def image(image_id: str, still: bool = False, comp_preview: Literal["thumb", "large"] | None = None):
+    def image(image_id: str, still: bool = False, comp_preview: Literal["thumb", "large"] | None = None,
+              tile: Literal["card", "small"] | None = None):
         source = context.require().catalog.image_source("/api/image/" + image_id)
+        if tile:
+            return tile_response(source, 400 if tile == "card" else 160)
         if comp_preview:
-            with comp_preview_slots:
-                data = comp_preview_jpeg(source, 160 if comp_preview == "thumb" else 1200)
-            if not data:
-                # Never fall through to the animated original on a decode error.
-                raise HTTPException(status_code=404, detail="COMP preview unavailable")
-            return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
+            return tile_response(source, 160 if comp_preview == "thumb" else 1200, cache=False)
         if still:
             try:
                 with Image.open(source if isinstance(source, Path) else BytesIO(source)) as opened:

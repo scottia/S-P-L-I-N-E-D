@@ -11,6 +11,14 @@ from . import library
 from .navidrome_inventory import inventory, libraries
 
 
+class LiveSongError(ValueError):
+    """Safe diagnostic fields only. Never include authentication or response text."""
+
+    def __init__(self, stage, status, reason):
+        super().__init__("Live Navidrome COMP search unavailable. Check Connections.")
+        self.stage, self.status, self.reason = stage, status, reason
+
+
 class Navidrome:
     def __init__(self, catalog, cfg):
         self.catalog = catalog
@@ -51,13 +59,17 @@ class Navidrome:
         response = session.post(self.base + "/auth/login", timeout=15, allow_redirects=False,
             json={k: self.credential[k] for k in ("username", "password")})
         if response.status_code != 200 or not (token := response.json().get("token")):
-            raise ValueError()
+            raise LiveSongError("login", response.status_code, "rejected")
         session.headers["X-ND-Authorization"] = "Bearer " + token
 
-    def comp_songs(self, keys, identities, check):
+    def comp_songs(self, keys, identities, check, *, batch=None, targets_only=False):
         """Read selected songs, then songs by their live credits, without an import."""
         with Session() as session:
+            stage, status = "login", 0
+            reused = bool(batch and batch.get("authorization"))
+
             def selected(field, values):
+                nonlocal stage, status, reused
                 # Repeated REST filters avoid long URLs for large reports.
                 ids = sorted(values)
                 for start in range(0, len(ids), 50):
@@ -65,9 +77,18 @@ class Navidrome:
                     offset, total = 0, None
                     while total is None or offset < total:
                         check()
-                        response = session.get(self.base + "/api/song", allow_redirects=False, timeout=45,
-                            params={"library_id": self.library_id, field: group, "_start": offset,
-                                    "_end": offset + 500, "_sort": "id", "_order": "ASC"})
+                        stage, status = field, 0
+                        params = {"library_id": self.library_id, field: group, "_start": offset,
+                                  "_end": offset + 500, "_sort": "id", "_order": "ASC"}
+                        response = session.get(self.base + "/api/song", allow_redirects=False, timeout=45, params=params)
+                        if response.status_code in (401, 403) and reused:
+                            reused = False
+                            check()
+                            session.headers.pop("X-ND-Authorization", None)
+                            self._login(session)
+                            batch["authorization"] = session.headers.get("X-ND-Authorization")
+                            response = session.get(self.base + "/api/song", allow_redirects=False, timeout=45, params=params)
+                        status = response.status_code
                         check()
                         if response.status_code != 200:
                             raise ValueError()
@@ -87,10 +108,18 @@ class Navidrome:
 
             try:
                 check()
-                self._login(session)
+                if reused:
+                    session.headers["X-ND-Authorization"] = batch["authorization"]
+                else:
+                    self._login(session)
                 targets = {r["id"]: r for r in selected("id", keys)}
                 if targets.keys() != keys:
                     raise ValueError()
+                if batch is not None:
+                    batch["authorization"] = session.headers.get("X-ND-Authorization")
+                if targets_only:
+                    yield from targets.values()
+                    return
                 artists = {c["id"] for r in targets.values() for c in r["participants"]["artist"]}
                 # An incomplete credit cannot form a song key. The primary
                 # artist can still locate files for the existing ISRC check.
@@ -102,8 +131,10 @@ class Navidrome:
                 for row in selected("artists_id", artists):
                     if row["id"] not in keys and any(c["id"] in artists for c in row["participants"]["artist"]):
                         yield row
-            except (requests.RequestException, KeyError, ValueError, TypeError, AttributeError):
-                raise ValueError("Live Navidrome COMP search unavailable. Check Connections.") from None
+            except LiveSongError:
+                raise
+            except (requests.RequestException, KeyError, ValueError, TypeError, AttributeError) as error:
+                raise LiveSongError(stage, status, type(error).__name__) from None
 
     def songs(self, stop, page_size=500):
         # Subsonic song.path can be a synthetic display path. The native song

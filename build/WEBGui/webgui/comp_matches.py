@@ -146,7 +146,10 @@ def apply(service, payload, adapter, cache):
     choices = payload["local_matches"]
     if not isinstance(choices, list) or not choices:
         raise ValueError("Choose at least one local match")
-    directory = comp_directory(service.catalog, keys)
+    batch = getattr(adapter, "local_batch", None)
+    if not (payload.get("artist_id") and payload.get("comp_review_id") and isinstance(batch, dict)):
+        batch = None
+    directory = comp_directory(service.catalog, keys, batch=batch)
     available = sources(service, keys, cache, directory=directory)
     selected, verified = set(), set()
     plans = []

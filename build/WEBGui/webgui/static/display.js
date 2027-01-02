@@ -193,7 +193,8 @@ const displayProfiles = (() => {
   const history = [];
   let libraryOpen = false, mounted = false, sidebar = true;
   let task = "", lastTrack = "", sheetMode = "", returning = false, reportSidebar = false;
-  let previousMode, previousDecision;
+  let previousMode, previousDecision, lastDimensions;
+  let pendingSync = 0;
   // Every profile now shares the same controls and their existing handlers.
   function place(host, ...items) {
     for (const item of items) {
@@ -809,18 +810,19 @@ const displayProfiles = (() => {
     if (!visible) return;
     const albums = albumReviewItems();
     if (!albums.some(a => a.id === state.album.id)) { pane.hidden = true; return; }
-    const completed = albums.filter(a => !albumEmbedFailed(a.id) && albumArtworkIsComplete(a)).length;
+    const completeRows = albums.map(a => !albumEmbedFailed(a.id) && albumArtworkIsComplete(a));
+    const completed = completeRows.filter(Boolean).length;
     setText($("albumReviewArtist"), state.artist.name);
     setText($("albumReviewCount"), completed + " of " + albums.length + " albums complete");
     const meter = $("albumReviewProgress");
     if (meter.max !== albums.length) meter.max = albums.length;
     if (!meter.hasAttribute("value") || meter.value !== completed) meter.value = completed;
-    const locked = !!(activeArtworkDecision() || state.writePending || state.queuedDecisionPending);
+    const locked = !!(state.incomingAlbum || activeArtworkDecision() || state.writePending || state.queuedDecisionPending);
     albums.forEach((album, i) => {
       const selected = album.id === state.album.id;
       const item = rows.children[i] || node("button");
       const failed = albumEmbedFailed(album.id);
-      const complete = !failed && albumArtworkIsComplete(album);
+      const complete = completeRows[i];
       const status = failed ? "Embedding failed" : albumEmbedIsStaged(album.id) ? "Staged" : complete ? "Complete" :
         selected && state.album.embedded_meta?.save_existing_sha256 ? "Existing artwork" : "Pending";
       if (failed) {
@@ -849,14 +851,14 @@ const displayProfiles = (() => {
     }
   }
   function albumTiles(host, albums, title) {
-    const key = JSON.stringify(albums.map(a => [a.id, a.name, imageSource(albumCardSource(a))]));
+    const key = JSON.stringify(albums.map(a => [a.id, a.name, imageSource(albumTileSource(a))]));
     if (host.dataset.items === key) return;
     host.dataset.items = key;
     host.replaceChildren();
     for (const album of albums) {
       const button = node("button", "recent-tile");
       button.type = "button";
-      button.append(albumArtworkNode(album, "", album.name, "album-placeholder", true),
+      button.append(albumArtworkNode(album, "", album.name, "album-placeholder"),
         node("strong", "", album.name), node("small", "", title ? album.artist_name || "" : album.year || "—"));
       button.onclick = () => chooseAlbum(album.id);
       host.append(button);
@@ -940,7 +942,7 @@ const displayProfiles = (() => {
     const idx = listAlbums.findIndex(a => a.id === album?.id);
     $("albumSteps").hidden = task !== "album" || idx < 0;
     setText(query("#albumSteps span"), (idx+1) + " of " + listAlbums.length);
-    const locked = !!(activeArtworkDecision() || state.writePending || state.queuedDecisionPending);
+    const locked = !!(state.incomingAlbum || activeArtworkDecision() || state.writePending || state.queuedDecisionPending);
     $("previousAlbum").disabled = locked || idx <= 0;
     $("nextAlbum").disabled = locked || idx + 1 >= listAlbums.length;
     updateImage("editorThumb", report ? track?.image : task === "art" ? artist?.portrait : null);
@@ -1053,8 +1055,7 @@ const displayProfiles = (() => {
     const grid = panel.querySelector("div");
     const items = preview?.images || [];
     panel.hidden = !items.length;
-    // Keep decoded thumbnails through polls. No selection, staging or write
-    // handlers are attached until the real candidate decision arrives.
+    // Clicking a validated download opens a draft, never a queue decision.
     if (grid.dataset.album !== (preview?.album_id || "")) {
       grid.replaceChildren();
       grid.dataset.album = preview?.album_id || "";
@@ -1065,7 +1066,13 @@ const displayProfiles = (() => {
       if ([...grid.children].some(tile => tile.dataset.image === item.image)) continue;
       const tile = node("figure");
       tile.dataset.image = item.image;
-      tile.append(image(item.image, "", "", true), node("figcaption", "", item.source));
+      const previewButton = node("button");
+      previewButton.type = "button";
+      previewButton.disabled = !preview.available?.some(c => c.image === item.image);
+      previewButton.setAttribute("aria-label", "Preview and edit " + item.source + " artwork");
+      previewButton.append(image(candidateTileSource(item.image), "", "", true));
+      previewButton.onclick = () => runAction(() => openIncomingAlbum(preview.album_id, item.image));
+      tile.append(previewButton, node("figcaption", "", item.source));
       grid.append(tile);
     }
     if (!progress) return;
@@ -1107,6 +1114,7 @@ const displayProfiles = (() => {
     if (!$("embedView").open) $("embedView").showModal();
   }
   function sync() {
+    if (pendingSync) { cancelAnimationFrame(pendingSync); pendingSync = 0; }
     if (!mounted) return;
     const decision = activeArtworkDecision();
     if ($("advancedDialog").open && $("advancedDialog").review !== decision) $("advancedDialog").close();
@@ -1172,11 +1180,11 @@ const displayProfiles = (() => {
     const scan = state.jobs.find(job => job.id === state.reviewJobId);
     const single = task === "album" && typeof currentAlbumSearch === "function" &&
       currentAlbumSearch() && albumSearchActivity.single;
-    const between = single || ownsBatch(scan) && (["running", "queued"].includes(scan.state) ||
+    const between = !state.incomingAlbum && (single || ownsBatch(scan) && (["running", "queued"].includes(scan.state) ||
       scan.state === "waiting" && (!decision || decision.jobKind === "scan" &&
-        (scan.decision || decision.context?.album_id !== state.album?.id)));
+        (scan.decision || decision.context?.album_id !== state.album?.id))));
     $("batchTransition").hidden = !between;
-    renderAlbumProgress(single ? {
+    renderAlbumProgress(single && between ? {
       completed: 0, total: 1, scan_preview: albumSearchActivity.preview,
       message: (albumSearchActivity.message || albumSearchActivity.label) + " · " + state.album.name,
     } : between ? (scan.state === "running" ? scan.progress || {} : {}) : null);
@@ -1230,6 +1238,7 @@ const displayProfiles = (() => {
     $("artInfo").hidden = !compactInfo;
     place(compactInfo ? $("artInfo") : $("review"), "artMetadata", "reviewExtra");
     if (task !== "artist") artEditor.sync(task);
+    $("uploadArtwork").inert = !!state.incomingAlbum;
     identity(track);
     if (advancing && !track) $("reportSummary").hidden = true;
     if (full || side || drawer || home || task === "artist") browsing();
@@ -1263,9 +1272,18 @@ const displayProfiles = (() => {
       $("taskChoices").scrollTop = 0;
       $("taskChoices").dataset.music = String(music);
     }
-    dimensions();
+    // Polls and candidate changes often leave every pane unchanged. Avoid
+    // reading layout after DOM writes unless a geometry input changed.
+    const geometry = JSON.stringify([current.width, current.height, current.id, current.mode,
+      current.orientation, current.layout, desktopPanes, task, root.dataset.library,
+      $("albumReviewList").hidden, $("taskEditor").hidden]);
+    if (lastDimensions !== geometry) {
+      dimensions();
+      lastDimensions = geometry;
+    }
   }
   function updateWorkspace({mode}, old) {
+    lastDimensions = null;
     if (!mounted) {
       libraryOpen = !old && mode === "single";
       if (old) history.length = 0;
@@ -1278,7 +1296,11 @@ const displayProfiles = (() => {
     sync();
     if (!old || old.mode !== mode) requestAnimationFrame(updateBiographyToggle);
   }
-  const observer = new MutationObserver(sync);
+  // Several sections update together. A synchronous sync already reflects
+  // preceding mutations, and remaining changes need at most one pass per frame.
+  const observer = new MutationObserver(() => {
+    if (!pendingSync) pendingSync = requestAnimationFrame(() => { pendingSync = 0; sync(); });
+  });
   for (const id of ["artistList", "candidateGrid", "selectedFrame", "fallbackReport", "mediaStatusChips", "albumGrid"])
     observer.observe($(id), {childList: true});
   observer.observe($("searchButton"), {childList: true});

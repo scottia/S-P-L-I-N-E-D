@@ -4124,7 +4124,8 @@ def download_candidates(
             return None, f"{exc} ({ref.url})"
         finally:
             if preview is not None:
-                preview.finish(provider_label(ref.source), candidate.path if candidate else None)
+                preview.finish(provider_label(ref.source), candidate.path if candidate else None,
+                               candidate=candidate)
 
     downloaded: dict[tuple[str, str], tuple[Candidate | None, str | None]] = {}
     started_all = time.perf_counter()

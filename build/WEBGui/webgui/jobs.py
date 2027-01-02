@@ -58,6 +58,7 @@ class ScanPreview:
         self.position = None
         self.active = []
         self.images = []
+        self.available = {}
 
     def begin(self, album_id, position):
         with self.lock:
@@ -65,12 +66,13 @@ class ScanPreview:
             self.position = position
             self.active.clear()
             self.images.clear()
+            self.available.clear()
 
     def start(self, source):
         with self.lock:
             self.active.append(source)
 
-    def finish(self, source, path=None):
+    def finish(self, source, path=None, *, candidate=None):
         # Use the same session handle as the final result. A preview failure
         # must never reject a download or affect ordering and eligibility.
         image = None
@@ -83,6 +85,14 @@ class ScanPreview:
             if source in self.active:
                 self.active.remove(source)
             if image and all(item["image"] != image for item in self.images):
+                # Download metadata only. Ranking, policy and write authority
+                # are supplied exclusively by the completed result or prompt.
+                if candidate:
+                    if len(self.available) >= 50 and image not in self.available:
+                        self.available.pop(next(iter(self.available)))
+                    self.available.setdefault(image, dict(
+                        source=source, image=image, kind="cover", width=candidate.width,
+                        height=candidate.height, format=candidate.format))
                 self.images.append({"source": source, "image": image})
                 self.images = self.images[-8:]
 
@@ -101,6 +111,7 @@ class ScanPreview:
                     "album_id": self.album_id,
                     "sources": list(dict.fromkeys(self.active)),
                     "images": list(self.images),
+                    "available": list(self.available.values()),
                 }
 
 
@@ -1067,12 +1078,15 @@ class JobQueue:
                     self.stopped.wait(2)
                     continue
                 if not job:
+                    if not probe:
+                        self._local_batch = None
                     wake.wait(15 if probe else 1)
                     wake.clear()
                     continue
                 self._execute(job, probe=probe)
         finally:
             if not probe:
+                self._local_batch = None
                 self.stopped.set()
                 self.probe_wake.set()
                 probe_thread.join()
@@ -1111,6 +1125,18 @@ class JobQueue:
                     raise ValueError(
                         "The queued library has changed; add this work again"
                     )
+                if not probe:
+                    # Keep short-lived evidence only across consecutive jobs of
+                    # one server-created report. Never serialize it to a job.
+                    scope = (payload.get("comp_review_id"), payload.get("artist_id"),
+                             payload.get("comp_report_policy_revision"))
+                    if kind == "comp" and payload.get("local_matches") and scope[0] and scope[1]:
+                        previous = getattr(self, "_local_batch", None)
+                        if not previous or previous[0] != scope:
+                            self._local_batch = (scope, {})
+                        adapter.local_batch = self._local_batch[1]
+                    else:
+                        self._local_batch = None
                 if kind == "embed-album":
                     result = self.services.embed_album(
                         payload, adapter.progress, adapter.cancelled

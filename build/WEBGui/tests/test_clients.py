@@ -928,6 +928,12 @@ class Postgres(unittest.TestCase):
         check()
         first = client.get(catalog.image(source), params={"still": 1})
         self.assertEqual(first.headers["content-type"], "image/png")
+        for options, side in [({"tile": "card"}, 400), ({"tile": "small"}, 160), ({"comp_preview": "thumb"}, 160)]:
+            tile = client.get(catalog.image(source), params=options)
+            self.assertEqual(tile.headers["content-type"], "image/jpeg")
+            with Image.open(BytesIO(tile.content)) as scaled:
+                self.assertEqual(scaled.size, (side, side))
+        self.assertEqual(client.get(catalog.image(source)).content, original)
         self.assertFalse((folder / "cover.jpg").exists())
         still = folder / "cover.jpg"
         other = catalog.image(animation("green"))

@@ -433,7 +433,10 @@ def check_single_album_review(browser):
               image:"/api/image/fresh?"+data.id,width:1425,height:1425}],warnings:[]}))});
         }
         if(url.startsWith("/api/search/album/progress?"))return Response.json({message:"",scan_preview:{
-          album_id:searches.at(-1).id,sources:["iTunes"],images:[{source:"Navidrome",image:"/fresh"}]}});
+          album_id:searches.at(-1).id,sources:["iTunes"],
+          images:[{source:"Navidrome",image:"/api/image/fresh?"+searches.at(-1).id}],
+          available:[{source:"Navidrome",kind:"cover",width:1425,height:1425,
+            image:"/api/image/fresh?"+searches.at(-1).id}]}});
         if(url==="/api/search/album/cancel"){
           stops.push(JSON.parse(opts.body).search_id);
           return Response.json({cancelled:true});
@@ -456,7 +459,19 @@ def check_single_album_review(browser):
     assert "Album 1 of 1 · The Best of Earth" in page.locator("#batchAlbum").inner_text()
     assert "iTunes" in page.locator("#batchTransition").inner_text()
     assert "Press LAUNCH" not in page.locator("body").inner_text()
+    page.locator("#arrivingArt button").tap()
+    page.locator("#taskEditor").wait_for(state="visible")
+    assert page.evaluate("""async()=>{
+      if (!state.incomingAlbum || state.selectedCover?.image!=="/api/image/fresh?first" ||
+          !$("writeButton").disabled || !$("embedAlbumButton").disabled || !$("embedBatchButton").disabled ||
+          $("upscaleButton").getAttribute("aria-disabled")==="true") return false;
+      state.fx.album={Brightness:7};
+      await writeArtwork(); await stageAlbum();
+      return !writes.length && !queueActions.length;
+    }""")
     page.evaluate("async()=>{finishAlbumSearch();await openFirst}")
+    assert page.evaluate("""()=>!state.incomingAlbum && state.fx.album.Brightness===7 &&
+        state.selectedCover?.acceptable && state.selectedCover===state.candidates[0]""")
     page.locator("#candidateGrid .musicbrainz-existing-select").tap()
     page.locator("#writeButton").tap()
     page.wait_for_function("()=>!state.writePending && state.album?.cover==='/fresh?written'")
@@ -464,6 +479,8 @@ def check_single_album_review(browser):
     assert page.locator("#batchTransition").is_hidden()
     page.locator("#nextAlbum").tap()
     page.locator("#batchTransition").wait_for(state="visible")
+    page.locator("#arrivingArt button").tap()
+    page.wait_for_function("()=>!!state.incomingAlbum")
     page.locator("#displayStop").tap()
     page.wait_for_function("()=>!processingBlocked() && !state.launchStopping")
     # A late candidate cannot reopen the review after STOP.
@@ -491,6 +508,84 @@ def check_single_album_review(browser):
     page.close()
 
 
+def check_album_navigation_and_incoming_batch(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
+    page.set_default_timeout(5000)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("()=>typeof chooseAlbum==='function' && !!state.server")
+    page.evaluate("""async()=>{
+      document.body.className="authenticated";
+      state.libraryReady=false;state.server={authenticated:true,mode:"write"};
+      state.libraryMode="artists";state.editorMode="artist";
+      const albums=Array.from({length:32},(_,i)=>({id:"r"+i,name:"Record "+i,artist_id:"a",
+        artist_name:"Act",library_group:"artist",tracks:10,candidates:[],cover:"/fresh?c"+i}));
+      state.artist={id:"a",name:"Act",albums};
+      const orig=window.fetch;
+      window.visits=[];window.blocked=null;
+      window.fetch=async(url,opts)=>{
+        if (url.startsWith("/api/album?")) {
+          const id=new URL(url,location.href).searchParams.get("id");
+          if (id==="r1") await new Promise(r=>{window.blocked=r});
+          return Response.json(albums.find(a=>a.id===id));
+        }
+        if (url.startsWith("/api/artist/")) visits.push(url);
+        if (url==="/api/jobs") return Response.json(state.jobs);
+        return orig(url,opts);
+      };
+      renderAll();displayProfiles.sync();
+      const grid=$("albumGrid"), first=grid.firstElementChild;
+      await chooseAlbum("r0"); displayProfiles.sync();
+      window.slow=chooseAlbum("r1");
+      window.firstCard=first;
+    }""")
+    page.wait_for_function("()=>!!blocked")
+    assert page.evaluate("""()=>state.album.id==="r0" && !$("taskEditor").hidden &&
+      $("taskEditor").inert && $("taskOverview").hidden""")
+    page.evaluate("""async()=>{
+      await chooseAlbum("r2"); blocked(); await slow;
+      await refreshCompletedAlbum("r2");
+      if (state.album.id!=="r2" || $("taskEditor").inert || visits.length ||
+          firstCard!==$("albumGrid").firstElementChild) throw Error("Unexpected album refresh");
+      const preview={album_id:"r3",sources:["iTunes"],images:[{source:"Deezer",image:"/api/image/fresh?draft"}],
+        available:[{source:"Deezer",image:"/api/image/fresh?draft",kind:"cover",width:1200,height:1200}]};
+      state.jobs=[{id:"scan",state:"running",kind:"scan",payload:{artist_id:"a",album_ids:["r3"]},
+        progress:{completed:0,total:1,scan_preview:preview}}];
+      state.reviewJobId="scan";state.reviewJobState="running";
+      displayProfiles.sync();
+    }""")
+    page.locator("#arrivingArt button").tap()
+    page.wait_for_function("()=>!!state.incomingAlbum")
+    assert page.evaluate("""async()=>{
+      const job=state.jobs[0], first=state.selectedCover;
+      if (state.queuedDecision || state.album.id!=="r3" || !first || !$("writeButton").disabled) return false;
+      const second={...first,source:"iTunes",image:"/api/image/fresh?different"};
+      job.progress.scan_preview.available=[first,second];
+      state.fx.album={Brightness:5};
+      updateIncomingAlbum();
+      if (state.candidates.length!==2 || !state.fx.album.Brightness) return false;
+      job.state="waiting";
+      job.progress.prompt={nonce:"review",context:{album_id:"r3",kind:"candidates",options:[second,first]}};
+      updateIncomingAlbum(); await renderJob(job);
+      return !state.incomingAlbum && state.queuedDecision?.nonce==="review" &&
+        state.queuedDecision.selected?.queueNumber===2 && state.fx.album.Brightness===5 &&
+        state.queuedDecision.previousCandidates.length===0 && editableArtworkSource()===first.image;
+    }""")
+    # A discarded draft cannot become a local write or survive a new prompt.
+    assert page.evaluate("""()=>{
+      state.queuedDecision=null;
+      state.incomingAlbum={owner:"scan",albumId:"r3",request:state.selectionRequest};
+      state.selectedCover=state.candidates[0];
+      const other={...state.selectedCover,source:"Different provider"};
+      return !finishIncomingAlbum("scan","r3",[other]) && !state.selectedCover &&
+        !state.fx.album.Brightness && !state.candidates.length;
+    }""")
+    assert not errors, errors
+    page.close()
+
+
 def check_animated_album_preview(browser):
     page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
     errors = []
@@ -510,8 +605,9 @@ def check_animated_album_preview(browser):
       state.artist={id:"artist",name:"Artist",albums:[state.album]};
       const check=(card,preview=card)=>{
         renderHero();renderPanes();renderReview();displayProfiles.sync();
-        for (const [selector,expected] of [["#albumGrid .album-card-picture img",card],
-            ["#albumReviewRows img",card],["#selectedFrame img",preview],["#albumPane img",preview]]) {
+        const tile=size=>card.replace("&still=1","&tile="+size+"&still=1");
+        for (const [selector,expected] of [["#albumGrid .album-card-picture img",tile("card")],
+            ["#albumReviewRows img",tile("small")],["#selectedFrame img",preview],["#albumPane img",preview]]) {
           const src=document.querySelector(selector)?.getAttribute("src");
           if (src!==expected) throw Error(selector+" expected "+expected+", got "+src);
         }
@@ -1395,6 +1491,7 @@ def check_review_navigation(browser):
 
 def exercise(browser):
     check_single_album_review(browser)
+    check_album_navigation_and_incoming_batch(browser)
     check_all_tracks_editor(browser)
     check_artist_comp_after_save(browser)
     check_review_navigation(browser)

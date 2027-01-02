@@ -294,21 +294,41 @@ const responsiveness = (() => {
     requestAnimationFrame(() => requestAnimationFrame(() => {
       if (batch !== pending || document.hidden) return;
       batch.delete(type);
-      const elapsed = Math.round(performance.now() - start);
-      const stats = samples[type] ??= {count: 0, total_ms: 0, max_ms: 0, queue_ms: 0};
-      stats.count++;
-      stats.total_ms += elapsed;
-      stats.max_ms = Math.max(stats.max_ms, elapsed);
-      stats.queue_ms = Math.max(stats.queue_ms, Math.round(now - start));
-      if (!timer) timer = setTimeout(flush, 30000);
+      record(type, performance.now() - start, now - start);
     }));
+  }
+  function record(type, duration, queue = 0) {
+    if (document.hidden || !state.server?.authenticated || !state.csrf) return;
+    const elapsed = Math.round(duration);
+    const stats = samples[type] ??= {count: 0, total_ms: 0, max_ms: 0, queue_ms: 0};
+    stats.count++;
+    stats.total_ms += elapsed;
+    stats.max_ms = Math.max(stats.max_ms, elapsed);
+    stats.queue_ms = Math.max(stats.queue_ms, Math.round(queue));
+    if (!timer) timer = setTimeout(flush, 30000);
   }
   for (const type of ["input", "click", "scroll"])
     document.addEventListener(type, measure, {capture: true, passive: true});
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) { pending = new Map(); flush(); }
   });
-  return {flush};
+  // Resource timings exclude time spent offscreen waiting for lazy loading.
+  if (typeof PerformanceObserver !== "undefined") {
+    const supported = PerformanceObserver.supportedEntryTypes || [];
+    const types = ["longtask", "resource"].filter(t => supported.includes(t));
+    if (types.length) new PerformanceObserver(list => {
+      for (const entry of list.getEntries()) {
+        if (entry.entryType === "longtask") record("stall", entry.duration);
+        else if (entry.initiatorType === "img" && entry.name.startsWith(location.origin + "/api/"))
+          record(entry.name.includes("tile=") || entry.name.includes("comp_preview=") ? "tile" : "image", entry.duration);
+      }
+    }).observe({entryTypes: types});
+  }
+  document.addEventListener("error", event => {
+    if (event.target?.tagName === "IMG" && event.target.currentSrc?.startsWith(location.origin + "/api/"))
+      record("image_error", 0);
+  }, true);
+  return {flush, record};
 })();
 
 function node(tag, className = "", text) {
@@ -340,6 +360,10 @@ function externalLink(link, url) {
 }
 // COMP review displays stills. Keep the original handle in the model for
 // quality, identity, image processing and embedding.
+function candidateTileSource(src) {
+  return typeof src === "string" && src.startsWith("/api/image/")
+    ? src + (src.includes("?") ? "&" : "?") + "tile=small" : src;
+}
 function compPreviewSource(src, size = "thumb") {
   return typeof src === "string" && src.startsWith("/api/image/")
     ? src + (src.includes("?") ? "&" : "?") + "comp_preview=" + size : src;
@@ -351,8 +375,9 @@ function imageSource(src, forceStill = false) {
 }
 function image(src, className = "", alt = "", eager = false) {
   const element = node("img", className);
-  element.src = imageSource(src);
   element.alt = alt; element.loading = eager ? "eager" : "lazy";
+  element.decoding = "async";
+  element.src = imageSource(src);
   if (eager) element.fetchPriority = "high";
   element.draggable = false; return element;
 }
@@ -457,6 +482,7 @@ function updateSourceCounts(kind, candidates) {
   state.sourceCounts[kind] = counts;
 }
 function clearFocusCandidates() {
+  state.incomingAlbum = null;
   cancelArtworkPreviewRender();
   abortCompReads();
   state.compReleaseReview = null;
@@ -1855,9 +1881,15 @@ function currentAlbumAnimation() {
   return album.candidates?.find(item => item.image === album.animated_cover && item.animated);
 }
 
+function albumTileSource(album, small = false) {
+  const src = albumCardSource(album);
+  if (!src || src === album.animated_cover && state.server?.animate_webp_preview) return src;
+  if (!src.startsWith("/api/image/") && !src.startsWith("/api/album/thumbnail?")) return src;
+  return src + (src.includes("?") ? "&" : "?") + "tile=" + (small ? "small" : "card");
+}
 function albumArtworkNode(album, className, alt, placeholderClass = className, eager = false, previous = null) {
   const placeholder = () => node("span", `${placeholderClass} album-artwork-placeholder`.trim(), "🎵");
-  const source = albumCardSource(album);
+  const source = albumTileSource(album, !!className);
   if (!source) return placeholder();
   if (previous?.getAttribute("src") === imageSource(source) && (!previous.complete || previous.naturalWidth > 0)) {
     previous.alt = alt;
@@ -1943,7 +1975,16 @@ function updateAlbumEmbedErrors(jobs) {
   return changed;
 }
 
+// Share evidence only during one synchronous projection. A later verification,
+// settings change or staged job must always get a fresh classification.
+let cardProjection = null;
 function albumCardState(album, artist, settings = activeMediaClassification()) {
+  if (!cardProjection || artist !== state.artist || settings !== activeMediaClassification())
+    return classifyAlbumCard(album, artist, settings);
+  if (!cardProjection.has(album)) cardProjection.set(album, classifyAlbumCard(album, artist, settings));
+  return cardProjection.get(album);
+}
+function classifyAlbumCard(album, artist, settings) {
   const rawStatus = String(album.status || "unprocessed").toLowerCase();
   const status = rawMediaStatusKey(album);
   const fallback = Boolean(album.fallback || ["fallback", "misc-curated"].includes(album.library_group));
@@ -2112,9 +2153,9 @@ function syncSelectedArtistStatus() {
 }
 function renderAlbumCountSummary(albums, artist = state.artist) {
   const host = $("albumCount"); clear(host);
-  const completed = albums.filter(album => albumCardState(album, artist).fullyComplete
-  ).length;
-  const validating = albums.filter(album => albumCardState(album, artist).validating).length;
+  const states = albums.map(album => albumCardState(album, artist));
+  const completed = states.filter(card => card.fullyComplete).length;
+  const validating = states.filter(card => card.validating).length;
   const inProcess = albums.length - completed - validating;
   host.className = "album-count-summary";
   host.style.setProperty("--album-complete-color", classificationColor("frame_complete", "album_frame"));
@@ -2292,7 +2333,9 @@ function renderHero() {
   const context = state.editorMode === "fallback" ? (state.album ? "fallback:" + state.album.id : "")
     : state.editorMode === "album" && state.album ? "album:" + state.album.id
     : state.artist ? "artist:" + state.artist.id : "";
-  renderWithScrollMemory(["overviewContent", "albumGrid", "findView"], context, renderHeroContents);
+  cardProjection = new Map();
+  try { renderWithScrollMemory(["overviewContent", "albumGrid", "findView"], context, renderHeroContents); }
+  finally { cardProjection = null; }
   if (top && page.scrollTop !== top) page.scrollTop = top;
 }
 function renderHeroPortrait(artist) {
@@ -2697,11 +2740,31 @@ function completedVariousAlbums(order = 0) {
 }
 function renderOverviewCards(albums, artist, compIds, emptyMessage) {
   const grid = $("albumGrid"), previousArtwork = albumGridArtwork(grid);
-  clear(grid);
-  if (!albums.length) grid.append(node("p", "empty-copy", emptyMessage));
+  if (!albums.length) { grid.replaceChildren(node("p", "empty-copy", emptyMessage)); return; }
+  const remaining = new Map();
+  for (const child of [...grid.children]) {
+    if (child.dataset.albumId) remaining.set(child.dataset.albumId, child);
+    else child.remove();
+  }
+  const rated = albumRatings.enabled();
+  let position = 0;
   for (const album of albums) {
+    const id = String(album.id), old = remaining.get(id);
+    const kindIsComp = compIds.has(album.id);
+    const cardState = albumCardState(album, artist);
+    const stagedForEmbedding = albumEmbedIsStaged(album.id);
+    const kind = albumDisplayBannerKind(album, artist, cardState), bannerStyle = albumBannerStyle(kind);
+    const signature = JSON.stringify([album.name, album.year, album.album_mbid, rated,
+      kindIsComp, kindIsComp && state.compReportLoading, imageSource(albumTileSource(album)),
+      cardState, stagedForEmbedding, bannerStyle, mediaPolicyColor("orange"), mediaPolicyColor("purple")]);
+    const slot = grid.children[position++] || null;
+    if (old?.cardSignature === signature && (!rated || old.ratingOwner === (state.artist || state.album))
+        && (!albumCardSource(album) || old.querySelector(".album-card-picture img"))) {
+      remaining.delete(id);
+      if (old !== slot) grid.insertBefore(old, slot);
+      continue;
+    }
     // Separate native controls let keyboard users focus the Album and its rating independently.
-    const rated = albumRatings.enabled();
     const button = node(rated ? "div" : "button", "album-card windows-card");
     const open = rated ? node("button", "open-album") : button;
     open.type = "button";
@@ -2709,9 +2772,9 @@ function renderOverviewCards(albums, artist, compIds, emptyMessage) {
     button.dataset.albumId = String(album.id);
     button.dataset.compAlbum = compIds.has(album.id) ? "true" : "false";
     open.disabled = compIds.has(album.id) && state.compReportLoading;
-    const cardState = albumCardState(album, artist);
+    button.cardSignature = signature;
+    if (rated) button.ratingOwner = state.artist || state.album;
     if (cardState.frame !== "transparent") button.style.setProperty("--frame-color", cardState.frame);
-    const stagedForEmbedding = albumEmbedIsStaged(album.id);
     const cardPresentation = albumCardPresentation(cardState, stagedForEmbedding);
     const mixedFrame = cardPresentation.mixedFrame;
     button.classList.toggle("mixed-frame", !!mixedFrame);
@@ -2724,11 +2787,10 @@ function renderOverviewCards(albums, artist, compIds, emptyMessage) {
     const presentedStatus = cardState.stateKey === "albumsComplete" ? "complete" : cardState.stateKey;
     button.setAttribute("aria-label", album.name + ", " + (album.year || "year unknown") + ", " + presentedStatus
       + (stagedForEmbedding ? ", staged for embedding" : ""));
-    const kind = albumDisplayBannerKind(album, artist, cardState), bannerStyle = albumBannerStyle(kind);
     const bannerNode = node("span", "album-type-banner", bannerStyle.name); bannerNode.style.setProperty("--banner-bg", bannerStyle.background); bannerNode.style.setProperty("--banner-ink", bannerStyle.letters); bannerNode.style.borderColor = bannerStyle.frame;
     const body = node("span", "album-card-body");
     const picture = node("span", "album-card-picture");
-    picture.append(albumArtworkNode(album, "", album.name + " cover", "album-placeholder", !!artist || !!state.album,
+    picture.append(albumArtworkNode(album, "", album.name + " cover", "album-placeholder", false,
       previousArtwork.get(String(album.id))));
     const dots = node("span", "album-status-dots"); for (const [color, tip, secondary, blinking] of cardState.dots) { const dot = node("span", blinking ? "classification-dot blinking" : "classification-dot", "●"); dot.style.setProperty("--dot-a", color); dot.style.setProperty("--dot-b", secondary || "transparent"); dot.style.color = color; dot.title = tip; dots.append(dot); }
     picture.append(dots);
@@ -2748,8 +2810,10 @@ function renderOverviewCards(albums, artist, compIds, emptyMessage) {
       if (compIds.has(album.id)) openArtistCompReport(album.id);
       else chooseAlbum(album.id);
     });
-    grid.append(button);
+    grid.insertBefore(button, slot);
+    if (old) { old.remove(); remaining.delete(id); }
   }
+  for (const card of remaining.values()) card.remove();
 }
 
 function renderOverviewContext(artist, album) {
@@ -5115,7 +5179,7 @@ function candidateCaption(candidate, kind = candidateKind(candidate)) {
 function artworkResultRow(item, selected, title, subtitle, detail, comp, choose, comparing = false) {
   const card = node("div", "musicbrainz-existing-card" + (selected ? " selected" : ""));
   card.setAttribute("role", "group");
-  if (item.image) card.append(image(comp ? compPreviewSource(item.image) : item.image, "", title));
+  if (item.image) card.append(image(comp ? compPreviewSource(item.image) : candidateTileSource(item.image), "", title));
   const meta = node("small", "", detail);
   if (item.source && (!comp || item.candidateNumber)) {
     const label = artworkSourceLabel(item.source);
@@ -5154,7 +5218,8 @@ function renderCoverList(grid, visible, decision) {
     groups.get(section).push(item);
   }
   for (const [section, items] of groups) {
-    grid.append(node("h3", "", section + " · " + items.length));
+    grid.append(node("h3", "", section + " · " + items.length +
+      (state.incomingAlbum ? " · Preview only until search finishes" : "")));
     for (const item of items) {
       const {label, detail} = candidateCaption(item, "cover");
       const selected = comparing ? state.compare.has(item.image) : coverSelected(item, decision);
@@ -5245,7 +5310,7 @@ function renderArtworkTiles(grid, visible, gallery) {
     const picture = node("div", "candidate-picture");
     const {label: typeLabel, detail, description} = candidateCaption(candidate, kind);
     const main = node("button", "candidate-image-button"); main.type = "button"; main.setAttribute("aria-label", "Preview " + description);
-    if (candidate.image) main.append(image(gallery?.comp ? compPreviewSource(candidate.image) : candidate.image, "", description));
+    if (candidate.image) main.append(image(gallery?.comp ? compPreviewSource(candidate.image) : candidateTileSource(candidate.image), "", description));
     if (candidate.other_sources?.length) main.title = "Also available from " + candidate.other_sources.join(", ");
     const sourceLabel = artworkSourceLabel(candidate.source || candidate.provider ||
       (candidate.comp_match === "navidrome" ? "Navidrome" : "Local"));
@@ -6013,7 +6078,9 @@ function renderEnhancementMenus() {
   const reset = node("button", "minor-button", "Reset fitment"); reset.type = "button"; reset.addEventListener("click", () => { for (const component of targets) state.fit[component] = {zoom: 1, x: 0, y: 0}; renderEnhancementMenus(); applyPreviewEffects(); }); fitment.append(reset);
 }
 function renderWorkspace() {
-  SCROLL_SURFACES.forEach(rememberScroll);
+  const surfaces = state.editorMode === "album" && state.libraryMode === "artists"
+    ? ["findView"] : SCROLL_SURFACES;
+  surfaces.forEach(rememberScroll);
   $("unknownArtist").hidden = state.editorMode !== "artist" || !state.artist;
   for (const name of ["find", "enhance"]) {
     $(name + "Tab").classList.toggle("active", state.workspace === name);
@@ -6029,7 +6096,46 @@ function renderWorkspace() {
   if (musicBrainz) renderMusicBrainzWorkspace();
   renderPanes(); renderReview();
   requestAnimationFrame(() => { fitReviewToViewport(); updateBiographyToggle(); });
-  restoreScroll(SCROLL_SURFACES);
+  restoreScroll(surfaces);
+}
+function refreshAlbumRows(albumId) {
+  if (!state.artist || state.libraryMode !== "artists" || state.libraryLoading ||
+      $("albumSearch").value.trim() || state.mediaExcludedStates.size ||
+      !libraryArtistRow(state.artist.id)) return renderLibrary();
+  const list = $("artistList");
+  const artist = state.artist;
+  const album = artist.albums.find(a => a.id === albumId);
+  const row = album && list.querySelector('.album-child[data-album-id="' + CSS.escape(String(albumId)) + '"]');
+  if (!row) {
+    // A collapsed or virtualized list has no child node to patch.
+    refreshLibraryArtistRow(artist.id);
+    return;
+  }
+  refreshLibraryArtistRow(artist.id);
+  const thumb = row.querySelector(".library-thumb");
+  const next = albumArtworkNode(album, "library-thumb", "", "library-thumb", false, thumb);
+  if (next !== thumb) thumb?.replaceWith(next);
+  applyAlbumFileListName(row, album, artist);
+  for (const orbit of list.querySelectorAll(".library-row > .status-orbit")) {
+    const owner = orbit.parentNode.dataset;
+    const selected = state.mediaSelected.has(owner.albumId || owner.artistId);
+    orbit.classList.toggle("selected", selected);
+    const marker = selected ? "●" : "○";
+    if (orbit.textContent !== marker) orbit.textContent = marker;
+  }
+}
+function renderAlbumSelection() {
+  // The Artist grid is off-screen. Returning to the overview projects
+  // the latest evidence. No transient Artist screen or scroll restoration.
+  refreshAlbumRows(state.album.id);
+  renderSources(); renderCandidates(); renderWorkspace();
+}
+function measureAlbumPaint(request, start) {
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (request !== state.selectionRequest || document.hidden) return;
+    const elapsed = Math.round(performance.now() - start);
+    responsiveness.record("album_frame", elapsed);
+  }));
 }
 function renderAll() {
   renderLibrary(); renderHero(); renderSources(); renderCandidates(); renderWorkspace();
@@ -6401,7 +6507,17 @@ async function chooseArtist(id, select = true, announce = true) {
     }
   }
 }
+// The current album remains visible (and read-only) until its replacement
+// is ready. The navigation list stays live so a newer click can supersede it.
+let albumSelectionController = null;
+function lockAlbumEditor(loading) {
+  for (const id of ["taskEditor", "albumActions"]) {
+    const el = $(id);
+    if (el) el.inert = loading;
+  }
+}
 async function chooseAlbum(id, toggleFallback = false) {
+  if (state.incomingAlbum) return;
   const searchId = allTracksSearchId();
   if (searchId) await stopCandidateWork(job => job.id === searchId);
   if (state.launchActive || state.queuedDecision?.jobKind === "comp"
@@ -6412,7 +6528,11 @@ async function chooseAlbum(id, toggleFallback = false) {
   }
   const request = ++state.selectionRequest;
   if (typeof displayProfiles !== "undefined") displayProfiles.enter("album");
-  const pending = {id, request, ready: loadSelectedAlbum(id, toggleFallback, request)};
+  albumSelectionController?.abort();
+  const controller = albumSelectionController = new AbortController();
+  const started = performance.now();
+  lockAlbumEditor(true);
+  const pending = {id, request, ready: loadSelectedAlbum(id, toggleFallback, request, controller.signal)};
   state.pendingAlbumSelection = pending;
   let findMissing = false;
   try {
@@ -6422,6 +6542,10 @@ async function chooseAlbum(id, toggleFallback = false) {
   } finally {
     if (state.pendingAlbumSelection === pending) {
       state.pendingAlbumSelection = null;
+      albumSelectionController = null;
+      lockAlbumEditor(false);
+      if (request === state.selectionRequest && state.album?.id === id)
+        measureAlbumPaint(request, started);
       if (request === state.selectionRequest && state.editorMode === "fallback" && !state.album) renderHero();
     }
   }
@@ -6458,33 +6582,34 @@ async function loadEmbeddedDetails(album, request) {
   renderEmbeddedDetails();
   artEditor.saveLabel();
 }
-async function loadSelectedAlbum(id, toggleFallback, request) {
+async function loadSelectedAlbum(id, toggleFallback, request, signal) {
   albumReadback?.abort();
   await cancelActiveCompWork();
   if (request !== state.selectionRequest) return;
   ++state.searchRequest;
   const collapse = toggleFallback && state.editorMode === "fallback" && state.album?.id === id;
-  clearFocusCandidates(); resetFocusAdjustments();
-  state.reviewCleared = false;
-  state.album = null; state.editorMode = collapse || state.libraryMode === "fallback" ? "fallback" : "album"; state.workspace = "find";
+  const priorArtist = state.artist;
+  const local = state.libraryMode === "artists" && albumInCurrentArtistContext(id)
+    && !state.compReportVisible && !artistArtworkActive();
   if (collapse) {
+    clearFocusCandidates(); resetFocusAdjustments();
+    state.album = null; state.workspace = "find"; state.reviewCleared = false;
     renderAll();
     setStatus("Fallback library ready");
     return;
   }
-  if (state.editorMode === "fallback") renderHero();
-  renderSources(); renderCandidates(); renderWorkspace();
-  setStatus(state.editorMode === "fallback" ? "Loading COMP Report…" : "Loading album and existing cover…", "busy");
+  setStatus(state.libraryMode === "fallback" ? "Loading COMP Report…" : "Loading album and existing cover…", "busy");
   try {
-    const album = await api("/api/album?id=" + encodeURIComponent(id) + "&part=preview", {priority: "high"});
+    const album = await api("/api/album?id=" + encodeURIComponent(id) + "&part=preview", {priority: "high", signal});
     if (request !== state.selectionRequest) return;
+    if (album.id !== id) throw new Error("The selected album changed. Reload the album.");
     const fallback = Boolean(album.fallback || ["fallback", "misc-curated"].includes(album.library_group));
     // Featured, soundtrack, Various Artists, and COMP cards belong to the
     // currently displayed artist projection even when the physical album is
     // owned by another catalog artist.  Keep that artist context on click.
     if (!fallback && (!album.library_group || album.library_group === "artist")
         && !albumInCurrentArtistContext(id) && state.artist?.id !== album.artist_id) {
-      const overview = await api("/api/artist/overview?id=" + encodeURIComponent(album.artist_id))
+      const overview = await api("/api/artist/overview?id=" + encodeURIComponent(album.artist_id), {signal})
         .catch(error => {
           if (error.httpStatus !== 404) throw error;
           return null;
@@ -6495,8 +6620,10 @@ async function loadSelectedAlbum(id, toggleFallback, request) {
       state.compAlbums = overview?.comp_albums || [];
       if (overview) scheduleArtistMetadata(overview.artist.id);
     }
-    const tracks = fallback ? await api("/api/fallback/tracks?id=" + encodeURIComponent(id)) : [];
+    const tracks = fallback ? await api("/api/fallback/tracks?id=" + encodeURIComponent(id), {signal}) : [];
     if (request !== state.selectionRequest) return;
+    clearFocusCandidates(); resetFocusAdjustments();
+    state.reviewCleared = false;
     publishAlbumStatus(album);
     state.album = album; state.editorMode = fallback ? "fallback" : "album"; state.workspace = "find";
     state.fallbackTracks = tracks.map(retainVerifiedCompTrack).sort(compareCompTrackFiles);
@@ -6509,7 +6636,8 @@ async function loadSelectedAlbum(id, toggleFallback, request) {
     resetCandidateFilters();
     if (!fallback) updateSourceCounts("cover", state.candidates);
     const resumed = !fallback && typeof displayProfiles !== "undefined" && displayProfiles.resumeEdit();
-    renderAll();
+    if (!fallback && local && priorArtist === state.artist) renderAlbumSelection();
+    else renderAll();
     auditEvent("selection-change", fallback ? "comp-album" : "album", {scope: {artist_id: state.artist?.id || album.artist_id, album_id: album.id}, details: {library_mode: state.libraryMode}});
     setStatus(fallback ? `COMP ready · ${tracks.length} tracks · ${tracks.filter(item => !item.completed).length} pending · validating recorded thumbnails`
       : "Loaded " + album.artist_name + " · " + album.name + " · " + album.tracks + " tracks");
@@ -6596,7 +6724,10 @@ async function loadArtistMetadata(id, refresh = false) {
       updateSourceCounts("artist", state.candidates);
       renderCandidates();
     }
-    state.artistMetadata = metadata; renderArtistSelection(); renderHero(); renderSources(); renderCandidateLaunchControl();
+    state.artistMetadata = metadata;
+    if (state.editorMode === "album" && state.album && !refresh) refreshAlbumRows(state.album.id);
+    else { renderArtistSelection(); renderHero(); }
+    renderSources(); renderCandidateLaunchControl();
     if (metadata.overview_retry_seconds) {
       clearTimeout(artistOverviewTimer);
       const selection = state.selectionRequest;

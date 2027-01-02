@@ -24,6 +24,79 @@ def reply(status, data=None, **headers):
     return result
 
 
+class LiveBatchEvidence(TestCase):
+    def test_live_reuse_rechecks_each_related_song_and_discards_changed_scope(self):
+        from webgui import navidrome_api, navidrome_library as nd
+
+        rows = [
+            dict(id=key, libraryId=1, albumId=key, path=key + "/track.mp3", album=key, title=title,
+                 artistId="a", artist="Singer", albumArtistId="a", albumArtist="Singer",
+                 participants={"artist": [{"id": "a", "name": "Singer"}]}, compilation=key != "source")
+            for key, title in [("first", "Song"), ("other", "Song"), ("source", "Song"), ("third", "Unrelated")]
+        ]
+        catalog = Mock(navidrome_connected=True)
+        catalog.navidrome_directory = Mock(
+            music=Path("music"), scope="house:1", comp_folder="Comp", identities={"a": "a"},
+            artists={"a": {"name": "Singer"}}, conflicting_credits=set(),
+            track_locations={r["id"]: ("nd:house:1:" + r["id"], r["path"]) for r in rows})
+        catalog._read_thumbnail_credential.return_value = dict(server_url="https://fixture.invalid",
+                                                           username="test", password="private")
+        scan = {"scanning": False, "lastScan": 10, "count": 4}
+        catalog._navidrome_call.return_value = {"scanStatus": scan}
+        session = self.enterContext(patch.object(navidrome_api, "Session")).return_value.__enter__.return_value
+        session.headers = {}
+        session.post.return_value = reply(200, {"token": "temporary"})
+        requests_made = []
+
+        def songs(url, params, **kwargs):
+            ids = params.get("id")
+            requests_made.append(ids)
+            result = [r for r in rows if not ids or r["id"] in ids]
+            return reply(200, result, **{"X-Total-Count": str(len(result))})
+
+        session.get.side_effect = songs
+        batch = {}
+        initial = nd.comp_directory(catalog, ["first"], batch=batch)
+        self.assertIs(nd.comp_directory(catalog, ["other"], batch=batch), initial)
+        self.assertEqual(requests_made, [["first"], None, ["first", "other", "source"]])
+        self.assertEqual(session.post.call_count, 1)
+        rows[2]["title"] = "Different song"
+        refreshed = nd.comp_directory(catalog, ["other"], batch=batch)
+        self.assertIsNot(refreshed, initial)
+        self.assertEqual(refreshed.rows["source/track.mp3"]["title"], "Different song")
+        scan["lastScan"] += 1
+        self.assertIsNot(nd.comp_directory(catalog, ["first"], batch=batch), refreshed)
+        nd.comp_directory(catalog, ["other"], batch={})
+        self.assertEqual(session.post.call_count, 2)
+        session.get.side_effect = None
+        session.get.return_value = reply(503, {"error": "private"})
+        with patch.object(nd.core, "debug_log") as debug, self.assertRaises(ValueError):
+            nd.comp_directory(catalog, ["other"], batch=batch)
+        self.assertFalse(batch)
+        message = debug.call_args.args[0]
+        self.assertIn("stage=id http=503", message)
+        self.assertNotIn("private", message)
+        self.assertNotIn("temporary", message)
+
+    def test_incoming_download_metadata_is_bounded_to_its_album(self):
+        from webgui.jobs import ScanPreview
+
+        services = Mock()
+        services.catalog.image.side_effect = lambda path: "/api/image/" + path
+        preview = ScanPreview("scan", services)
+        preview.begin("album", 0)
+        candidate = Mock(width=1500, height=1200, format="jpg")
+        for i in range(60):
+            preview.finish("iTunes", str(i), candidate=candidate)
+        result = preview.snapshot(0)
+        self.assertEqual(len(result["images"]), 8)
+        self.assertEqual(len(result["available"]), 50)
+        self.assertEqual(set(result["available"][0]), {"image", "width", "height", "kind", "format", "source"})
+        preview.begin("next", 1)
+        self.assertIsNone(preview.snapshot(0))
+        self.assertEqual(preview.snapshot(1)["available"], [])
+
+
 class ProviderRequests(TestCase):
     def setUp(self):
         self.clock = self.enterContext(patch.object(providers, "time"))
