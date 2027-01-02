@@ -830,7 +830,7 @@ const displayProfiles = (() => {
         item.style.setProperty("--embed-frame", classificationColor("frame_error", "album_frame") || "transparent");
         item.style.setProperty("--embed-dot", classificationColor("dot_error", "album_dot") || "transparent");
       }
-      const signature = JSON.stringify([album.id, album.name, imageSource(albumCardSource(album)), selected, status, album.tracks]);
+      const signature = JSON.stringify([album.id, album.name, imageSource(albumTileSource(album, true)), selected, status, album.tracks]);
       if (item.disabled !== (locked || selected)) item.disabled = locked || selected;
       if (item.dataset.signature === signature) return;
       item.dataset.signature = signature;
@@ -851,7 +851,7 @@ const displayProfiles = (() => {
     }
   }
   function albumTiles(host, albums, title) {
-    const key = JSON.stringify(albums.map(a => [a.id, a.name, imageSource(albumTileSource(a))]));
+    const key = JSON.stringify(albums.map(a => [a.id, a.name, albumCardSource(a), imageSource(albumTileSource(a))]));
     if (host.dataset.items === key) return;
     host.dataset.items = key;
     host.replaceChildren();
@@ -1269,6 +1269,7 @@ const displayProfiles = (() => {
       if (report) requestAnimationFrame(() => requestAnimationFrame(revealTrack));
     }
     lastTrack = key;
+    albumMotion.sync();
     placeReportActions();
     if (changed || music !== ($("taskChoices").dataset.music === "true")) {
       $("taskChoices").scrollTop = 0;

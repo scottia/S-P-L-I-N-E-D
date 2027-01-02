@@ -605,7 +605,9 @@ def check_animated_album_preview(browser):
       state.artist={id:"artist",name:"Artist",albums:[state.album]};
       const check=(card,preview=card)=>{
         renderHero();renderPanes();renderReview();displayProfiles.sync();
-        const tile=size=>card.replace("&still=1","&tile="+size+"&still=1");
+        // The grid is hidden while reviewing an album. Only the active
+        // selected preview should request the full original here.
+        const tile=size=>imageSource(state.album.cover+"&tile="+size);
         for (const [selector,expected] of [["#albumGrid .album-card-picture img",tile("card")],
             ["#albumReviewRows img",tile("small")],["#selectedFrame img",preview],["#albumPane img",preview]]) {
           const src=document.querySelector(selector)?.getAttribute("src");
@@ -641,6 +643,120 @@ def check_animated_album_preview(browser):
          albumCardSource({...state.album,fallback:true,comp_thumbnail:"comp"})!=="comp")
         throw Error("animation escaped into a static card");
     }""")
+    assert not errors, errors
+    page.close()
+
+
+def check_visible_album_motion(browser):
+    """Original WebPs belong to visible cards and the current editor only."""
+    from io import BytesIO
+    from PIL import Image
+
+    frames = [Image.new("RGB", (24, 24), color) for color in ("red", "blue")]
+    webp = BytesIO()
+    frames[0].save(webp, "WEBP", save_all=True, append_images=frames[1:], duration=100, loop=0)
+    page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
+    page.set_default_timeout(6000)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+
+    def serve_motion(route):
+        url = route.request.url
+        if "/api/image/fresh?motion=" in url and "&tile=" not in url and "&still=" not in url:
+            if url.endswith("=broken"):
+                return route.fulfill(status=404, body="")
+            return route.fulfill(content_type="image/webp", body=webp.getvalue())
+        return serve(route)
+
+    page.route("**/*", serve_motion)
+    page.goto("http://localhost/")
+    page.wait_for_function("() => typeof chooseAlbum==='function' && !!state.server")
+    page.evaluate("""() => {
+      document.body.className='authenticated';
+      state.libraryReady=false;state.libraryLoading=false;
+      state.libraryMode='artists';state.editorMode='artist';
+      state.server={authenticated:true,mode:"write",animate_webp_preview:true};
+      const albums=Array.from({length:25},(_,i)=>{
+        const animated_cover=i<10?'/api/image/fresh?motion='+i:null;
+        const still=i===0 || i>=10?'/api/image/fresh?poster='+i:null;
+        return {id:'a'+i,name:'Album '+String(i).padStart(2,'0'),artist_id:'a',artist_name:'Demo',
+          library_group:'artist',tracks:10,cover:still||animated_cover,cover_found:true,static_cover:still,
+          animated_cover,animated_webp:!!animated_cover,static_cover_found:!!still,
+          candidates:animated_cover?[{name:"cover.webp",image:animated_cover,animated:true}]:[],
+          embedded_meta:{},status:'processed',embedded:10,embedded_validation:'verified'};
+      });
+      state.artist={id:'a',name:'Demo',portrait:'/fresh',albums,navidrome_connected:true};
+      state.artists=[{id:'a',name:'Demo',albums:25}];
+      markSelectedArtist(state.artist);
+      state.csrf="test";window.metrics=[];
+      const priorFetch=window.fetch;
+      window.fetch=async(url,opts)=>{
+        if(url==="/api/audit/events")metrics.push(JSON.parse(opts.body));
+        if(url.startsWith('/api/album?'))return Response.json(albums.find(a=>a.id===new URL(url,location.href).searchParams.get('id')));
+        if(url==='/api/jobs')return Response.json([]);
+        return priorFetch(url,opts);
+      };
+      window.liveCards=()=>[...document.querySelectorAll('#albumGrid img')].filter(img=>
+        img.src.includes('?motion=') && !img.src.includes('tile=') && !img.src.includes('still='));
+      window.cardImage=id=>document.querySelector('#albumGrid [data-album-id="'+id+'"] .album-card-picture img');
+      renderAll();displayProfiles.sync();
+    }""")
+    page.wait_for_function("()=>liveCards().length>0 && liveCards().every(img=>img.naturalWidth===24)")
+    assert page.evaluate("""()=>liveCards().length<10 &&
+      [...document.querySelectorAll('#artistList .album-child img')].filter(i=>i.src.includes('tile=small')).length===25""")
+    page.evaluate("()=>cardImage('a24').scrollIntoView({block:'center'})")
+    page.wait_for_function("()=>!liveCards().length")
+    page.evaluate("()=>cardImage('a1').scrollIntoView({block:'center'})")
+    page.wait_for_function("()=>liveCards().includes(cardImage('a1'))")
+    page.evaluate("""async()=>{
+      await chooseAlbum('a1');displayProfiles.sync();
+    }""")
+    page.wait_for_function("""()=>!liveCards().length && $("albumReviewRows").querySelectorAll('img').length===25
+      && ![...$("albumGrid").querySelectorAll("img")].some(img=>img.currentSrc.includes('?motion=') &&
+        !img.currentSrc.includes('tile='))""")
+    assert page.evaluate("""()=>[...$("albumReviewRows").querySelectorAll('img')].every(i=>i.src.includes("tile=small"))
+      && ![...recentOverviewArtwork.values()].some(i=>i.src.includes("?motion="))""")
+    page.evaluate("""()=>{
+      const jpg={name:"cover.jpg",image:"/api/image/fresh?saved",width:1200,height:1200};
+      publishAlbumStatus({...state.album,cover:jpg.image,static_cover:jpg.image,static_cover_found:true,
+        cover_meta:jpg,candidates:[jpg,...state.album.candidates]});
+      showSavedCover();displayProfiles.sync();
+    }""")
+    assert page.evaluate("""()=>document.querySelector('#albumReviewRows [aria-current="true"] img').src.includes('?saved&tile=small')
+      && document.querySelector('#selectedFrame img').src.endsWith('?motion=1') && coverPayload().image.endsWith('?saved')""")
+    page.evaluate("""()=>{
+      window.dispatchEvent(new Event('pagehide'));
+      if (document.querySelector('#selectedFrame img[src], #albumPane img[src]'))
+        throw Error("hidden editor retained a full animation");
+      window.dispatchEvent(new Event('pageshow'));
+      if (!document.querySelector('#selectedFrame img').src.endsWith('?motion=1'))
+        throw Error("returning to the selected album lost its animation");
+      state.editorMode='artist';state.album=null;renderAll();displayProfiles.sync();
+      cardImage('a1').scrollIntoView({block:'center'});
+    }""")
+    page.wait_for_function("()=>liveCards().includes(cardImage('a1')) && cardImage('a1').naturalWidth===24")
+    assert page.evaluate("""()=>!document.querySelector('#albumPane img[src*="motion="], #selectedFrame img[src*="motion="]')""")
+    page.evaluate("()=>window.dispatchEvent(new Event('pagehide'))")
+    assert page.evaluate("()=>!liveCards().length")
+    page.evaluate("()=>window.dispatchEvent(new Event('pageshow'))")
+    page.wait_for_function("()=>liveCards().includes(cardImage('a1'))")
+    page.evaluate("""()=>{
+      state.server.animate_webp_preview=false;renderHero();displayProfiles.sync();
+    }""")
+    page.evaluate("()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
+    assert page.evaluate("()=>!liveCards().length && cardImage('a1').src.includes('?saved&tile=card')")
+    page.evaluate("""()=>{
+      state.server.animate_webp_preview=true;
+      state.artist.albums[1].animated_cover='/api/image/fresh?motion=broken';
+      renderHero();displayProfiles.sync();
+    }""")
+    page.wait_for_function("""()=>!albumMotion.get(cardImage('a1')) && cardImage('a1').src.includes('?saved&tile=card')
+      && cardImage('a1').naturalWidth>0""")
+    page.evaluate("()=>responsiveness.flush()")
+    assert page.evaluate("""()=>metrics.some(m=>m.details?.animation_error?.count===1 &&
+      !m.details.image_error && !JSON.stringify(m).includes('motion='))""")
+    if page.evaluate("()=>PerformanceObserver.supportedEntryTypes.includes('resource')"):
+        assert page.evaluate("()=>metrics.some(m=>m.details?.animation?.count>0 && m.details?.tile?.count>0)")
     assert not errors, errors
     page.close()
 
@@ -1497,6 +1613,7 @@ def exercise(browser):
     check_review_navigation(browser)
     check_album_assist(browser)
     check_animated_album_preview(browser)
+    check_visible_album_motion(browser)
     check_album_embedding(browser)
     check_batch_embedding(browser)
     check_status_channels(browser)

@@ -272,6 +272,18 @@ function auditEvent(action, subject, values = {}) {
 // Keep only aggregate counters, never keys, input values or DOM targets.
 const responsiveness = (() => {
   let samples = {}, pending = new Map(), timer = 0;
+  // Resource Timing has no DOM target. Remember just recent original URLs
+  // locally, so cached, failed and completed requests use the same category.
+  const animations = new Set();
+  function animation(src) {
+    animations.delete(src);
+    animations.add(src);
+    if (animations.size > 128) animations.delete(animations.values().next().value);
+  }
+  function imageKind(url) {
+    if (url.includes("tile=") || url.includes("comp_preview=")) return "tile";
+    return animations.has(url.slice(location.origin.length)) ? "animation" : "image";
+  }
   function flush() {
     clearTimeout(timer);
     timer = 0;
@@ -320,15 +332,15 @@ const responsiveness = (() => {
       for (const entry of list.getEntries()) {
         if (entry.entryType === "longtask") record("stall", entry.duration);
         else if (entry.initiatorType === "img" && entry.name.startsWith(location.origin + "/api/"))
-          record(entry.name.includes("tile=") || entry.name.includes("comp_preview=") ? "tile" : "image", entry.duration);
+          record(imageKind(entry.name), entry.duration);
       }
     }).observe({entryTypes: types});
   }
   document.addEventListener("error", event => {
     if (event.target?.tagName === "IMG" && event.target.currentSrc?.startsWith(location.origin + "/api/"))
-      record("image_error", 0);
+      record(imageKind(event.target.currentSrc) + "_error", 0);
   }, true);
-  return {flush, record};
+  return {flush, record, animation};
 })();
 
 function node(tag, className = "", text) {
@@ -377,6 +389,10 @@ function image(src, className = "", alt = "", eager = false) {
   const element = node("img", className);
   element.alt = alt; element.loading = eager ? "eager" : "lazy";
   element.decoding = "async";
+  if (src && src === state.album?.animated_cover && state.server?.animate_webp_preview) {
+    element.dataset.albumWebp = src;
+    responsiveness.animation(src);
+  }
   element.src = imageSource(src);
   if (eager) element.fetchPriority = "high";
   element.draggable = false; return element;
@@ -1312,7 +1328,7 @@ function renderLibraryContents() {
         const button = node("button", "library-row album-search-result"); button.type = "button";
         button.dataset.albumId = String(album.id);
         applyAlbumFileListName(button, album);
-        const thumb = album.cover ? libraryThumbnail(album.cover, "library-thumb", album.name + " cover")
+        const thumb = album.cover ? albumArtworkNode(album, "library-thumb", album.name + " cover")
           : node("span", "library-thumb", String(album.name || "?").slice(0, 1).toUpperCase());
         const copy = node("span", "row-copy");
         copy.append(node("strong", "", album.name), node("small", "", [album.artist_name, album.year].filter(Boolean).join(" · ")));
@@ -1864,11 +1880,13 @@ function albumRow(album, child) {
 // COMP cards can have no static cover. Re-rendering progress must not
 // request that same missing image on every tick. Allow a later retry.
 const missingAlbumThumbnails = new Map();
+function albumCardAnimation(album) {
+  return album?.library_group === "artist" && !album.fallback && state.server?.animate_webp_preview
+    ? album.animated_cover : null;
+}
 function albumCardSource(album) {
   if (album?.fallback || ["fallback", "misc-curated"].includes(album?.library_group)) return album.comp_thumbnail;
-  if (album?.library_group === "artist" && state.server?.animate_webp_preview && album.animated_cover)
-    return album.animated_cover;
-  return album?.cover;
+  return albumCardAnimation(album) || album?.cover;
 }
 
 // Animation is a display preference. An explicit candidate, edit or upscale
@@ -1882,26 +1900,112 @@ function currentAlbumAnimation() {
 }
 
 function albumTileSource(album, small = false) {
-  const src = albumCardSource(album);
-  if (!src || src === album.animated_cover && state.server?.animate_webp_preview) return src;
+  // Both lists and inactive cards use a still. When there is only a
+  // WebP, the tile endpoint decodes its first frame.
+  const src = album.animated_cover && album.library_group === "artist" && !album.fallback
+    ? album.static_cover || album.cover || album.animated_cover : albumCardSource(album);
+  if (!src) return src;
   if (!src.startsWith("/api/image/") && !src.startsWith("/api/album/thumbnail?")) return src;
   return src + (src.includes("?") ? "&" : "?") + "tile=" + (small ? "small" : "card");
 }
+
+// Keep one image element per card. Only an intersecting Artist card may
+// replace its poster with the original. Never change album.cover or the
+// selected artwork when the card scrolls out or the editor opens.
+const albumMotion = (() => {
+  const cards = new Map();
+  let hidden = document.hidden;
+  function play(img, visible) {
+    const card = cards.get(img);
+    if (!card) return;
+    const active = visible && !hidden && img.isConnected && !img.closest("[hidden]");
+    const next = active ? card.original : card.poster;
+    if (img.getAttribute("src") === next) return;
+    if (active) responsiveness.animation(next);
+    img.src = next;
+  }
+  const observer = typeof IntersectionObserver === "undefined" ? null :
+    new IntersectionObserver(entries => {
+      for (const entry of entries)
+        play(entry.target, entry.isIntersecting && entry.intersectionRatio > 0);
+    }, {threshold: [0, 0.001]});
+  function release(img) {
+    observer?.unobserve(img);
+    cards.delete(img);
+    img.removeAttribute("src");
+  }
+  function sync() {
+    for (const [img, card] of cards) {
+      if (!img.isConnected) release(img);
+      else if (!observer) {
+        const bounds = img.getBoundingClientRect();
+        play(img, bounds.bottom > 0 && bounds.top < innerHeight && bounds.right > 0 && bounds.left < innerWidth);
+      } else if (img.getAttribute("src") === card.original && (hidden || img.closest("[hidden]"))) {
+        play(img, false);
+      }
+    }
+    // The adaptive workspace retains the editor between tasks. A hidden
+    // original can be dropped without disturbing an edit or an upscale.
+    for (const img of [$("selectedFrame").firstElementChild, $("albumPane").firstElementChild]) {
+      if (img?.tagName !== "IMG") continue;
+      const src = img.getAttribute("src");
+      const original = img.dataset.albumWebp;
+      if (!original || (src && src !== original)) continue;
+      if (hidden || $("taskEditor").hidden || state.editorMode !== "album") {
+        if (src) img.removeAttribute("src");
+      } else if (!src && original === state.album?.animated_cover && state.server?.animate_webp_preview) {
+        img.src = original;
+      }
+    }
+  }
+  function visibility(value) {
+    hidden = value;
+    if (hidden) observer?.disconnect();
+    sync();
+    if (!hidden) for (const img of cards.keys()) observer?.observe(img);
+  }
+  if (!observer) {
+    let frame;
+    const schedule = () => {
+      frame ||= requestAnimationFrame(() => { frame = 0; sync(); });
+    };
+    window.addEventListener("scroll", schedule, {capture: true, passive: true});
+    window.addEventListener("resize", schedule);
+  }
+  document.addEventListener("visibilitychange", () => visibility(document.hidden));
+  window.addEventListener("pagehide", () => visibility(true));
+  window.addEventListener("pageshow", () => visibility(document.hidden));
+  function watch(img, original, poster) {
+    cards.set(img, {original, poster});
+    if (!hidden) observer?.observe(img);
+  }
+  return {watch, sync, release, get: img => cards.get(img)};
+})();
+
 function albumArtworkNode(album, className, alt, placeholderClass = className, eager = false, previous = null) {
   const placeholder = () => node("span", `${placeholderClass} album-artwork-placeholder`.trim(), "🎵");
   const source = albumTileSource(album, !!className);
   if (!source) return placeholder();
-  if (previous?.getAttribute("src") === imageSource(source) && (!previous.complete || previous.naturalWidth > 0)) {
+  const original = className ? null : albumCardAnimation(album);
+  const motion = albumMotion.get(previous);
+  const poster = imageSource(source);
+  const reusable = motion ? motion.original === original && motion.poster === poster :
+    !original && previous?.getAttribute("src") === poster && (!previous.complete || previous.naturalWidth > 0);
+  if (reusable) {
     previous.alt = alt;
     return previous;
   }
   const thumbnail = typeof source === "string" && source.startsWith("/api/album/thumbnail?");
   if (thumbnail && missingAlbumThumbnails.get(source) > Date.now()) return placeholder();
   const artwork = image(source, className, alt, eager);
+  if (original) albumMotion.watch(artwork, original, poster);
   artwork.addEventListener("error", () => {
-    if (source === album.animated_cover && album.cover && album.cover !== source) {
-      artwork.src = imageSource(album.cover);
-      artwork.addEventListener("error", () => artwork.replaceWith(placeholder()), {once: true});
+    if (!artwork.hasAttribute("src")) return;
+    const card = albumMotion.get(artwork);
+    if (card) {
+      if (artwork.getAttribute("src") !== card.original) return;
+      albumMotion.release(artwork);
+      artwork.src = card.poster;
       return;
     }
     if (thumbnail && artwork.isConnected) {
@@ -1911,7 +2015,7 @@ function albumArtworkNode(album, className, alt, placeholderClass = className, e
       }
     }
     artwork.replaceWith(placeholder());
-  }, {once: true});
+  });
   return artwork;
 }
 
@@ -2500,6 +2604,7 @@ function albumGridArtwork(grid) {
   for (const [id, image] of current) {
     if (!id || !image?.naturalWidth || !image.naturalHeight) continue;
     recentOverviewArtwork.delete(id);
+    if (albumMotion.get(image)) continue;
     recentOverviewArtwork.set(id, image);
   }
   let pixels = Array.from(recentOverviewArtwork.values()).reduce(
@@ -2755,7 +2860,7 @@ function renderOverviewCards(albums, artist, compIds, emptyMessage) {
     const stagedForEmbedding = albumEmbedIsStaged(album.id);
     const kind = albumDisplayBannerKind(album, artist, cardState), bannerStyle = albumBannerStyle(kind);
     const signature = JSON.stringify([album.name, album.year, album.album_mbid, rated,
-      kindIsComp, kindIsComp && state.compReportLoading, imageSource(albumTileSource(album)),
+      kindIsComp, kindIsComp && state.compReportLoading, albumCardSource(album), imageSource(albumTileSource(album)),
       cardState, stagedForEmbedding, bannerStyle, mediaPolicyColor("orange"), mediaPolicyColor("purple")]);
     const slot = grid.children[position++] || null;
     if (old?.cardSignature === signature && (!rated || old.ratingOwner === (state.artist || state.album))
