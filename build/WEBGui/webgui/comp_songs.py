@@ -128,7 +128,7 @@ def collections(rows, track, duration, market, *, credits=()):
             if credits:
                 if not _matches(track, artist, song, credits):
                     continue
-            elif not (core.itunes_article_variant(artist, track.artist) and _matches(track, track.artist, song)):
+            elif not (core.itunes_credit_variant(artist, track.artist) and _matches(track, track.artist, song)):
                 continue
         owner = _name(row.get("collectionArtistName")) or artist
         if not key.isdecimal():

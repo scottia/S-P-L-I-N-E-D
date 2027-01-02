@@ -797,6 +797,40 @@ class ProviderRequests(TestCase):
         self.assertEqual([label["title"] for _, label in hits], ["Still on My Mind", "Charts"])
         self.assertIsNone(hint)
 
+    def test_shotgun_itunes_junior_credit_is_artwork_only_on_search_and_retry(self):
+        from webgui import comp_songs
+
+        artist, apple = "Jr. Walker & the All Stars", "Junior Walker & The All Stars"
+        track = Mock(artist=artist, title="Shotgun")
+        song = dict(artistName=apple, collectionName="Shotgun", collectionId=1611669231,
+                    trackName="Shotgun", trackTimeMillis=176627,
+                    artworkUrl100="https://is1.mzstatic.com/100x100bb.jpg")
+        comp = dict(song, artistName=artist, collectionId=1, collectionName="Sports Jams",
+                    collectionArtistName="Various Artists", trackTimeMillis=184267)
+        wrong = [dict(song, collectionId=2, artistName="Junior Walker"),
+                 dict(song, collectionId=3, artistName=apple + " & Guest"),
+                 dict(song, collectionId=4, artistName="Jrue Walker & The All Stars"),
+                 dict(song, collectionId=5, trackName="Shoot Your Shot")]
+        self.http.get.return_value = reply(200, {"results": [comp, song, *wrong]})
+        with patch.object(core, "credential_file", side_effect=AssertionError("unexpected Last.fm")):
+            for retry in (False, True):
+                hits, hint = comp_songs.find(None, self.http, track, 179.827, ["itunes", "lastfm"], "US", retry=retry)
+                self.assertEqual([ref.id for ref, _ in hits], ["1611669231", "1"])
+                self.assertEqual(hits[0][1]["group"], "Artist Releases")
+                self.assertIn("Credit variant · review", hits[0][1]["edition"])
+                self.assertIn("-3.2s", hits[0][1]["edition"])
+                self.assertIsNone(hint)
+        self.assertEqual(self.http.get.call_count, 2)
+        self.assertFalse(comp_songs._matches(track, apple, track.title))
+        self.assertFalse(comp_songs.collections([song], track, 177, "US", credits=(artist, "Guest")))
+        self.assertFalse(core.itunes_album_match(apple, "Shotgun Live", artist, "Shotgun"))
+        self.assertFalse(core.itunes_album_match("Junior Walker", "Shotgun", artist, "Shotgun"))
+        self.http.get.return_value = reply(200, {"results": [song]})
+        release = core.Release("", track.title, track.artist, None, None)
+        refs = core.discover_itunes(self.http, None, {}, release, allow_siblings=False)
+        self.assertEqual([ref.id for ref in refs], ["1611669231"])
+        self.assertEqual((release.artist_credit, track.artist), (artist, artist))
+
     def test_zombies_single_is_available_from_both_album_and_comp_discovery(self):
         from webgui import comp_songs
         title = "Time of the Season"
