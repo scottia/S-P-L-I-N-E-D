@@ -33,8 +33,9 @@ def album_search_retry_notice(event, payload):
 class AlbumSearchActivity:
     """Progress and cooperative cancellation for one session's direct request."""
 
-    def __init__(self):
+    def __init__(self, preview=None):
         self.message = None
+        self.preview = preview
         self.stop_event = threading.Event()
 
     def emit(self, event, payload):
@@ -89,9 +90,14 @@ class ScanPreview:
         if row["id"] != self.job_id or row["state"] != "running":
             return
         progress = row["progress"]
+        snapshot = self.snapshot(progress.get("completed"))
+        if snapshot:
+            progress["scan_preview"] = snapshot
+
+    def snapshot(self, position):
         with self.lock:
-            if self.album_id and self.position == progress.get("completed"):
-                progress["scan_preview"] = {
+            if self.album_id and self.position == position:
+                return {
                     "album_id": self.album_id,
                     "sources": list(dict.fromkeys(self.active)),
                     "images": list(self.images),

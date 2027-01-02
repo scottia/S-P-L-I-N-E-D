@@ -466,6 +466,78 @@ class Postgres(unittest.TestCase):
         self.assertEqual(attempts, [3.25] * 3)
         self.assertEqual(audio.read_bytes(), before)
 
+    def test_single_album_uses_artist_discovery_with_scoped_progress_and_503_recovery(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        import requests
+        from webgui import provider_requests as providers
+        from webgui.services import core
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root / "v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        release = "dddddddd-dddd-4ddd-addd-dddddddddddd"
+        rows = navidrome_api(self, store)
+        rows[0].update(mbzAlbumId=release)
+        app = create_app(store, token=TOKEN, start_worker=False)
+        client = self.enterContext(TestClient(app))
+        enroll(client)
+        app.state.context.navidrome_imports.refresh(manual=True)
+        service = app.state.context.require()
+        service.runtime.cfg["sources"]["cover_sources"] = ["lastfm", "itunes", "navidrome"]
+        payload = {"id": "nd:house:1:Record", "search_id": "one", "single_album": True}
+        progress = "/api/search/album/progress?search_id="
+        started, resume = Event(), Event()
+        calls = []
+        image = BytesIO()
+        Image.new("RGB", (1500, 1500), "teal").save(image, format="JPEG")
+
+        def itunes(*args, **kwargs):
+            calls.append("itunes")
+            started.set()
+            resume.wait(10)
+            return [core.Ref("itunes", "123", "https://fixture.invalid/cover.jpg")]
+
+        def unavailable(http, config, cfg, mbid):
+            calls.append(mbid)
+            lookup = providers.current_musicbrainz_lookup()
+            lookup.exhausted_503 = True
+            lookup.failure = "MusicBrainz returned HTTP 503"
+            raise core.MusicBrainzUnavailable(lookup.failure)
+
+        def get(url, **kwargs):
+            self.assertEqual(url, "https://fixture.invalid/cover.jpg")
+            response = requests.Response()
+            response.status_code = 200
+            response._content = image.getvalue()
+            response._content_consumed = True
+            return response
+
+        self.enterContext(patch.object(core, "discover_navidrome", side_effect=lambda *a: calls.append("navidrome") or []))
+        self.enterContext(patch.object(core, "discover_itunes", side_effect=itunes))
+        self.enterContext(patch.object(core, "discover_lastfm", side_effect=lambda *a: calls.append("lastfm") or []))
+        self.enterContext(patch.object(core, "lookup_release", side_effect=unavailable))
+        self.enterContext(patch.object(core.Http, "get", side_effect=get))
+        with ThreadPoolExecutor(1) as pool:
+            future = pool.submit(client.post, "/api/search/album", json=payload)
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertNotIn("scan_preview", client.get(progress + "other").json())
+                preview = client.get(progress + "one").json()["scan_preview"]
+                self.assertEqual(preview["album_id"], payload["id"])
+                self.assertEqual(preview["sources"], ["iTunes"])
+            finally:
+                resume.set()
+            response = future.result(timeout=10)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(calls, ["navidrome", "itunes", "lastfm", release])
+        self.assertEqual([c["source"] for c in response.json()["candidates"]], ["iTunes"])
+        self.assertIn("503", response.json()["musicbrainz_retry"]["message"])
+        self.assertNotIn("scan_preview", client.get(progress + "one").json())
+        self.assertFalse(any(job["kind"] == "scan" for job in client.get("/api/jobs").json()))
+
     def test_stop_album_request_cancels_retries_providers_and_downloads(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Event
@@ -493,9 +565,10 @@ class Postgres(unittest.TestCase):
         archive = self.enterContext(patch.object(core, "discover_caa"))
         download = self.enterContext(patch.object(core, "download_candidates"))
         cancel = "/api/search/album/cancel"
-        for metadata in (True, False):
+        for metadata, single in ((True, False), (False, False), (True, True), (False, True)):
             started, release = Event(), Event()
-            payload = {"id": "nd:house:1:Record", "search_id": str(metadata), "musicbrainz_retry": metadata}
+            payload = {"id": "nd:house:1:Record", "search_id": str(metadata),
+                       "musicbrainz_retry": metadata, "single_album": single}
 
             def hold(*args, **kwargs):
                 started.set()

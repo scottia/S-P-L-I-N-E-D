@@ -5085,7 +5085,8 @@ function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
     && state.editorMode === "artist" && state.workspace !== "enhance";
   const label = skipping ? "SKIP ALBUM" : processing
     ? (state.launchStopping ? "STOPPING" : "STOP PROCESS") : artistBatchLaunch && adaptive ? "Artist Albums"
-    : artistCompLaunch || fallbackCompLaunch ? "LAUNCH COMP" : "LAUNCH";
+    : artistCompLaunch || fallbackCompLaunch ? "LAUNCH COMP"
+    : state.editorMode === "album" ? "Find Artwork" : "LAUNCH";
   if (button.textContent !== label) button.textContent = label;
   button.title = processing ? "Click to stop the active processing run"
     : artistBatchLaunch ? "Review the selected Artist's Albums" : "";
@@ -5225,7 +5226,9 @@ function renderCandidates() {
       ? state.server?.mode === "write" ? "Choose Find artwork to review matches for this track." : "Enable Live Write to change artwork."
     : candidateItems.length ? "No candidates match the filter."
     : $("partTabs") && artistArtworkActive() ? "Choose Find Images or Upload Art to add a portrait or banner."
-    : "Press LAUNCH to search artist art, or select an album to inspect folder art.")); return; }
+    : state.editorMode === "album" && state.albumSearchActive ? "No artwork found. Try MusicBrainz or Upload Art."
+    : state.editorMode === "album" ? "Choose Find Artwork to search for a cover, or Upload Art to use your own."
+    : "Select an album to inspect its artwork.")); return; }
   if (covers) return renderCoverList(grid, visible, decision);
   renderArtworkTiles(grid, visible, null);
 }

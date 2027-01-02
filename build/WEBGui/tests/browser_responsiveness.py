@@ -401,6 +401,96 @@ def check_status_channels(browser):
     page.close()
 
 
+def check_single_album_review(browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
+    page.set_default_timeout(4500)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/*", serve)
+    page.goto("http://localhost/")
+    page.wait_for_function("()=>typeof chooseAlbum==='function' && !!state.server")
+    page.evaluate("""()=>{
+      document.body.className="authenticated";
+      state.libraryReady=false;state.server={authenticated:true,mode:"write"};
+      state.libraryMode="artists";state.editorMode="artist";
+      const base={artist_id:"a",artist_name:"Earth, Wind & Fire",library_group:"artist",
+        album_mbid:"0c8656c9-e3c2-3c4e-8e32-0c29468e7330",tracks:10,candidates:[]};
+      const albums=[{...base,id:"first",name:"The Best of Earth, Wind & Fire, Volume 1"},
+        {...base,id:"second",name:"Other"}, {...base,id:"saved",name:"Existing",cover:"/fresh?existing"}];
+      state.artist={id:"a",name:base.artist_name,portrait:"/fresh",albums};
+      window.searches=[];window.stops=[];window.writes=[];window.queueActions=[];
+      const orig=window.fetch;
+      window.fetch=async(url,opts)=>{
+        if(url.startsWith("/api/album?")){
+          const id=new URL(url,location.href).searchParams.get("id");
+          return Response.json(albums.find(a=>a.id===id));
+        }
+        if(url==="/api/search/album"){
+          const data=JSON.parse(opts.body);
+          searches.push(data);
+          return new Promise(resolve=>{window.finishAlbumSearch=()=>resolve(Response.json({
+            candidates:[{name:"cover.jpg",kind:"cover",source:"Navidrome",acceptable:true,
+              image:"/api/image/fresh?"+data.id,width:1425,height:1425}],warnings:[]}))});
+        }
+        if(url.startsWith("/api/search/album/progress?"))return Response.json({message:"",scan_preview:{
+          album_id:searches.at(-1).id,sources:["iTunes"],images:[{source:"Navidrome",image:"/fresh"}]}});
+        if(url==="/api/search/album/cancel"){
+          stops.push(JSON.parse(opts.body).search_id);
+          return Response.json({cancelled:true});
+        }
+        if(url==="/api/artwork/cover"){
+          const data=JSON.parse(opts.body);
+          writes.push(data.album_id);
+          albums.find(a=>a.id===data.album_id).cover="/fresh?written";
+          return Response.json({});
+        }
+        if(url.startsWith("/api/jobs") && opts?.method==="POST")queueActions.push(url);
+        if(url==="/api/jobs")return Response.json([]);
+        return orig(url,opts);
+      };
+      renderAll();displayProfiles.sync();
+      window.openFirst=chooseAlbum("first");
+    }""")
+    page.locator("#arrivingArt figure").wait_for(state="visible")
+    assert page.locator("#taskEditor").is_hidden()
+    assert "Album 1 of 1 · The Best of Earth" in page.locator("#batchAlbum").inner_text()
+    assert "iTunes" in page.locator("#batchTransition").inner_text()
+    assert "Press LAUNCH" not in page.locator("body").inner_text()
+    page.evaluate("async()=>{finishAlbumSearch();await openFirst}")
+    page.locator("#candidateGrid .musicbrainz-existing-select").tap()
+    page.locator("#writeButton").tap()
+    page.wait_for_function("()=>!state.writePending && state.album?.cover==='/fresh?written'")
+    assert page.evaluate("state.editorMode==='album' && state.album.id==='first' && !state.albumSearchActive")
+    assert page.locator("#batchTransition").is_hidden()
+    page.locator("#nextAlbum").tap()
+    page.locator("#batchTransition").wait_for(state="visible")
+    page.locator("#displayStop").tap()
+    page.wait_for_function("()=>!processingBlocked() && !state.launchStopping")
+    # A late candidate cannot reopen the review after STOP.
+    page.evaluate("()=>finishAlbumSearch()")
+    page.locator("#taskEditor").wait_for(state="visible")
+    assert page.evaluate("""()=>state.album.id==="second" && !state.candidates.length &&
+      stops.length===1 && stops[0]===searches[1].search_id && !state.albumSearchActive""")
+    assert page.locator("#searchButton").inner_text() == "Find Artwork"
+    page.locator("#searchButton").tap()
+    page.wait_for_function("()=>searches.length===3")
+    page.evaluate("()=>finishAlbumSearch()")
+    page.locator("#candidateGrid .musicbrainz-existing-select").tap()
+    assert "Review waiting" in page.locator("#searchStatus").inner_text()
+    page.locator("#displayStop").tap()
+    page.wait_for_function("()=>!state.albumSearchActive && !state.launchStopping")
+    assert page.evaluate("""()=>state.album.id==="second" && !state.selectedCover &&
+      !state.candidates.length && !state.upscalePreview && stops.length===1""")
+    page.locator("#nextAlbum").tap()
+    page.wait_for_function("()=>state.album?.id==='saved' && !state.pendingAlbumSelection")
+    assert page.evaluate("searches.map(x=>[x.id,x.single_album])") == [
+        ["first", True], ["second", True], ["second", True]]
+    assert page.evaluate("writes") == ["first"]
+    assert page.evaluate("queueActions") == []
+    assert not errors, errors
+    page.close()
+
+
 def check_animated_album_preview(browser):
     page = browser.new_page(viewport={"width": 1280, "height": 944}, has_touch=True)
     errors = []
@@ -541,6 +631,8 @@ def check_album_embedding(browser):
     page.wait_for_timeout(4100)
     assert page.locator("#embedView").is_visible()
     page.locator("#embedView").wait_for(state="hidden", timeout=2500)
+    page.wait_for_function("()=>!albumEmbedding")
+    assert page.evaluate("state.editorMode==='album' && state.album?.id==='a' && !state.selectedCover")
     page.evaluate("displayProfiles.openStaging()")
     assert "Other" in page.locator("#embedView").inner_text()
     assert "Dusty in Memphis" not in page.locator("#embedView").inner_text()
@@ -1302,6 +1394,7 @@ def check_review_navigation(browser):
 
 
 def exercise(browser):
+    check_single_album_review(browser)
     check_all_tracks_editor(browser)
     check_artist_comp_after_save(browser)
     check_review_navigation(browser)

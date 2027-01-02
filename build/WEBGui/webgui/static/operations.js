@@ -85,6 +85,10 @@ function currentAlbumSearch() {
   return albumSearchActivity && albumSearchActivity.request === state.searchRequest
     && albumSearchActivity.albumId === state.album?.id;
 }
+function singleAlbumReviewOpen() {
+  return state.editorMode === "album" && !state.queuedDecision && state.albumSearchActive
+    && state.albumSearchAlbumId === state.album?.id;
+}
 function loadingSelectedRelease() {
   const decision = activeArtworkDecision();
   return decision?.kind === "musicbrainz-results" && Number.isInteger(decision.selectedResult)
@@ -197,6 +201,7 @@ function renderProcessingStatus() {
     : indexJob ? ["In process", indexJob.progress?.message || "Indexing the library…", "busy"]
     : processingBlocked(job) ? ["In process", workspaceAction?.label || "Processing artwork…", "busy"]
     : workspaceAction ? ["In process", workspaceAction.label, "busy"]
+    : singleAlbumReviewOpen() && state.candidates.length ? ["Your turn", state.album.name + " · Choose album artwork", "choice"]
     : pausedEmbeds ? ["Paused", `${pausedEmbeds} Album job(s) · Resume in Album Track Embedding`, "staged"]
     : staged ? ["Ready to embed", "Start Staged in Album Track Embedding", "staged"]
     : ["Ready", "No active work", "idle"];
@@ -668,6 +673,7 @@ function showSavedCover() {
   cancelArtworkPreviewRender();
   state.renderedPreview.album = state.upscalePreview = null;
   state.fx.album = {};
+  state.albumMusicBrainzRetry = null;
   clearAlbumSearchSession();
   // Folder candidates are alphabetical. The freshly read canonical cover
   // is the saved image, even if another file sorts ahead of it.
@@ -1070,21 +1076,28 @@ async function postAlbumSearch(path, payload, id, request, signal, retry) {
   void cancelDirectSearch(coverActivity);
   state.albumMusicBrainzRetry = null;
   const activity = Object.assign(directSearch(path, payload), {request, albumId: id, message: "",
+    single: !!payload.single_album,
     label: path === "/api/musicbrainz" && payload.advanced ? "Searching MusicBrainz…" : "Searching artwork sources…"});
   const stop = () => cancelDirectSearch(activity);
   signal?.addEventListener("abort", stop, {once: true});
   albumSearchActivity = activity;
   renderCandidateLaunchControl();
   renderProcessingStatus();
+  if (activity.single) displayProfiles.sync();
   const poll = new AbortController();
   const pollProgress = async () => {
     if (poll.signal.aborted || request !== state.searchRequest || state.album?.id !== id) return;
     try {
-      const {message} = await api("/api/search/album/progress?search_id=" + encodeURIComponent(activity.searchId), {signal: poll.signal});
-      if (poll.signal.aborted || albumSearchActivity !== activity) return;
+      const {message, scan_preview} = await api("/api/search/album/progress?search_id=" + encodeURIComponent(activity.searchId), {signal: poll.signal});
+      if (poll.signal.aborted || albumSearchActivity !== activity || !currentAlbumSearch()) return;
       activity.message = message || "";
+      if (activity.single && scan_preview?.album_id === id) {
+        activity.preview = scan_preview;
+        displayProfiles.sync();
+      }
       renderProcessingStatus();
-      if (message !== "") timer = setTimeout(pollProgress, 1000);
+      // An empty notice ends the MB phase. Artwork downloads can still be running.
+      if (activity.single || message !== "") timer = setTimeout(pollProgress, 1000);
     } catch (error) {
       if (!poll.signal.aborted) auditEvent("album-search-progress", "unavailable", {severity: "warning", error: error.message});
     }
@@ -1111,6 +1124,7 @@ async function postAlbumSearch(path, payload, id, request, signal, retry) {
       albumSearchActivity = null;
       renderCandidateLaunchControl();
       renderProcessingStatus();
+      if (activity.single) displayProfiles.sync();
     }
   }
 }
@@ -1120,7 +1134,9 @@ async function searchAlbum(releaseId = null, signal = null, review = null, retry
   clearAlbumSearchSession(false);
   state.sourceDiagnostics = []; state.quickCandidateSource = null;
   setStatus("Searching configured artwork sources…", "busy");
-  const result = await postAlbumSearch("/api/search/album", {id, release_id: releaseId, musicbrainz_retry: retry},
+  const result = await postAlbumSearch("/api/search/album", {
+    id, release_id: releaseId, musicbrainz_retry: retry, single_album: !releaseId && !review,
+  },
     id, request, signal, retrySignal => {
       if (!review || activeArtworkDecision() === review) return searchAlbum(releaseId, retrySignal, review, true);
     });
@@ -1915,6 +1931,9 @@ async function stopCandidateWork(related = null) {
   const request = state.selectionRequest;
   const batch = typeof displayProfiles !== "undefined" && state.jobs.some(displayProfiles.ownsBatch);
   const direct = albumSearchActivity, cover = coverActivity;
+  // An independent album lookup never owns a scan or COMP job that
+  // appeared on the queue while the cover was being reviewed.
+  const singleReview = !related && !batch && (direct?.single || singleAlbumReviewOpen());
   const launch = state.launchAbort;
   // The launch's finally block must not unlock the UI while STOP is pending.
   state.launchAbort = null;
@@ -1929,7 +1948,7 @@ async function stopCandidateWork(related = null) {
   // replacement COMP job after this STOP has already drained the queue.
   ++state.fallbackTrackRequest;
   ++state.compTrackRequest;
-  const jobs = activeLaunchJobs().filter(job => !related || related(job));
+  const jobs = singleReview ? [] : activeLaunchJobs().filter(job => !related || related(job));
   // Cancel by work type as well as by the browser's last-seen IDs. A newly
   // queued Artist COMP album can exist server-side before the next job poll;
   // cancelling only the stale browser snapshot lets that album resume under a
@@ -1938,7 +1957,7 @@ async function stopCandidateWork(related = null) {
   const stoppingComp = state.queuedDecision?.jobKind === "comp" || jobs.some(job => job.kind === "comp");
   const ids = new Set(jobs.map(job => job.id));
   if (state.queuedDecision?.jobId) ids.add(state.queuedDecision.jobId);
-  const standalone = (direct || cover) && !ids.size && !batch;
+  const standalone = (direct || cover || singleReview) && !ids.size && !batch;
   const cancels = singleId || related || standalone ? [] : [
     post("/api/jobs/action", {action: "cancel", kind: "scan"}),
     post("/api/jobs/action", {action: "cancel", kind: "comp"}),
@@ -1950,6 +1969,7 @@ async function stopCandidateWork(related = null) {
     state.compReleaseReview?.picks.delete(compReviewTrack(state.queuedDecision));
   if (state.queuedDecision?.jobKind === "direct-musicbrainz") clearQueuedDecision();
   else if (["scan", "comp"].includes(state.queuedDecision?.jobKind)) state.queuedDecision = null;
+  if (singleReview && request === state.selectionRequest) showSavedCover();
   if (jobs.some(job => job.id === state.reviewJobId)) { state.reviewJobId = null; state.reviewJobState = ""; }
   state.pendingMusicBrainzExisting = null;
   // The decision supplies the candidates for a COMP review. Once cancelled,
@@ -2344,6 +2364,7 @@ async function stageAlbum(run = null) {
     await submitQueuedDecision("__batch_return__", {stagedAlbum: albumName});
     return;
   }
+  if (!scanReview && !result.already_queued && selectionIsCurrent() && !state.reviewCleared) showSavedCover();
   try {
     await pollJobs();
   } catch (error) {
@@ -2359,8 +2380,7 @@ async function stageAlbum(run = null) {
   const message = result.already_queued ? "Album is already staged"
     : "Cover written and album staged · " + albumName;
   setStatus(message + (followUpErrors.length ? " · display refresh will retry" : ""));
-  // Only a successful standalone stage ends this editor. The scan prompt
-  // above advances its own batch and never routes through this return.
+  // A standalone stage clears the draft. Only the scan prompt advances.
   if (!scanReview && !result.already_queued) return refreshRequest;
 };
 async function queueAction(action, id = null, value = null, nonce = null, kind = null) {
@@ -3006,12 +3026,16 @@ async function reviewStagedAlbum(id) {
 async function refreshCompletedAlbum(albumId) {
   if (!albumId) return;
   const selection = state.selectionRequest;
+  const savedHere = albumEmbedding?.verified && !albumEmbedding.scan &&
+    albumEmbedding.albumId === albumId && albumEmbedding.request === selection;
   const selectedArtistId = state.artist?.id || "";
   const affectsSelectedArtist = !!selectedArtistId
     && typeof albumInCurrentArtistContext === "function"
     && albumInCurrentArtistContext(albumId);
   const album = await api("/api/album?id=" + encodeURIComponent(albumId));
   publishAlbumStatus(album);
+  if (savedHere && state.selectionRequest === selection && state.album?.id === albumId &&
+      state.editorMode === "album" && !activeArtworkDecision() && !albumSearchActivity) showSavedCover();
   renderLibrary(); renderHero(); renderPanes(); renderReview();
   // A Featured, soundtrack, V/A, or normalized-alias Album can contribute to
   // the selected Artist while retaining another physical owner row. Refresh
