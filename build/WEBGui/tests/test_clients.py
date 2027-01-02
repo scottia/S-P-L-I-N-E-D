@@ -466,6 +466,78 @@ class Postgres(unittest.TestCase):
         self.assertEqual(attempts, [3.25] * 3)
         self.assertEqual(audio.read_bytes(), before)
 
+    def test_single_album_uses_artist_discovery_with_scoped_progress_and_503_recovery(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        import requests
+        from webgui import provider_requests as providers
+        from webgui.services import core
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        store = setup(root / "v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        release = "dddddddd-dddd-4ddd-addd-dddddddddddd"
+        rows = navidrome_api(self, store)
+        rows[0].update(mbzAlbumId=release)
+        app = create_app(store, token=TOKEN, start_worker=False)
+        client = self.enterContext(TestClient(app))
+        enroll(client)
+        app.state.context.navidrome_imports.refresh(manual=True)
+        service = app.state.context.require()
+        service.runtime.cfg["sources"]["cover_sources"] = ["lastfm", "itunes", "navidrome"]
+        payload = {"id": "nd:house:1:Record", "search_id": "one", "single_album": True}
+        progress = "/api/search/album/progress?search_id="
+        started, resume = Event(), Event()
+        calls = []
+        image = BytesIO()
+        Image.new("RGB", (1500, 1500), "teal").save(image, format="JPEG")
+
+        def itunes(*args, **kwargs):
+            calls.append("itunes")
+            started.set()
+            resume.wait(10)
+            return [core.Ref("itunes", "123", "https://fixture.invalid/cover.jpg")]
+
+        def unavailable(http, config, cfg, mbid):
+            calls.append(mbid)
+            lookup = providers.current_musicbrainz_lookup()
+            lookup.exhausted_503 = True
+            lookup.failure = "MusicBrainz returned HTTP 503"
+            raise core.MusicBrainzUnavailable(lookup.failure)
+
+        def get(url, **kwargs):
+            self.assertEqual(url, "https://fixture.invalid/cover.jpg")
+            response = requests.Response()
+            response.status_code = 200
+            response._content = image.getvalue()
+            response._content_consumed = True
+            return response
+
+        self.enterContext(patch.object(core, "discover_navidrome", side_effect=lambda *a: calls.append("navidrome") or []))
+        self.enterContext(patch.object(core, "discover_itunes", side_effect=itunes))
+        self.enterContext(patch.object(core, "discover_lastfm", side_effect=lambda *a: calls.append("lastfm") or []))
+        self.enterContext(patch.object(core, "lookup_release", side_effect=unavailable))
+        self.enterContext(patch.object(core.Http, "get", side_effect=get))
+        with ThreadPoolExecutor(1) as pool:
+            future = pool.submit(client.post, "/api/search/album", json=payload)
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertNotIn("scan_preview", client.get(progress + "other").json())
+                preview = client.get(progress + "one").json()["scan_preview"]
+                self.assertEqual(preview["album_id"], payload["id"])
+                self.assertEqual(preview["sources"], ["iTunes"])
+            finally:
+                resume.set()
+            response = future.result(timeout=10)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(calls, ["navidrome", "itunes", "lastfm", release])
+        self.assertEqual([c["source"] for c in response.json()["candidates"]], ["iTunes"])
+        self.assertIn("503", response.json()["musicbrainz_retry"]["message"])
+        self.assertNotIn("scan_preview", client.get(progress + "one").json())
+        self.assertFalse(any(job["kind"] == "scan" for job in client.get("/api/jobs").json()))
+
     def test_stop_album_request_cancels_retries_providers_and_downloads(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Event
@@ -493,9 +565,10 @@ class Postgres(unittest.TestCase):
         archive = self.enterContext(patch.object(core, "discover_caa"))
         download = self.enterContext(patch.object(core, "download_candidates"))
         cancel = "/api/search/album/cancel"
-        for metadata in (True, False):
+        for metadata, single in ((True, False), (False, False), (True, True), (False, True)):
             started, release = Event(), Event()
-            payload = {"id": "nd:house:1:Record", "search_id": str(metadata), "musicbrainz_retry": metadata}
+            payload = {"id": "nd:house:1:Record", "search_id": str(metadata),
+                       "musicbrainz_retry": metadata, "single_album": single}
 
             def hold(*args, **kwargs):
                 started.set()
@@ -520,6 +593,165 @@ class Postgres(unittest.TestCase):
                 archive.assert_not_called()
                 download.assert_not_called()
                 self.assertFalse(client.post(cancel, json={"search_id": str(metadata)}).json()["cancelled"])
+
+    def test_embed_album_scoped_retry_exit_and_parked_scan(self):
+        from time import monotonic, sleep
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fixture(root/"music")
+        store = setup(root/"v4_common", root/"music", "Compilations", 64)
+        disposable_postgres(self, store)
+        with TestClient(create_app(store, token=TOKEN)) as client:
+            enroll(client)
+            context = client.app.state.context
+            service, queue = context.require(), context.jobs
+
+            def snapshot(payload):
+                return {"album_id": payload["album_id"], "tracks": 2, "prepared_file": "snapshot",
+                        "name": "Example", "embedded_side": 1200}
+
+            def scan(payload, adapter):
+                return {"choice": adapter.read("Review", {"kind": "candidates", "album_id": "a"})}
+
+            def wait_for(job_id, state):
+                deadline = monotonic() + 10
+                while monotonic() < deadline:
+                    job = next(row for row in queue.list() if row["id"] == job_id)
+                    if job["state"] == state:
+                        return job
+                    sleep(0.05)
+                self.fail((job["state"], job["error"]))
+
+            def submit(album, immediate):
+                response = client.post("/api/jobs", json={
+                    "kind": "embed-album", "payload": {"album_id": album}, "embed_now": immediate,
+                })
+                self.assertEqual(response.status_code, 200, response.text)
+                return response.json()
+
+            with (
+                patch.object(service, "run_scan", side_effect=scan),
+                patch.object(service, "stage_album", side_effect=snapshot) as stage,
+                patch.object(service, "validate_staged_album") as validate,
+                patch.object(service, "remove_staged_artwork") as remove,
+                patch.object(service, "embed_album", side_effect=[
+                    ValueError("Track 2 failed"), {"verified": True, "tracks": 2, "side": 1200},
+                    {"verified": True, "tracks": 1, "side": 1200},
+                ]) as embed,
+            ):
+                other = submit("other", False)
+                self.assertEqual(other["state"], "staged")
+                self.assertTrue(submit("other", True)["already_queued"])
+                review = queue.enqueue("scan", {"artist_id": "artist", "album_ids": ["a"]})["id"]
+                nonce = wait_for(review, "waiting")["progress"]["prompt"]["nonce"]
+                album = submit("a", True)
+                self.assertEqual(album["state"], "queued")
+                job_id = album["id"]
+                failed = wait_for(job_id, "failed")
+                self.assertIn("Track 2 failed", failed["error"])
+                remove.assert_not_called()
+                queue.action("retry", job_id)
+                done = wait_for(job_id, "done")
+                self.assertTrue(done["result"]["verified"])
+                validate.assert_called_once()
+                self.assertEqual(embed.call_args_list[0].args[0], embed.call_args_list[1].args[0])
+                self.assertEqual(stage.call_count, 2)
+                self.assertEqual(wait_for(review, "waiting")["progress"]["prompt"]["nonce"], nonce)
+                queue.action("decision", review, "__batch_return__", nonce)
+                self.assertEqual(wait_for(review, "done")["result"]["choice"], "__batch_return__")
+                remove.assert_called_once_with(done["payload"])
+                partial = submit("b", True)["id"]
+                self.assertIn("every track", wait_for(partial, "failed")["error"])
+                newer = submit("b", False)
+                with self.assertRaisesRegex(ValueError, "newer Album"):
+                    queue.action("retry", partial)
+                queue.action("exit-album", partial)
+                wait_for(newer["id"], "staged")
+                self.assertTrue(wait_for(partial, "failed")["progress"]["exited"])
+                with self.assertRaises(ValueError):
+                    queue.action("retry", partial)
+                self.assertEqual([call.args[0]["album_id"] for call in remove.call_args_list], ["a", "b"])
+                self.assertEqual(embed.call_count, 3)
+                wait_for(other["id"], "staged")
+
+    def test_batch_embeds_bypass_failures_and_release_only_resolved_snapshots(self):
+        from time import monotonic, sleep
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fixture(root/"music")
+        store = setup(root/"v4_common", root/"music", "Compilations", 64)
+        disposable_postgres(self, store)
+        with TestClient(create_app(store, token=TOKEN)) as client:
+            enroll(client)
+            context = client.app.state.context
+            service, queue = context.require(), context.jobs
+            attempts = []
+            removed = []
+
+            def stage(name, immediate=False):
+                payload = {"album_id": name, "tracks": 2, "prepared_file": name, "embed_now": immediate}
+                return queue.enqueue("embed-album", payload, staged=not immediate)["id"]
+
+            def validate(payload):
+                if payload["album_id"] == "unreadable":
+                    raise OSError("Cannot read staged file")
+
+            def embed(payload, progress, cancelled):
+                name = payload["album_id"]
+                attempts.append(name)
+                if name == "single" or (name == "retry" and attempts.count(name) == 1):
+                    raise ValueError("Write failed")
+                return {"verified": True, "tracks": 1 if name == "partial" else 2}
+
+            def jobs():
+                return {job["id"]: job for job in queue.list()}
+
+            def wait_for(job_id, expected):
+                deadline = monotonic() + 10
+                while monotonic() < deadline:
+                    job = jobs()[job_id]
+                    if job["state"] == expected:
+                        return job
+                    sleep(.05)
+                self.fail((job["state"], job["error"]))
+
+            with (
+                patch.object(service, "validate_staged_album", side_effect=validate),
+                patch.object(service, "embed_album", side_effect=embed),
+                patch.object(service, "remove_staged_artwork", side_effect=lambda p: removed.append(p["album_id"])),
+            ):
+                single = stage("single", True)
+                wait_for(single, "failed")
+                unreadable, retry, partial, good, paused = map(stage, ["unreadable", "retry", "partial", "good", "paused"])
+                queue.action("pause", paused)
+                queue.action("start", kind="embed-album")
+                self.assertFalse(wait_for(good, "done")["progress"].get("exited"))
+                self.assertEqual(attempts, ["single", "retry", "partial", "good"])
+                self.assertIn("Cannot read", jobs()[unreadable]["error"])
+                self.assertIn("every track", jobs()[partial]["error"])
+                self.assertEqual(removed, [])
+                queue.action("retry", retry)
+                queue.action("exit-errors", value=[single, retry, good, paused], kind="embed-album")
+                self.assertFalse(wait_for(retry, "done")["progress"].get("exited"))
+                self.assertEqual(removed, [])
+                queue.action("remove-paused", value=[good, partial, paused], kind="embed-album")
+                self.assertNotIn(paused, jobs())
+                queue.action("exit-album", unreadable)
+                self.assertEqual(removed, ["paused", "unreadable"])
+                self.assertFalse(jobs()[good]["progress"].get("exited"))
+                queue.action("exit-errors", value=[single, unreadable, partial], kind="embed-album")
+                receipts = jobs()
+                self.assertFalse(receipts[single]["progress"].get("exited"))
+                self.assertEqual(receipts[partial]["state"], "failed")
+                self.assertTrue(all(receipts[key]["progress"]["exited"] for key in (unreadable, partial, retry, good)))
+                with self.assertRaises(ValueError):
+                    queue.action("retry", partial)
+                self.assertCountEqual(removed, ["paused", "unreadable", "partial", "retry", "good"])
+                # All-green batches release automatically even without a browser.
+                final = stage("final")
+                queue.action("start", kind="embed-album")
+                self.assertTrue(wait_for(final, "done")["progress"]["exited"])
+                self.assertEqual(attempts[-2:], ["retry", "final"])
 
     def test_job_history_poll_uses_direct_json(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -647,6 +879,79 @@ class Postgres(unittest.TestCase):
             self.assertIn("nd:house:1:Sampler", catalog.artist_comp_album_ids("A"))
             catalog.set_album_category("nd:house:1:Sampler", "")
             self.assertEqual(albums("albums"), both)
+
+    def test_animated_album_preview_survives_static_writes(self):
+        from webgui.services import core
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        music = root / "music"
+        fixture(music)
+        folder = music / "Record"
+        (folder / "cover.png").unlink()
+        source = folder / "cover.webp"
+
+        def animation(color):
+            data = BytesIO()
+            Image.new("RGB", (600, 600), color).save(
+                data, "WEBP", save_all=True, append_images=[Image.new("RGB", (600, 600), "blue")],
+                duration=250, loop=0,
+            )
+            return data.getvalue()
+
+        original = animation("red")
+        source.write_bytes(original)
+        store = setup(root / "v4_common", music, "Compilations", 64)
+        disposable_postgres(self, store)
+        rows = navidrome_api(self, store)
+        rows[0].update(albumArtistId="A", mbzAlbumId="dddddddd-dddd-4ddd-addd-dddddddddddd")
+        client = self.enterContext(TestClient(create_app(store, token=TOKEN, start_worker=False)))
+        enroll(client)
+        context = client.app.state.context
+        context.navidrome_imports.refresh(manual=True)
+        service = context.require()
+        service.runtime.cfg["mode"] = "write"
+        catalog = service.catalog
+        album_id = "nd:house:1:Record"
+
+        def check(still=None):
+            detail = catalog.album(album_id, part="preview")
+            card = next(a for a in catalog.artist("A", materialize=True)["albums"] if a["id"] == album_id)
+            for view in (card, detail):
+                self.assertTrue(view["animated_webp"])
+                self.assertEqual(view["static_cover_found"], still is not None)
+                self.assertEqual(view["animated_cover"], catalog.image(source))
+                self.assertEqual(view["cover"], catalog.image(still or source))
+            self.assertEqual(client.get(detail["animated_cover"]).content, original)
+            self.assertEqual(detail["static_cover"], catalog.image(still))
+            self.assertEqual(catalog.album(album_id, part="embedded")["cover"], detail["cover"])
+
+        check()
+        first = client.get(catalog.image(source), params={"still": 1})
+        self.assertEqual(first.headers["content-type"], "image/png")
+        self.assertFalse((folder / "cover.jpg").exists())
+        still = folder / "cover.jpg"
+        other = catalog.image(animation("green"))
+        for preserve in (True, False):
+            service.runtime.cfg["output"]["preserve_file"] = preserve
+            result = service.write_cover(dict(album_id=album_id, image=catalog.image(source),
+                                              upscale=True, adjustments={"Brightness": 4 if preserve else -3}))
+            self.assertEqual(result["written"], ["cover.jpg"])
+            self.assertGreater(result["width"], 600)
+            check(still)
+            saved = still.read_bytes()
+            with self.assertRaisesRegex(core.SplinedError, "immutable"):
+                service.write_cover(dict(album_id=album_id, image=other))
+            self.assertEqual(still.read_bytes(), saved)
+            self.assertEqual(source.read_bytes(), original)
+        still.unlink()
+        png = folder / "cover.png"
+        Image.new("RGB", (900, 900), "orange").save(png)
+        check(png)
+        source.rename(folder / "cover-(2).webp")
+        Image.new("RGB", (600, 600), "blue").save(source)
+        self.assertIsNone(catalog.album(album_id)["animated_cover"])
+        self.assertIsNone(next(a for a in catalog.artist("A", materialize=True)["albums"]
+                               if a["id"] == album_id)["animated_cover"])
 
     def test_artist_batch_only_searches_missing_covers_and_verifies_green_albums(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

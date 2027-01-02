@@ -2587,18 +2587,27 @@ def itunes_artist_match(result_artist: str, authority_artist: str) -> bool:
     )
 
 
-def itunes_article_variant(artist: str, other: str) -> bool:
+def itunes_credit_variant(artist: str, other: str) -> bool:
     """A possible cover credit only. Never use this to verify an artist ID."""
     left, right = artist.strip().casefold(), other.strip().casefold()
-    return bool(left and right and (left == "the " + right or right == "the " + left))
+    if not left or not right:
+        return False
+    if left == "the " + right or right == "the " + left:
+        return True
+    # Apple lists some releases under Junior and others under Jr. Require
+    # the entire remaining credit, including any guests, to agree.
+    first, _, rest = left.partition(" ")
+    other_first, _, other_rest = right.partition(" ")
+    return bool(rest and rest == other_rest and
+                {first, other_first} in ({"jr.", "junior"}, {"jr", "junior"}))
 
 
 def itunes_album_match(artist: str, title: str, expected_artist: str, expected_title: str) -> bool:
     if itunes_artist_match(artist, expected_artist):
         return title_match(title, expected_title)
-    if not itunes_article_variant(artist, expected_artist):
+    if not itunes_credit_variant(artist, expected_artist):
         return False
-    # An article variant needs an exact album name, allowing Apple's single suffix.
+    # A credit variant needs an exact album name, allowing Apple's single suffix.
     names = [norm_provider(re.sub(r"(?i)\s+[-–—]\s+single$", "", t)) for t in (title, expected_title)]
     return bool(names[0] and names[0] == names[1])
 

@@ -127,7 +127,7 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
   &:not([data-controls=standard]) .workspace {
     & #libraryHead .library-tabs :is(button,#albumsTab,#fallbackTab), & #libraryHead #listSearch,
     & #taskOverview #artistActions #artistLinks button, & #taskEditor #taskChoices #candidateActions button,
-    & #taskEditor #taskCommit :is(#writeButton,#previewFiles,#revertArt,#embedBatchButton),
+    & #taskEditor #taskCommit :is(#writeButton,#previewFiles,#revertArt,#embedBatchButton,#embedAlbumButton),
     & #artistList .library-row { border-radius:var(--shape); }
   }
   &[data-glass=true] .workspace {
@@ -181,6 +181,8 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
   & :is(
     #taskEditor #taskCommit > button, #taskEditor #outputLine button, #taskEditor #packageOptions button,
     #taskReport #taskEditor #taskChoices #candidateActions button,
+    #candidateArtDialog :is(footer button,#candidateArtCompare,.candidate-compare),
+    #taskChoices #candidateGrid .musicbrainz-existing-select,
     #taskChoices #candidateActions button, #taskChoices #compDecisionTools .musicbrainz-menu,
     #taskChoices #musicbrainzReview :is(.musicbrainz-review-heading :is(button,a), .musicbrainz-existing-select,
         .musicbrainz-review-actions :is(button,a), .musicbrainz-release-actions :is(button,a),
@@ -189,7 +191,7 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
     #taskOverview .overview-actions :is(button,#artistFacts summary),
     #workspaceControls :is(#displayQueue,#displayStop,#albumMusicBrainzRetry),
     #reportActions button, #reportTools button, #reviewNext,
-    #embedView :is(.embed-actions,.queue-card) button, #removeAllStaged, #embedAllAlbums,
+    #embedView :is(.embed-actions,.queue-card) button, #embedAllAlbums,
     .auth-form button, .settings-content-header button, #workspaceDialog .rating-stars ~ button:last-child,
     .local-match-actions button, .local-match-tools button, .display-actions button,
     #filterSheet :is(#filterDone,#mediaActions button,.filter-actions button),
@@ -216,12 +218,12 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
       justify-self:start; width:fit-content; max-width:100%; min-height:44px; padding:6px 14px;
     }
   }
-  & :is(#revertArt,#displayStop,#removeAllStaged,#reportResetMatches,.stop-process,.stop-in-nav,.danger-action,
+  & :is(#candidateArtRevert,#revertArt,#displayStop,#reportResetMatches,.stop-process,.stop-in-nav,.danger-action,
         #resetEnhancements,#effectPanel .effect-line button,#effectPanel .group-head button,#coverSliders .group-head button,
         #candidateDisregardSource,#mediaActions button:nth-child(2)) {
     --action-color:var(--danger);
   }
-  & :is(#taskReport #previewFiles,#skipTrack,#undoUpscale,#reportLocal,.local-match-review,#pauseAfterAlbum,#pauseAllAlbums,
+  & :is(#candidateArtSkip,#taskReport #previewFiles,#skipTrack,#undoUpscale,#reportLocal,.local-match-review,
         .local-match-tools button + button,.display-actions button:not(.active),#clearCandidateFilter,#mediaActions button:last-child,
         .album-category-actions button:not(.album-category-save),#embedBatchButton.staged) {
     --action-color:var(--ink);
@@ -236,6 +238,11 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
   & #reportSave { --action-color:var(--completed-artist,var(--green)); }
   & #advancedDialog .mb-options :is(button,a)::after { color:currentColor; }
   & #embedBatchButton:not(.staged) { --action-color:var(--violet); }
+  & #embedAlbumButton { --action-color:#4cd9ee; }
+  & :is(#retryAlbum,#removePaused,.retry-album) { --action-color:#ffb066; }
+  & :is(#exitAlbum,#removeErrored,.exit-album) { --action-color:var(--danger); }
+  &[data-theme=light] #embedAlbumButton { --action-color:#006880; }
+  &[data-theme=light] :is(#retryAlbum,#removePaused,.retry-album) { --action-color:#934500; }
   & #taskEditor #taskCommit > button { min-height:44px; }
   & #taskEditor #taskCommit :is(#reportClose,#saveAlbum) { padding-inline:12px; }
   & #taskChoices #musicbrainzReview .musicbrainz-release-actions { padding:0; background:none; border:0; }

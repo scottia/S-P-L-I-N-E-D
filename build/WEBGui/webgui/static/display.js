@@ -763,6 +763,7 @@ const displayProfiles = (() => {
     $("candidateGrid").before($("selectedArt"));
     place($("sourceArea"), "reviewChoice", "singleAlbumOverviewFacts");
     place($("candidateActions"), "musicbrainzButton", "uploadArtwork", "refreshArtist", "editArtist");
+    $("uploadArtwork").after(candidateArtButton());
     place($("packageOptions"), "currentRadio", "unknownArtist", "themedPackaging");
     $("currentRadio").textContent = "Current Package";
     $("unknownArtist").textContent = "Unknown Artist";
@@ -808,7 +809,7 @@ const displayProfiles = (() => {
     if (!visible) return;
     const albums = albumReviewItems();
     if (!albums.some(a => a.id === state.album.id)) { pane.hidden = true; return; }
-    const completed = albums.filter(a => albumArtworkIsComplete(a)).length;
+    const completed = albums.filter(a => !albumEmbedFailed(a.id) && albumArtworkIsComplete(a)).length;
     setText($("albumReviewArtist"), state.artist.name);
     setText($("albumReviewCount"), completed + " of " + albums.length + " albums complete");
     const meter = $("albumReviewProgress");
@@ -818,15 +819,22 @@ const displayProfiles = (() => {
     albums.forEach((album, i) => {
       const selected = album.id === state.album.id;
       const item = rows.children[i] || node("button");
-      const complete = albumArtworkIsComplete(album);
-      const status = albumEmbedIsStaged(album.id) ? "Staged" : complete ? "Complete" :
+      const failed = albumEmbedFailed(album.id);
+      const complete = !failed && albumArtworkIsComplete(album);
+      const status = failed ? "Embedding failed" : albumEmbedIsStaged(album.id) ? "Staged" : complete ? "Complete" :
         selected && state.album.embedded_meta?.save_existing_sha256 ? "Existing artwork" : "Pending";
-      const signature = JSON.stringify([album.id, album.name, album.cover, selected, status, album.tracks]);
+      if (failed) {
+        item.style.setProperty("--embed-name", classificationColor("album_name_error", "key_name") || "var(--text)");
+        item.style.setProperty("--embed-frame", classificationColor("frame_error", "album_frame") || "transparent");
+        item.style.setProperty("--embed-dot", classificationColor("dot_error", "album_dot") || "transparent");
+      }
+      const signature = JSON.stringify([album.id, album.name, imageSource(albumCardSource(album)), selected, status, album.tracks]);
       if (item.disabled !== (locked || selected)) item.disabled = locked || selected;
       if (item.dataset.signature === signature) return;
       item.dataset.signature = signature;
       item.setAttribute("aria-current", String(selected));
       item.classList.toggle("complete", complete);
+      item.classList.toggle("embed-error", failed);
       item.title = album.name;
       item.onclick = () => chooseAlbum(album.id);
       item.replaceChildren(albumArtworkNode(album, "album-review-cover", "", "album-review-cover", false, item.querySelector("img")),
@@ -841,7 +849,7 @@ const displayProfiles = (() => {
     }
   }
   function albumTiles(host, albums, title) {
-    const key = JSON.stringify(albums.map(a => [a.id, a.name, a.cover]));
+    const key = JSON.stringify(albums.map(a => [a.id, a.name, imageSource(albumCardSource(a))]));
     if (host.dataset.items === key) return;
     host.dataset.items = key;
     host.replaceChildren();
@@ -946,12 +954,14 @@ const displayProfiles = (() => {
     $("findTrackArt").hidden = !report || !track || compReviewLocked() || state.server?.mode !== "write";
     setText(query("#previewLine strong"), task === "art" ? (root.dataset.subject === "package" ? "Artist Package" :
       root.dataset.subject === "banner" ? "Banner" : "Portrait") : report ? "Track artwork" : ($("review").dataset.quality || "Album cover"));
-    setText(query("#choicesTitle strong"), report ? "Track artwork" : "Cover options");
+    setText(query("#choicesTitle strong"), report ? "Track artwork" : task === "album" ? "Artwork sources" : "Cover options");
   }
   // Skip only advances an Album. Stop remains available even while reviewing
   // that Album, scrolling through a report or looking at the Queue.
   function stopAction() {
     if (typeof currentAlbumSearch === "function" && (currentAlbumSearch() || loadingSelectedRelease()))
+      return stopCandidateWork;
+    if (typeof singleAlbumReviewOpen === "function" && singleAlbumReviewOpen() && !state.writePending)
       return stopCandidateWork;
     if (artistArtworkActive() && state.artistArtSearch) return activateCandidateWork;
     if ((compReads.checks || compReads.preview) && !compReviewLocked()) return stopCompReads;
@@ -1027,7 +1037,7 @@ const displayProfiles = (() => {
       || (decision?.search && currentAlbumSearch())
       || state.jobs.some(job => ownsBatch(job) && job.state === "running" &&
         (job.progress?.scan_preview || /^Searching artwork sources/i.test(job.progress?.message || "")));
-    const waiting = decision || activeLaunchJobs().some(job => job.state === "waiting");
+    const waiting = decision || singleAlbumReviewOpen() || activeLaunchJobs().some(job => job.state === "waiting");
     setText(status, searching ? "Searching Art" : waiting ? "Review waiting" : "Processing");
   }
   // Only the reviewed Artist scan owns this transition. A background job
@@ -1037,10 +1047,8 @@ const displayProfiles = (() => {
       state.artist && job.payload?.artist_id === state.artist.id &&
       !artistArtworkActive() && !state.compReportVisible && state.editorMode !== "fallback";
   }
-  function renderBatch(scan) {
-    const progress = scan?.progress || {};
-    const running = scan?.state === "running";
-    const preview = running && progress.scan_preview;
+  function renderAlbumProgress(progress) {
+    const preview = progress?.scan_preview;
     const panel = $("arrivingArt");
     const grid = panel.querySelector("div");
     const items = preview?.images || [];
@@ -1060,12 +1068,12 @@ const displayProfiles = (() => {
       tile.append(image(item.image, "", "", true), node("figcaption", "", item.source));
       grid.append(tile);
     }
-    if (!scan) return;
-    updateImage("batchPortrait", state.artist.portrait);
-    setText(query("#batchTransition h2"), state.artist.name);
-    const [text, ...album] = (running && progress.message || "Reviewing Albums…").split(" · ");
+    if (!progress) return;
+    updateImage("batchPortrait", state.artist?.portrait);
+    setText(query("#batchTransition h2"), state.artist?.name || state.album?.artist_name || "");
+    const [text, ...album] = (progress.message || "Reviewing Albums…").split(" · ");
     const position = Number(progress.completed) + 1;
-    const index = running && position <= progress.total ? "Album " + position + " of " + progress.total : "";
+    const index = position <= progress.total ? "Album " + position + " of " + progress.total : "";
     setText($("batchAlbum"), [index, ...album].filter(Boolean).join(" · "));
     const sources = preview?.sources?.join(", ");
     setText(query("#batchTransition p"), sources ? text + " · " + sources : text);
@@ -1090,10 +1098,11 @@ const displayProfiles = (() => {
   }
   function showStaged() {
     if (!mounted || home || libraryOpen) return;
-    if (state.jobs.some(item => item.kind === "embed-album" && item.state === "staged")) openStaging();
+    if (!$("embedView").open && state.jobs.some(item => item.kind === "embed-album" && item.state === "staged")) openStaging();
   }
-  function openStaging() {
+  function openStaging(automatic = false) {
     guardBack();
+    $("albumEmbedding").hidden = automatic !== true;
     renderQueue();
     if (!$("embedView").open) $("embedView").showModal();
   }
@@ -1161,11 +1170,16 @@ const displayProfiles = (() => {
       task === "artist" && !phone() && side && !history.length);
     $("displayBack").disabled = false;
     const scan = state.jobs.find(job => job.id === state.reviewJobId);
-    const between = ownsBatch(scan) && (["running", "queued"].includes(scan.state) ||
+    const single = task === "album" && typeof currentAlbumSearch === "function" &&
+      currentAlbumSearch() && albumSearchActivity.single;
+    const between = single || ownsBatch(scan) && (["running", "queued"].includes(scan.state) ||
       scan.state === "waiting" && (!decision || decision.jobKind === "scan" &&
         (scan.decision || decision.context?.album_id !== state.album?.id)));
     $("batchTransition").hidden = !between;
-    renderBatch(between ? scan : null);
+    renderAlbumProgress(single ? {
+      completed: 0, total: 1, scan_preview: albumSearchActivity.preview,
+      message: (albumSearchActivity.message || albumSearchActivity.label) + " · " + state.album.name,
+    } : between ? (scan.state === "running" ? scan.progress || {} : {}) : null);
     const biography = typeof launchspace !== "undefined" && launchspace.show() && task === "artist";
     const welcome = listOnly && state.libraryMode === "artists";
     const greeting = $("launchWelcome");
@@ -1346,20 +1360,23 @@ const displayProfiles = (() => {
   function written(taskName, request) {
     if (!mounted || task !== taskName || request !== state.selectionRequest ||
         libraryOpen || home || activeArtworkDecision() || state.launchActive) return;
+    // Only Artist Albums advances its queue. A standalone save keeps the
+    // current album and its previous/next navigation in place.
+    if (taskName === "album") {
+      drafts.delete(editKey());
+      // WebKit can render the saved cover before the write lock clears.
+      // Refresh the album list and navigation after releasing it.
+      sync();
+      return;
+    }
     if (!state.artist) return;
-    const key = editKey();
     let index = history.length - 1;
     while (index >= 0 && history[index].task === "album" && history[index].artist === state.artist.id) index--;
     if (history[index]?.task === "artist" && history[index].artist === state.artist.id &&
         !history[index].libraryOpen && !history[index].home) {
       history.length = index + 1;
       back();
-    } else if (taskName === "album" && state.libraryMode === "artists") {
-      // A Library shortcut or guest appearance can have no matching history.
-      // Keep the selected Artist rather than opening the Album's owner.
-      returnToArtist();
     }
-    if (taskName === "album") drafts.delete(key);
   }
   function finishCompResults(scope = null, keepEditor = false) {
     if (!mounted || task !== "report" || activeArtworkDecision()) return false;
@@ -1397,5 +1414,5 @@ const displayProfiles = (() => {
     return complete;
   }
   function showLaunchArtist() { libraryOpen = false; sync(); }
-  return {settings, sync, syncStop, showLaunchArtist, ownsBatch, returnToArtist, enter, resumeEdit, written, finishBatch, finishCompResults, showStaged, sheet, adaptive: () => mounted, resizePane, savePanes: () => persist()};
+  return {settings, sync, syncStop, showLaunchArtist, ownsBatch, returnToArtist, enter, resumeEdit, written, finishBatch, finishCompResults, showStaged, openStaging, sheet, adaptive: () => mounted, resizePane, savePanes: () => persist()};
 })();

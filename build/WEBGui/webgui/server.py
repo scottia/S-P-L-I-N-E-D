@@ -30,7 +30,7 @@ from webgui.workspace_database import Database, deployment_database_url
 from webgui.runtime import Runtime
 from webgui.settings_archive import export_archive, reset_archive, restore_archive
 from webgui.services import Services, _web_image_signing_key
-from webgui.jobs import AlbumSearchActivity, JobQueue
+from webgui.jobs import AlbumSearchActivity, JobQueue, ScanPreview
 from webgui.credentials import Credentials
 from webgui.auth import AdminAuth
 from webgui.browser_sessions import BrowserSessionStore, SESSION_MAX_AGE_SECONDS
@@ -332,9 +332,9 @@ def create_app(storage=None, *, token=None, start_worker=True):
     album_searches_lock = threading.Lock()
 
     @contextmanager
-    def observe_album_search(request, payload):
+    def observe_album_search(request, payload, preview=None):
         search_id = str(payload.get("search_id") or uuid4().hex)[:100]
-        activity = AlbumSearchActivity()
+        activity = AlbumSearchActivity(preview)
         key = (request.state.session["csrf"], search_id)
         with album_searches_lock:
             if key in album_searches:
@@ -1532,10 +1532,17 @@ def create_app(storage=None, *, token=None, start_worker=True):
         services = context.require()
         album_id = str(payload.get("id", ""))
         release_id = payload.get("release_id")
-        with observe_album_search(request, payload) as lookup:
+        # Skip the indexed-release shortcut just as run_scan does, while
+        # keeping STOP and previews scoped to the authenticated request.
+        # Manual edition choices still need the session's selection cache.
+        single = payload.get("single_album") is True and not release_id
+        preview = ScanPreview(None, services) if single else None
+        if preview:
+            preview.begin(album_id, 0)
+        with observe_album_search(request, payload, preview) as lookup:
             result = services.search_album(
                 album_id, release_id, interactive_lookup=None if release_id else lookup,
-                session=request.state.session["csrf"], retry=lookup.retry,
+                session=None if single else request.state.session["csrf"], retry=lookup.retry,
             )
         services.audit(
             "artwork-provider-outcome",
@@ -1563,7 +1570,10 @@ def create_app(storage=None, *, token=None, start_worker=True):
         key = (request.state.session["csrf"], search_id)
         with album_searches_lock:
             activity = album_searches.get(key)
-            return {"message": activity.message if activity else None}
+        progress = {"message": activity.message if activity else None}
+        if activity and activity.preview and not activity.cancelled():
+            progress["scan_preview"] = activity.preview.snapshot(0)
+        return progress
 
     @app.post("/api/musicbrainz")
     def musicbrainz(request: Request, payload: dict):
@@ -1737,7 +1747,12 @@ def create_app(storage=None, *, token=None, start_worker=True):
                 payload = services.stage_album(payload)
             payload["_audit"] = audit_context
             try:
-                result = context.jobs.enqueue(str(kind), payload, staged=True)
+                # Only an explicit Embed Album click queues this verified snapshot.
+                # Never promote a previously staged selection or start the batch.
+                immediate = value.get("embed_now") is True
+                if immediate:
+                    payload["embed_now"] = True
+                result = context.jobs.enqueue(str(kind), payload, staged=not immediate)
             except Exception:
                 services.remove_staged_artwork(payload)
                 raise
