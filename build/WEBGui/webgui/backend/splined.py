@@ -180,6 +180,8 @@ class Ref:
     # Final URL after redirects.  Browser presentation should use this
     # instead of the discovery URL when available.
     browser_url: str = ""
+    # Display metadata only. Never use the collection as a release or recording ID.
+    itunes_album: dict[str, str] | None = None
 
 
 @dataclass
@@ -2602,9 +2604,22 @@ def itunes_credit_variant(artist: str, other: str) -> bool:
                 {first, other_first} in ({"jr.", "junior"}, {"jr", "junior"}))
 
 
+def _itunes_edition_title(title: str, artist: str) -> str:
+    # Apple sometimes repeats the full artist credit before a colon.
+    prefix, colon, rest = title.partition(":")
+    if colon and same_text(prefix, artist) and rest.strip():
+        title = rest
+    return norm_provider(re.sub(r"\bvol(?:ume)?\.?\s*(?=\d)", "volume", title, flags=re.I))
+
+
 def itunes_album_match(artist: str, title: str, expected_artist: str, expected_title: str) -> bool:
     if itunes_artist_match(artist, expected_artist):
-        return title_match(title, expected_title)
+        if title_match(title, expected_title):
+            return True
+        # Only broaden artwork matching for an exact credit and full title.
+        name = _itunes_edition_title(title, artist)
+        return bool(name and same_text(artist, expected_artist)
+                    and name == _itunes_edition_title(expected_title, expected_artist))
     if not itunes_credit_variant(artist, expected_artist):
         return False
     # A credit variant needs an exact album name, allowing Apple's single suffix.
@@ -2693,6 +2708,16 @@ def _mb_release_group_apple_ids(
     return ids
 
 
+def _itunes_album_ref(item, collection_id, artwork, artist, title):
+    year = str(item.get("releaseDate") or "")[:4]
+    count = str(item.get("trackCount") or "")
+    return Ref("itunes", collection_id, itunes_artwork_url(artwork, 3000), itunes_album={
+        "id": collection_id, "title": title, "artist": artist,
+        "year": year if len(year) == 4 and year.isdecimal() else "",
+        "tracks": count if count.isdecimal() else "",
+    })
+
+
 def _itunes_refs_from_ids(
     http: Http,
     rel: Release,
@@ -2734,13 +2759,7 @@ def _itunes_refs_from_ids(
             if not itunes_album_match(artist, title, rel.artist_credit, rel.release_group_title or rel.title):
                 continue
 
-            refs.append(
-                Ref(
-                    "itunes",
-                    collection_id,
-                    itunes_artwork_url(artwork, 3000),
-                )
-            )
+            refs.append(_itunes_album_ref(item, collection_id, artwork, artist, title))
             break
 
     return refs
@@ -2814,7 +2833,7 @@ def discover_itunes(
                     continue
 
                 seen.add(iid)
-                refs.append(Ref("itunes", iid, itunes_artwork_url(art, 3000)))
+                refs.append(_itunes_album_ref(item, iid, art, result_artist, result_title))
 
             if refs:
                 return refs

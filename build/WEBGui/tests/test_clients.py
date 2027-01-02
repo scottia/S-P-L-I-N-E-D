@@ -498,7 +498,8 @@ class Postgres(unittest.TestCase):
             calls.append("itunes")
             started.set()
             resume.wait(10)
-            return [core.Ref("itunes", "123", "https://fixture.invalid/cover.jpg")]
+            return [core.Ref("itunes", "123", "https://fixture.invalid/cover.jpg",
+                             itunes_album=dict(id="123", title="Record (Deluxe)", artist="Artist"))]
 
         def unavailable(http, config, cfg, mbid):
             calls.append(mbid)
@@ -537,6 +538,17 @@ class Postgres(unittest.TestCase):
         self.assertIn("503", response.json()["musicbrainz_retry"]["message"])
         self.assertNotIn("scan_preview", client.get(progress + "one").json())
         self.assertFalse(any(job["kind"] == "scan" for job in client.get("/api/jobs").json()))
+        self.assertEqual(response.json()["candidates"][0]["itunes_album"]["id"], "123")
+        calls.clear()
+        edition = {"id": payload["id"], "itunes_album_id": "123", "title": "Ignored"}
+        more = client.post("/api/search/album", json=edition)
+        self.assertEqual(more.status_code, 200, more.text)
+        self.assertEqual(more.json()["album"], "Record (Deluxe)")
+        self.assertEqual(more.json()["candidates"], [])
+        self.assertEqual(calls, ["navidrome", "itunes", "lastfm"])
+        for invalid in (dict(edition, release_id=release), dict(edition, itunes_album_id="999")):
+            self.assertEqual(client.post("/api/search/album", json=invalid).status_code, 400)
+        self.assertEqual(calls, ["navidrome", "itunes", "lastfm"])
 
     def test_stop_album_request_cancels_retries_providers_and_downloads(self):
         from concurrent.futures import ThreadPoolExecutor

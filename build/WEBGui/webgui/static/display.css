@@ -718,6 +718,19 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     width:100%;
     & summary { padding:9px 0; cursor:pointer; color:var(--accent); font-weight:600; }
   }
+  & #taskChoices #candidateResultControls .itunes-editions {
+    display:flex; flex-wrap:wrap; align-items:center; width:100%; min-width:0; gap:6px 10px;
+    container-type:inline-size;
+    & button { margin-left:auto; min-height:42px; padding:8px 14px; }
+  }
+  @container (max-width:590px) {
+    & #taskChoices #candidateResultControls .itunes-editions select { order:1; flex-basis:100%; }
+  }
+  & #taskChoices .itunes-editions select {
+    flex:1 1 190px; min-width:0; max-width:100%; min-height:40px; padding:5px 8px;
+    border:1px solid var(--hair); border-radius:9px; background:var(--studio); color:inherit; font:inherit;
+  }
+  & #taskChoices .itunes-summary { color:var(--sub); }
   & #taskChoices #candidateResultControls .album-source-filters {
     display:grid; width:100%; grid-template-columns:repeat(auto-fit,minmax(min(128px,100%),1fr)); gap:6px;
     & label { padding:4px 8px; gap:5px; border-radius:9px; font-size:13px; border-color:var(--hair); }

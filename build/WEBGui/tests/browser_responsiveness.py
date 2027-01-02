@@ -1056,7 +1056,8 @@ def check_album_assist(browser):
         albumsRequested++;
         const sources=["Amazon","Last.fm","Navidrome","iTunes"];
         return {releases:[{title:state.album.name,id:"edition",artist:"Dido",release_class:"Album"}],
-          candidates:sources.map((source,i)=>({source,kind:"cover",image:"/fresh?"+i,width:1500,height:1500}))};
+          candidates:sources.map((source,i)=>({source,kind:"cover",image:"/fresh?"+i,width:1500,height:1500,
+            itunes_album:i===3 ? {id:"123",title:"Still on My Mind (Deluxe)",artist:"Dido",year:"2019",tracks:"15"} : null}))};
       };
       renderWorkspace();displayProfiles.sync();
     }""")
@@ -1096,6 +1097,17 @@ def check_album_assist(browser):
     labels = page.locator("#candidateGrid .candidate-source-label")
     assert labels.all_text_contents() == ["Amazon", "Last.fm", "Navidrome", "iTunes"]
     assert labels.evaluate_all("items=>new Set(items.map(el=>getComputedStyle(el).color)).size") == 4
+    picker = page.get_by_role("combobox", name="iTunes album editions")
+    find = page.get_by_role("button", name="Find album artwork")
+    assert picker.is_visible() and find.is_disabled()
+    assert "2019 · 15 tracks · Still on My Mind (Deluxe) · Dido" in picker.inner_text()
+    picker.select_option("123")
+    assert page.evaluate("state.selectedCover.image==='/fresh?3' && albumsRequested===2")
+    assert find.is_enabled()
+    filters.nth(1).tap(timeout=3000)
+    assert not picker.count()
+    assert page.locator(".itunes-summary").inner_text() == "iTunes covers hidden by filters"
+    filters.first.tap(timeout=3000)
     # The popup and the default list use the same review in Artists and V/A OST.
     page.set_default_timeout(4000)
     assert page.locator("#candidateGrid .musicbrainz-existing-card").count() == 4
@@ -1141,6 +1153,9 @@ def check_album_assist(browser):
       skipQueuedAlbum=async()=>{window.skipped=state.album.id};
     }""")
     assert page.locator("#candidateGrid .musicbrainz-existing-card").count() == 4
+    page.evaluate("scanPoll()")
+    picker.select_option("123")
+    assert page.evaluate("activeArtworkDecision().selected.queueValue===13")
     trigger.tap()
     tiles.nth(2).tap()
     page.evaluate("scanPoll()")
@@ -1149,6 +1164,31 @@ def check_album_assist(browser):
     assert gallery.evaluate("el=>el.scrollWidth<=el.clientWidth")
     gallery.locator("#candidateArtSkip").tap()
     page.wait_for_function("()=>window.skipped==='a'")
+    # More artwork uses only the server-returned edition. The waiting prompt,
+    # original previews and edits survive a duplicate result and another poll.
+    picker.select_option("123")
+    assert picker.evaluate("el=>el.parentElement.scrollWidth<=el.parentElement.clientWidth+1")
+    page.evaluate("""()=>{
+      window.lookups=[];
+      state.fx.album={Brightness:7};
+      postAlbumSearch=async(path,payload)=>{
+        lookups.push([path,payload]);
+        return {candidates:[state.candidates[3],{source:"Deezer",image:"/fresh?more",kind:"cover"}]};
+      };
+    }""")
+    find.tap()
+    page.wait_for_function("()=>state.candidates.length===5")
+    page.evaluate("scanPoll()")
+    assert page.evaluate("""()=>activeArtworkDecision().nonce==='first' && state.candidates.length===5 &&
+      activeArtworkDecision().selected.queueValue===13 && state.fx.album.Brightness===7 &&
+      state.candidates[0].image==='/fresh?more' && !appliedAlbumChoice()""")
+    assert page.evaluate("lookups") == [["/api/search/album", {"id": "a", "itunes_album_id": "123"}]]
+    assert page.evaluate("""async()=>{
+      postAlbumSearch=async()=>{++state.selectionRequest;return {candidates:[{image:"/stale"}]}};
+      const owner=activeArtworkDecision();
+      await findEditionArtwork(owner.selected,owner);
+      return !state.candidates.some(c=>c.image==="/stale");
+    }""")
     page.close()
 
 

@@ -499,6 +499,74 @@ class ProviderRequests(TestCase):
                     self.assertIs(ref, originals[ref.source])
                 self.assertIn("503", result["musicbrainz_retry"]["message"])
 
+    def test_apple_artist_prefix_and_numbered_volume_are_cover_suggestions_only(self):
+        artist, title = "Reba McEntire", "Greatest Hits, Volume 2"
+        edition = dict(artistName=artist, collectionName="Reba McEntire: Greatest Hits, Vol. 2",
+                       collectionId=1440760875, releaseDate="1993-01-01T00:00:00Z", trackCount=10,
+                       artworkUrl100="https://is1.mzstatic.com/100x100bb.jpg")
+        other = [dict(edition, collectionId=n, collectionName=name) for n, name in enumerate([
+            "Other Artist: Greatest Hits, Vol. 2", "Reba McEntire: Greatest Hits, Vol. 20",
+            "Reba McEntire: Greatest Hits, Vol. 1", "Reba McEntire: Greatest Hits, Vol. 2 Live"])]
+        self.http.get.return_value = reply(200, {"results": [*other, edition]})
+        album = core.Release("library", title, artist, None, None)
+        refs = core.discover_itunes(self.http, None, {}, album, allow_siblings=False)
+        self.assertEqual([r.id for r in refs], ["1440760875"])
+        self.assertEqual(self.http.get.call_count, 1)
+        self.assertEqual(refs[0].itunes_album, dict(id="1440760875", title=edition["collectionName"],
+                                                  artist=artist, year="1993", tracks="10"))
+        self.assertEqual((album.title, album.artist_credit, album.mbid), (title, artist, "library"))
+        self.assertFalse(core.itunes_album_match("Other", edition["collectionName"], artist, title))
+
+    def test_edition_search_reuses_previews_and_only_falls_back_on_no_new_covers(self):
+        service = object.__new__(Services)
+        service._recent_artwork = _RecentArtwork()
+        service.runtime = Mock()
+        service.runtime.temporary_files.workspace.side_effect = lambda _: TemporaryDirectory()
+        service.catalog = Mock()
+        service.catalog.is_fallback_album.return_value = False
+        service.album_row = Mock(return_value={})
+        sources = ["lastfm", "itunes", "navidrome", "musicbrainz"]
+        service.runtime.cfg = {"sources": {"cover_sources": sources}, "output": {"file_formats": ["jpeg"]}}
+        original = [dict(source="iTunes", image="picture-" + key,
+                         itunes_album=dict(id=key, artist="Dido", title="Still on My Mind (Deluxe)"))
+                    for key in ("42", "43")]
+        original.append(dict(source="Navidrome", image="local"))
+        service._remember_itunes_editions("a", {"candidates": original})
+        events = []
+
+        def discover(http, config, cfg, release, enabled, **kw):
+            self.assertEqual((release.artist_credit, release.title, release.mbid),
+                             ("Dido", "Still on My Mind (Deluxe)", ""))
+            events.append(enabled)
+            return [core.Ref("itunes", key, "fixture") for key in ("42", "43")], []
+
+        def unavailable(*args):
+            events.append("mb")
+            lookup = providers.current_musicbrainz_lookup()
+            lookup.failure = "MusicBrainz returned HTTP 503"
+            raise core.MusicBrainzUnavailable(lookup.failure)
+
+        with patch.object(core, "musicbrainz_search_releases", side_effect=unavailable), \
+                patch.object(core, "discover_all", side_effect=discover), \
+                patch.object(core, "download_candidates", return_value=([], [])) as download, \
+                patch.object(core, "select_best", return_value=None):
+            with self.assertRaises(ValueError):
+                service.search_itunes_edition("b", "42")
+            result = service.search_itunes_edition("a", "42")
+            self.assertEqual(events, [["navidrome", "itunes", "lastfm"], "mb"])
+            self.assertEqual(download.call_args.args[1], [])
+            self.assertEqual(result["candidates"], [])
+            self.assertIn("503", result["musicbrainz_retry"]["message"])
+            with patch.object(service, "_album_candidates", return_value=dict(
+                    candidates=[original[-1], dict(source="Last.fm", image="new")], warnings=[])):
+                result = service.search_itunes_edition("a", "43")
+            self.assertEqual(events[-1], ["navidrome", "itunes", "lastfm"])
+            self.assertEqual(result["candidates"], [dict(source="Last.fm", image="new")])
+            self.assertNotIn("release_mbid", result)
+            service.runtime.cfg["sources"]["exclude_cover_sources"] = ["itunes"]
+            with self.assertRaises(ValueError):
+                service.search_itunes_edition("a", "42")
+
     def test_new_apple_relationship_is_checked_without_repeating_title_search(self):
         service = object.__new__(Services)
         service.runtime = Mock()
@@ -517,6 +585,7 @@ class ProviderRequests(TestCase):
         self.assertEqual([c.args[0].split("/")[-1] for c in self.http.get.call_args_list],
                          ["search", "search", "search", "lookup"])
         self.assertEqual([ref.id for ref in download.call_args.args[1]], ["123456789"])
+        self.assertEqual(download.call_args.args[1][0].itunes_album["title"], "Title")
 
     def test_album_button_keeps_edition_choices_alongside_live_candidates(self):
         service = object.__new__(Services)

@@ -1553,15 +1553,21 @@ def create_app(storage=None, *, token=None, start_worker=True):
         # Skip the indexed-release shortcut just as run_scan does, while
         # keeping STOP and previews scoped to the authenticated request.
         # Manual edition choices still need the session's selection cache.
-        single = payload.get("single_album") is True and not release_id
+        collection = payload.get("itunes_album_id")
+        if collection is not None and (release_id or not isinstance(collection, str) or not collection.isdecimal()):
+            raise ValueError("Select one iTunes album edition")
+        single = payload.get("single_album") is True and not release_id and collection is None
         preview = ScanPreview(None, services) if single else None
         if preview:
             preview.begin(album_id, 0)
         with observe_album_search(request, payload, preview) as lookup:
-            result = services.search_album(
-                album_id, release_id, interactive_lookup=None if release_id else lookup,
-                session=None if single else request.state.session["csrf"], retry=lookup.retry,
-            )
+            if collection is not None:
+                result = services.search_itunes_edition(album_id, collection)
+            else:
+                result = services.search_album(
+                    album_id, release_id, interactive_lookup=None if release_id else lookup,
+                    session=None if single else request.state.session["csrf"], retry=lookup.retry,
+                )
         services.audit(
             "artwork-provider-outcome",
             "Album search",

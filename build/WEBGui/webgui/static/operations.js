@@ -1266,6 +1266,53 @@ async function searchAlbum(releaseId = null, signal = null, review = null, retry
   }
   presentAlbumCandidates(id, result, review);
 };
+async function findEditionArtwork(item, decision, signal = null) {
+  if (!state.album || activeArtworkDecision() !== decision || !state.candidates.includes(item)
+      || !coverSelected(item, decision)) return;
+  const id = state.album.id, selection = state.selectionRequest, request = ++state.searchRequest;
+  const edition = item.itunes_album;
+  setStatus("Searching artwork sources · " + edition.title, "busy");
+  const payload = {id, itunes_album_id: edition.id};
+  if (signal) payload.musicbrainz_retry = true;
+  const result = await postAlbumSearch("/api/search/album", payload,
+    id, request, signal, retrySignal => findEditionArtwork(item, decision, retrySignal));
+  if (!result || selection !== state.selectionRequest || request !== state.searchRequest
+      || state.album?.id !== id || state.editorMode !== "album" || activeArtworkDecision() !== decision
+      || !coverSelected(item, decision) || (decision && !processingPromptReady(processingQueueJob()))) return;
+
+  // Keep the original ranked choices and the selected preview, including edits.
+  // Only replace the extra results of the previous edition search.
+  const originals = state.candidates.filter(candidate => !candidate.editionTitle || candidate === item);
+  const key = candidate => candidate.itunes_album?.id || [candidate.source, candidate.image].join("|");
+  const seen = new Set(originals.map(key));
+  const extra = [];
+  for (const candidate of result.candidates) {
+    if (!candidate.image || seen.has(key(candidate))) continue;
+    seen.add(key(candidate));
+    extra.push({...candidate, editionTitle: edition.title});
+  }
+  if (extra.length) {
+    // Extra covers have no numeric index in the waiting Artist Albums prompt.
+    if (decision) decision.alternateRelease ||= true;
+    const local = new Set(state.album.candidates || []);
+    const firstOnline = originals.findIndex(candidate => !local.has(candidate) && !candidate.uploaded);
+    originals.splice(firstOnline < 0 ? originals.length : firstOnline, 0, ...extra);
+    state.candidates = originals;
+    if (state.albumSearchActive) state.albumSearchCandidates = originals;
+    if (!state.candidateFilterLocked) {
+      state.quickCandidateSource = null;
+      state.activeSource = "";
+      $("candidateSearch").value = "";
+    }
+    updateSourceCounts("cover", originals);
+    renderSources(); renderCandidates(); renderReview();
+  }
+  const count = extra.length ? extra.length + (extra.length === 1 ? " additional cover" : " additional covers")
+    : "No additional covers";
+  const retry = result.musicbrainz_retry;
+  setProcessingOutcome("Album artwork", [count, edition.title, retry?.message, ...artworkWarningSummary(result.warnings, retry)]
+    .filter(Boolean).join(" · "), "done");
+}
 function presentAlbumCandidates(id, result, review = null) {
   state.albumSearchActive = true; state.albumSearchAlbumId = id;
   state.albumSearchCandidates = [...(state.album.candidates || []), ...result.candidates];
@@ -2773,6 +2820,9 @@ async function presentQueuedCandidates(job, prompt, options) {
     && state.candidates.every((candidate, index) => candidateSelectionKey(candidate) === candidateSelectionKey(candidates[index]));
   const diagnosticsUnchanged = samePrompt
     && JSON.stringify(state.sourceDiagnostics || []) === JSON.stringify(diagnostics);
+  // Keep the same owner as the open edition picker and MusicBrainz menu.
+  // Replacing just the decision would leave their selection guards stale.
+  if (job.kind === "scan" && samePrompt && candidatesUnchanged && diagnosticsUnchanged) return;
   const incoming = job.kind === "scan" && finishIncomingAlbum(job.id, context.album_id, candidates);
   const selected = candidatesUnchanged ? currentDecision.selected
     : incoming || existingCandidate || (selectedKey ? candidates.find(candidate => candidateSelectionKey(candidate) === selectedKey) || null : null);
@@ -2791,6 +2841,10 @@ async function presentQueuedCandidates(job, prompt, options) {
     state.compare.clear(); resetCandidateFilters();
   }
   if (!samePrompt) {
+    if (job.kind === "scan" && !state.candidateFilterLocked) {
+      state.quickCandidateSource = null;
+      $("candidateSearch").value = "";
+    }
     if (!incoming && job.kind === "scan" && typeof displayProfiles !== "undefined" && displayProfiles.adaptive()) {
       cancelArtworkPreviewRender();
       state.selectedCover = null;
