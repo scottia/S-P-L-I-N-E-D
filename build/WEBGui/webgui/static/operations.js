@@ -114,7 +114,7 @@ async function openIncomingAlbum(albumId, image) {
   }
   cancelArtworkPreviewRender();
   resetFocusAdjustments();
-  state.incomingAlbum = {owner: search.owner, albumId, request: state.selectionRequest};
+  state.incomingAlbum = {owner: search.owner, queued: search.owner !== albumSearchActivity, albumId, request: state.selectionRequest};
   state.candidates = [...choices];
   state.sourceDiagnostics = [];
   state.compare.clear();
@@ -149,12 +149,13 @@ function finishIncomingAlbum(owner, albumId = "", candidates = []) {
   if (!draft || draft.owner !== owner) return null;
   if ($("candidateArtDialog").open) $("candidateArtDialog").close();
   state.incomingAlbum = null;
-  if (state.album?.id !== draft.albumId || draft.request !== state.selectionRequest) return null;
+  if (state.album?.id !== draft.albumId) return null;
   const chosen = state.selectedCover;
-  const final = albumId === draft.albumId && chosen && !state.launchStopping && candidates.find(item =>
-    item.image === chosen.image && item.source === chosen.source);
+  const final = draft.request === state.selectionRequest && albumId === draft.albumId &&
+    chosen && !state.launchStopping && candidates.find(item =>
+      item.image === chosen.image && item.source === chosen.source);
   state.candidates = state.album.candidates || [];
-  state.selectedCover = typeof owner === "string" ? null : final || null;
+  state.selectedCover = draft.queued ? null : final || null;
   state.compare.clear();
   if (!final) {
     cancelArtworkPreviewRender();

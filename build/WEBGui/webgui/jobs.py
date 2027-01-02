@@ -488,6 +488,9 @@ class JobQueue:
         if not isinstance(payload, dict):
             raise ValueError("Invalid work request")
         payload = dict(payload)
+        # Only enqueue_comp_batch can assign the scope for shared evidence.
+        if kind == "comp":
+            payload.pop("comp_review_id", None)
         payload.setdefault("library_root", str(self.services.runtime.music))
         job_id = uuid4().hex
         with closing(self.db.connect()) as db, db:

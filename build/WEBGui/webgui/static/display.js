@@ -194,7 +194,7 @@ const displayProfiles = (() => {
   let libraryOpen = false, mounted = false, sidebar = true;
   let task = "", lastTrack = "", sheetMode = "", returning = false, reportSidebar = false;
   let previousMode, previousDecision, lastDimensions;
-  let pendingSync = 0;
+  let observer;
   // Every profile now shares the same controls and their existing handlers.
   function place(host, ...items) {
     for (const item of items) {
@@ -1114,7 +1114,9 @@ const displayProfiles = (() => {
     if (!$("embedView").open) $("embedView").showModal();
   }
   function sync() {
-    if (pendingSync) { cancelAnimationFrame(pendingSync); pendingSync = 0; }
+    // A direct sync already covers mutations made before it. Keep observer
+    // delivery in this turn so the editor is ready for the next interaction.
+    observer?.takeRecords();
     if (!mounted) return;
     const decision = activeArtworkDecision();
     if ($("advancedDialog").open && $("advancedDialog").review !== decision) $("advancedDialog").close();
@@ -1296,11 +1298,7 @@ const displayProfiles = (() => {
     sync();
     if (!old || old.mode !== mode) requestAnimationFrame(updateBiographyToggle);
   }
-  // Several sections update together. A synchronous sync already reflects
-  // preceding mutations, and remaining changes need at most one pass per frame.
-  const observer = new MutationObserver(() => {
-    if (!pendingSync) pendingSync = requestAnimationFrame(() => { pendingSync = 0; sync(); });
-  });
+  observer = new MutationObserver(sync);
   for (const id of ["artistList", "candidateGrid", "selectedFrame", "fallbackReport", "mediaStatusChips", "albumGrid"])
     observer.observe($(id), {childList: true});
   observer.observe($("searchButton"), {childList: true});
